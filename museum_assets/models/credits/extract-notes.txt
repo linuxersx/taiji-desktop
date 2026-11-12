@@ -1,0 +1,29 @@
+Pocket Museum 0.3.3 (Godot 4.7) - extracted 3D models
+=====================================================
+内容：
+  *.glb            66 个模型（65 个从游戏导入场景转换 + 1 个 assets/public/gba_cartridge.glb 原生 GLB）
+  _manifest.txt    输出文件名 -> 原始 .scn 文件名 对照表
+  viewer/          本地 3D 预览器（双击“启动预览.command”）
+  CREDITS/         模型署名、版权、许可证、来源清单（再分发前必读）
+
+提取过程摘要：
+1. APK 内 assets/ 下 855 个文件为 Godot AES-256-CFB 加密
+   (布局: md5[16] + plain_len[8] + iv[16] + ciphertext)
+2. 密钥从 lib/arm64-v8a/libgodot_android.so 中扫描得到：
+   e94bf8a47341f617ad6fc6d2a92aa32247edcd39584d47575948c5d5b19066e1
+3. .godot/imported/*.scn 为 RSCC (Godot FileAccessCompressed + zstd 分块)，
+   解压后为 RSRC 场景；其内部资源 offset 统一比实际位置小 4 字节，已修正。
+4. 用 Godot 4.7 headless 加载场景并导出 GLB（贴图已内嵌）。
+
+关于 "palette" 变体（2026-11-12 修正）
+=====================================
+部分文件（18 个）在游戏里是"配色变体"，原始 .scn 只有约 7KB：
+仅包含 3 个顶点的占位网格 + 一组按材质名覆盖的 StandardMaterial3D 颜色。
+游戏运行时会用对应基础机型的网格 + 这些材质来实现换色，所以直接导出会显示空白。
+
+已按以下对应关系，用基础机型的完整网格重新套用变体材质并重新导出：
+  ags001-deep-blue              -> ags001-{flame-red,onyx-black,pearl-blue-frontlit,pearl-pink,platinum-silver}-palette
+  gb-dmg01-r2-black             -> gb-dmg01-r2-{classic-grey,green,red,white,yellow}-palette
+  mgb001-black                  -> mgb001-{gold,green,grey,pink,red,silver,yellow}-palette
+  digital                       -> digital-psone-scph110-palette
+现在 66 个 GLB 均有完整几何体（总计约 500 万顶点）。

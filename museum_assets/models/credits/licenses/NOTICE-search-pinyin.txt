@@ -1,0 +1,13 @@
+Name-specific Chinese context readings (search-pinyin/readings.json)
+
+Generated offline from the bundled catalog's Chinese display names and aliases,
+using python-pinyin / pypinyin 0.55.0 and its phrase dictionary.
+Source: https://github.com/mozillazg/python-pinyin/tree/v0.55.0
+License: MIT; full copyright and license text in licenses/pypinyin-MIT.txt.
+The Python package is a development dependency and is not included in the app.
+
+Project modifications: retain only readings differing from Android ICU SDK31's
+single-character Han-Latin; Latin-ASCII results; remove tones, use u for ü;
+add documented editorial phrase corrections (see tools/catalog/SEARCH-PINYIN.md).
+Generator: tools/catalog/search_pinyin.py. Names fingerprint prevents stale data.
+New names absent from this asset fall back to Android ICU single-character readings.

@@ -1,0 +1,11 @@
+Generic controller illustration / 通用手柄说明图
+
+White XBOX Controller — CREATRBOI (Sketchfab)
+https://sketchfab.com/3d-models/white-xbox-controller-c46f717692b6497a9d6edee010a7bb67
+Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+
+Changes: black colour and surface material derivation through AYASpace2;
+logo removed with a plain guide-button material; offline rendered illustration.
+Original geometry retained. No endorsement by the original author is implied.
+修改：经 AYASpace2 流程改了黑色配色与表面材质；本项目以素面圆键材质去掉了徽标，离线预渲染说明图。保留原件几何，不表示原作者背书。

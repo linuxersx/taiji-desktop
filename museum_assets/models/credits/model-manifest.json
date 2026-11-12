@@ -1,0 +1,1352 @@
+{
+  "layout_ref": "281f4573e8fbb99e8d96ad5bed2f7359658a0899",
+  "asset_spec_ref": "c257faa1e0075e98097e9e8da559f1d9292c1041",
+  "gba_source_r2_sha256": "4eefd401ef29acfddb10f42246c20a6baf536893b809e0733fdf980d087b947d",
+  "final_acceptance_blocked_by": [
+    "#195 v2 colourways and PS one",
+    "stable runtime validation and visual acceptance on current assets"
+  ],
+  "models": [
+    {
+      "title": "SFC JP主机",
+      "path": "/run/media/noirbright/FC32F8CA32F88B42/ayaspace-data/work/model-color-20261014/nintendo-16bit/sol61-high/r1/final-accepted/models/sfc-shvc-001-jp.glb",
+      "bytes": 8186032,
+      "sha256": "45f91c707e003db8c430e496aabe9e260a9745882bfb9eb756bc2694b962106d",
+      "colour_approved": true,
+      "application_path": "app\\platform\\models\\sfc-shvc-001-jp.glb",
+      "status": "accepted-colour"
+    },
+    {
+      "title": "SFC/SNES JP手柄",
+      "path": "/run/media/noirbright/FC32F8CA32F88B42/ayaspace-data/work/model-color-20261014/nintendo-16bit/sol61-high/r1/final-accepted/models/controller-jp.glb",
+      "bytes": 2912416,
+      "sha256": "c419822ad9856c65c571ee773cbb02a0139b10e35f4dfcd4bce86e74bdaa43e2",
+      "colour_approved": true,
+      "application_path": "app\\platform\\models\\controller-jp.glb",
+      "status": "accepted-colour"
+    },
+    {
+      "title": "PS1 无摇杆手柄",
+      "path": "/run/media/noirbright/FC32F8CA32F88B42/ayaspace-data/work/model-color-20261014/playstation/sol61-high/r1/final-accepted/models/digital.glb",
+      "bytes": 2652980,
+      "sha256": "ca1cb790781115c3c70bcef9be28783c18d567ccb2bab85eec1a87bc7422363c",
+      "colour_approved": true,
+      "application_path": "app\\platform\\models\\digital.glb",
+      "status": "accepted-colour"
+    },
+    {
+      "title": "SFC JP卡带",
+      "path": "/run/media/noirbright/FC32F8CA32F88B42/ayaspace-data/work/model-color-20261014/cartridges/sol61-high/r1/final-accepted/models/sfc-jp-color.glb",
+      "bytes": 6346816,
+      "sha256": "537e2238a0a9342d5f8ce94ce07323dc169148bb0e78c9e84c8e57c80562f387",
+      "colour_approved": true,
+      "application_path": "app\\platform\\models\\sfc-jp-color.glb",
+      "status": "accepted-colour"
+    },
+    {
+      "title": "GB卡带",
+      "path": "/run/media/noirbright/FC32F8CA32F88B42/ayaspace-data/work/model-color-20261014/cartridges/sol61-high/r1/final-accepted/models/gb-dmg-color.glb",
+      "bytes": 377008,
+      "sha256": "4e9cc7ccb5c92685ba65783cb9ee38698e3f243509005e738fe990a0a092ec7b",
+      "colour_approved": true,
+      "application_path": "app\\platform\\models\\gb-dmg-color.glb",
+      "status": "accepted-colour"
+    },
+    {
+      "title": "Sony PVM-20M4U灰黑",
+      "path": "/run/media/noirbright/FC32F8CA32F88B42/ayaspace-data/work/model-color-20261014/sony-pvm20m4u/sol61-high/r1/final-accepted/approved/sony-pvm20m4u-stock-grey-black.glb",
+      "bytes": 2058416,
+      "sha256": "4f61ccfd44a44f45b6431be201898ddbc65ee584daf817055558efe71c81b63e",
+      "colour_approved": true,
+      "application_path": "app\\platform\\models\\sony-pvm20m4u-stock-grey-black.glb",
+      "status": "accepted-colour"
+    },
+    {
+      "application_path": "app/platform/models/psx-jp-scph-1000-lid-r7.glb",
+      "source": "am01s:/run/media/noirbright/FC32F8CA32F88B42/ayaspace-data/work/model-trials-20261013/psx-model-comparison/astra-high/r7-shell-colour/psx-jp-scph-1000-lid.glb",
+      "sha256": "d4314ee298d8488c186810605efbd63dc2d80cbf62fcd1df71f1f5b18194aca0",
+      "status": "superseded-by-r14-not-used"
+    },
+    {
+      "application_path": "app/platform/models/ps1-disc.glb",
+      "source": "281f4573e app/proto168/sets.gd input D:/gba-ticket168/models/ps1-disc.glb",
+      "sha256": "d1bcd6b97f91fe86d97f332e88f26de9c2b5b1d0c6214ea2b8649e106c27193c",
+      "status": "prototype-generic-disc"
+    },
+    {
+      "application_path": "app/models/gba_cartridge.glb",
+      "source": "tools/models/cartridge/selfbuilt/gba-cartridge.glb (#207 r2)",
+      "sha256": "3455fa377d14bd7abb2250ee3775f7051b77d5c58d86ecdd1c0c87b02ab545cf",
+      "status": "accepted-r2-runtime"
+    },
+    {
+      "application_path": "app/platform/placeholders/gba.glb",
+      "source": "#211 candidate / D:/gba-ticket168/models/gba-agb001-indigo.glb",
+      "sha256": "d953fb8505b3387c7c2266bf202cc8ec997c25d4e52858f65c688dd1749620c8",
+      "status": "superseded-placeholder-not-used"
+    },
+    {
+      "application_path": "app/platform/models/gba-agb001-cad18.glb",
+      "source": "D:/gba-ticket222-astra/final-cad-18/gba-agb001-cad.glb",
+      "sha256": "e4d9294a67800fc45144d3b6d5d4926198216f83f88b4f8b2538d6a19d28411e",
+      "bytes": 4118172,
+      "status": "195-v1-approved-shape"
+    },
+    {
+      "application_path": "app/platform/models/gba-micro-r46.glb",
+      "source": "D:/gba-ticket236/final-r46/micro.glb",
+      "sha256": "cd66a94abb0cc1effe244260978ad8b12766036b3bdc7cb48906d3daf4bcad85",
+      "bytes": 3298004,
+      "status": "195-v1-approved-shape"
+    },
+    {
+      "application_path": "app/platform/models/psx-scph1000-r14.glb",
+      "source": "D:/gba-ticket239/r14/psx-scph1000-calibration-r14.glb",
+      "sha256": "54baeced5829fd3b65ee8216c55c3c841ec9aeb1f0c5732b1f8787e8ed015dc1",
+      "bytes": 4443604,
+      "status": "195-v1-approved-shape"
+    },
+    {
+      "application_path": "app/platform/models/psx-pad-plug-r15.glb",
+      "source": "D:/gba-ticket239/r15/psx-pad-plug-r15.glb",
+      "sha256": "ee86f4f94d7c151aab9894befa8335028aed0cee754357b07757a87499669072",
+      "bytes": 78336,
+      "status": "195-v1-approved-shape"
+    },
+    {
+      "application_path": "app/platform/models/psx-midnight-blue-r4.glb",
+      "source": "D:/gba-ticket238/r4/delivery/psx-midnight-blue-scph-7000w.glb",
+      "sha256": "93e4d22b4843a29acb4f1df34d4e70e8d5582ad4cf93ad53d71538d8f7a2bff4",
+      "bytes": 4095388,
+      "status": "195-v1-approved-shape"
+    },
+    {
+      "application_path": "app/platform/models/dualshock-midnight-blue-r4.glb",
+      "source": "D:/gba-ticket238/r4/delivery/dualshock-midnight-blue.glb",
+      "sha256": "1de59a3db69840b864864540488f8347d9025482668033be72fa87d453e1b2ac",
+      "bytes": 2820132,
+      "status": "195-v1-approved-shape"
+    },
+    {
+      "application_path": "app/platform/models/snes-sns-001-us.glb",
+      "source": "D:\\gba-ticket168\\models\\colour-20261014\\snes-sns-001-us.glb",
+      "sha256": "47636811a676ff7befa22e5ff216358e716774d1956508e313ad3e4a228cb6db",
+      "bytes": 4907692,
+      "status": "accepted-per-c257-193-194",
+      "accepted_source": "/run/media/noirbright/FC32F8CA32F88B42/ayaspace-data/work/model-color-20261014/nintendo-16bit/sol61-high/r1/final-accepted/models/snes-sns-001-us.glb",
+      "colour_approved": true
+    },
+    {
+      "application_path": "app/platform/models/snes-us-color.glb",
+      "source": "D:\\gba-ticket168\\models\\colour-20261014\\snes-us-color.glb",
+      "sha256": "c07407cab5242dd80c9544400f03c00eeca8dc97a2c9f1be325069fa1d9b7a4e",
+      "bytes": 2038524,
+      "status": "accepted-per-c257-193-194",
+      "accepted_source": "/run/media/noirbright/FC32F8CA32F88B42/ayaspace-data/work/model-color-20261014/cartridges/sol61-high/r1/final-accepted/models/snes-us-color.glb",
+      "colour_approved": true
+    },
+    {
+      "application_path": "app/platform/models/controller-us.glb",
+      "source": "D:\\gba-ticket168\\models\\colour-20261014\\controller-us.glb",
+      "sha256": "1adb006f95925ffcf52cae4f810355cf945dad25d5689e41020f160d470a418d",
+      "bytes": 2896184,
+      "status": "accepted-per-c257-193-194",
+      "accepted_source": "/run/media/noirbright/FC32F8CA32F88B42/ayaspace-data/work/model-color-20261014/nintendo-16bit/sol61-high/r1/final-accepted/models/controller-us.glb",
+      "colour_approved": true
+    },
+    {
+      "application_path": "app/platform/models/cords-193-r2/psx-jp-plugs.glb",
+      "source": "D:\\gba-ticket168\\models\\cords-193-r2\\psx-jp-plugs.glb",
+      "sha256": "391d7a5510db41d8be8c763ba40baaba52e3b53dd710519409194303717f6bca",
+      "bytes": 218064,
+      "status": "accepted-per-c257-193-194"
+    },
+    {
+      "application_path": "app/platform/models/cords-193-r2/sfc-jp-plugs.glb",
+      "source": "D:\\gba-ticket168\\models\\cords-193-r2\\sfc-jp-plugs.glb",
+      "sha256": "dde12c500c1ad94820504daac93aaa09d7dd771571defec950fdae388a3b5d06",
+      "bytes": 352404,
+      "status": "accepted-per-c257-193-194"
+    },
+    {
+      "application_path": "app/platform/models/cords-193-r2/snes-us-plugs.glb",
+      "source": "D:\\gba-ticket168\\models\\cords-193-r2\\snes-us-plugs.glb",
+      "sha256": "ade3eda9cf4283d44a8db0d99104d13d7daaa1c7790897042a0b77afad6de534",
+      "bytes": 351732,
+      "status": "accepted-per-c257-193-194"
+    },
+    {
+      "application_path": "app/platform/models/cords-193-r2/pvm20m4u-s-video-harness.glb",
+      "source": "D:\\gba-ticket168\\models\\cords-193-r2\\pvm20m4u-s-video-harness.glb",
+      "sha256": "b195240bae9a1f69f9ab59f90b1e422bba3dfd577477c8815a46cf230d8a9161",
+      "bytes": 355424,
+      "status": "accepted-per-c257-193-194"
+    },
+    {
+      "application_path": "app/platform/models/cords-193-r2/pvm20m4u-composite-harness.glb",
+      "source": "D:\\gba-ticket168\\models\\cords-193-r2\\pvm20m4u-composite-harness.glb",
+      "sha256": "69bc45821aa39ab597f3bf892fb0212e4abca7385b6b8ea39c7253c3702c5c11",
+      "bytes": 388888,
+      "status": "accepted-per-c257-193-194"
+    },
+    {
+      "title": "AGB indigo jp",
+      "path": "D:\\gba-ticket212\\astra-calibration-r1\\assets\\agb001-indigo-jp.glb",
+      "bytes": 4381328,
+      "sha256": "0e41c6d33c0c02f8741bb360eecfcf77a84482845afc26ed33830db5a951d1d5",
+      "application_path": "app/platform/models/colours/agb001-indigo-jp.glb",
+      "status": "Qu_authorized_Godot_colour_calibration_candidate_pending_visual_and_registration",
+      "source_version": "r08-normals-plus-212-Astra-material-candidate",
+      "slot19Included": true,
+      "registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_sha256": "1f918b8e8f2caf4058703ab252b97a99dc8a15a07284b79b697636cdc42a903d",
+      "colour": "indigo",
+      "region": "jp",
+      "seat_candidate": "r07",
+      "file_revision": "r08-normals-plus-212-Astra-colour",
+      "runtime_role": "active_AGB_r08",
+      "upstream_source_path": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-04\\agb001-indigo-jp-slot19-seat-r08-normals.glb",
+      "upstream_registered_sha256": "bfb20291c5954ae5842c5643b5896bec47fe9beca32db61d91d0a3c32dfb3326",
+      "upstream_registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_colour_sha256": "bfb20291c5954ae5842c5643b5896bec47fe9beca32db61d91d0a3c32dfb3326",
+      "registration_pending": true
+    },
+    {
+      "title": "AGB indigo us",
+      "path": "D:\\gba-ticket212\\astra-calibration-r1\\assets\\agb001-indigo-us.glb",
+      "bytes": 4401832,
+      "sha256": "9e5af9a9f85c8d484bfb893ddf0ac77ce253f2adcc92fefa6d11a20bebbb01d0",
+      "application_path": "app/platform/models/colours/agb001-indigo-us.glb",
+      "status": "Qu_authorized_Godot_colour_calibration_candidate_pending_visual_and_registration",
+      "source_version": "r08-normals-plus-212-Astra-material-candidate",
+      "slot19Included": true,
+      "registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_sha256": "5a394841eb07665179bf08bb127278fbb1adb0433a4f27cd8d01fa5120089454",
+      "colour": "indigo",
+      "region": "us",
+      "seat_candidate": "r07",
+      "file_revision": "r08-normals-plus-212-Astra-colour",
+      "runtime_role": "active_AGB_r08",
+      "upstream_source_path": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-04\\agb001-indigo-us-slot19-seat-r08-normals.glb",
+      "upstream_registered_sha256": "64bdbc5c397d2f7d9e6889be477cce8879e45a3eca88b70aeed3ef92aa3ddb1c",
+      "upstream_registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_colour_sha256": "64bdbc5c397d2f7d9e6889be477cce8879e45a3eca88b70aeed3ef92aa3ddb1c",
+      "registration_pending": true
+    },
+    {
+      "title": "AGB arctic jp",
+      "path": "D:\\gba-ticket212\\astra-calibration-r2\\assets\\agb001-arctic-jp.glb",
+      "bytes": 4380732,
+      "sha256": "7084a7af2f24fee98e537607e6b8bfb125650aaf95bf61204c95402659f9dda2",
+      "application_path": "app/platform/models/colours/agb001-arctic-jp.glb",
+      "status": "Qu_authorized_Godot_colour_calibration_candidate_pending_visual_and_registration",
+      "source_version": "r08-normals-plus-212-Astra-revision2-material-candidate",
+      "slot19Included": true,
+      "registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_sha256": "ea78c43fe3a15f279de3f051c7766f04749317bc7ab3a7b2670d1d3942bcbfa6",
+      "colour": "arctic",
+      "region": "jp",
+      "seat_candidate": "r07",
+      "file_revision": "r08-normals-plus-212-Astra-revision2",
+      "runtime_role": "active_AGB_r08",
+      "upstream_source_path": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-04\\agb001-arctic-jp-slot19-seat-r08-normals.glb",
+      "upstream_registered_sha256": "b14e69e30957f9fa8da746eb0477140ee94ad3324846526de4c8fb7288c01eb3",
+      "upstream_registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_colour_sha256": "b14e69e30957f9fa8da746eb0477140ee94ad3324846526de4c8fb7288c01eb3",
+      "registration_pending": true
+    },
+    {
+      "title": "AGB arctic us",
+      "path": "D:\\gba-ticket212\\astra-calibration-r2\\assets\\agb001-arctic-us.glb",
+      "bytes": 4401236,
+      "sha256": "a1cd902c588e978be7bb9609cc769d193eb39930ba25453aca32f0a86f9a30b9",
+      "application_path": "app/platform/models/colours/agb001-arctic-us.glb",
+      "status": "Qu_authorized_Godot_colour_calibration_candidate_pending_visual_and_registration",
+      "source_version": "r08-normals-plus-212-Astra-revision2-material-candidate",
+      "slot19Included": true,
+      "registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_sha256": "5ed98cffb0699c4a34a960a98a2e265a57baf81da5abfd774694dc5549e05c9d",
+      "colour": "arctic",
+      "region": "us",
+      "seat_candidate": "r07",
+      "file_revision": "r08-normals-plus-212-Astra-revision2",
+      "runtime_role": "active_AGB_r08",
+      "upstream_source_path": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-04\\agb001-arctic-us-slot19-seat-r08-normals.glb",
+      "upstream_registered_sha256": "7c5386ba704085bf7b8a1fa66c6c67906132c6e774ca82302fc74f9df0d56834",
+      "upstream_registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_colour_sha256": "7c5386ba704085bf7b8a1fa66c6c67906132c6e774ca82302fc74f9df0d56834",
+      "registration_pending": true
+    },
+    {
+      "title": "AGB black jp",
+      "path": "D:\\gba-ticket212\\astra-calibration-r1\\assets\\agb001-black-jp.glb",
+      "bytes": 4380876,
+      "sha256": "1fd9a469cb095b0ae0229192831707e35bbaeb07864091744a83ac4527b17d09",
+      "application_path": "app/platform/models/colours/agb001-black-jp.glb",
+      "status": "Qu_authorized_Godot_colour_calibration_candidate_pending_visual_and_registration",
+      "source_version": "r08-normals-plus-212-Astra-material-candidate",
+      "slot19Included": true,
+      "registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_sha256": "bfbbfb09bdb753ad1e4b14cdd57d73838b553de55f884384e277dd83d3893776",
+      "colour": "black",
+      "region": "jp",
+      "seat_candidate": "r07",
+      "file_revision": "r08-normals-plus-212-Astra-colour",
+      "runtime_role": "active_AGB_r08",
+      "upstream_source_path": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-04\\agb001-black-jp-slot19-seat-r08-normals.glb",
+      "upstream_registered_sha256": "edf621546e8a921dc650cf30a43a40cea3791adb214278f72e6b1dfab053d4ad",
+      "upstream_registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_colour_sha256": "edf621546e8a921dc650cf30a43a40cea3791adb214278f72e6b1dfab053d4ad",
+      "registration_pending": true
+    },
+    {
+      "title": "AGB black us",
+      "path": "D:\\gba-ticket212\\astra-calibration-r1\\assets\\agb001-black-us.glb",
+      "bytes": 4401384,
+      "sha256": "b3c29c4812b3de95067d9013c5cafb60afa49cf06ea52f25b6494d33a8a2aab2",
+      "application_path": "app/platform/models/colours/agb001-black-us.glb",
+      "status": "Qu_authorized_Godot_colour_calibration_candidate_pending_visual_and_registration",
+      "source_version": "r08-normals-plus-212-Astra-material-candidate",
+      "slot19Included": true,
+      "registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_sha256": "04f45b7b4902264f07513785a28ee31a882eff9821197e9c1cbe86d56ec4ab4c",
+      "colour": "black",
+      "region": "us",
+      "seat_candidate": "r07",
+      "file_revision": "r08-normals-plus-212-Astra-colour",
+      "runtime_role": "active_AGB_r08",
+      "upstream_source_path": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-04\\agb001-black-us-slot19-seat-r08-normals.glb",
+      "upstream_registered_sha256": "97979ca105e644f8f0584fd7b6def036f7e31f7e60f0a09787aaa1b7ef73abb9",
+      "upstream_registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_colour_sha256": "97979ca105e644f8f0584fd7b6def036f7e31f7e60f0a09787aaa1b7ef73abb9",
+      "registration_pending": true
+    },
+    {
+      "title": "AGB glacier jp",
+      "path": "D:\\gba-ticket212\\astra-calibration-r3\\assets\\agb001-glacier-jp.glb",
+      "bytes": 5543568,
+      "sha256": "d9e44b67d0cc908768c3ccb13cbb5ff2c7f20909977163c8b05b1342c4f3a0af",
+      "application_path": "app/platform/models/colours/agb001-glacier-jp.glb",
+      "status": "Qu_authorized_Godot_colour_calibration_candidate_pending_visual_and_registration",
+      "source_version": "r08-normals-plus-212-Astra-revision3-material-candidate",
+      "slot19Included": true,
+      "registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_sha256": "8bbb3eafe4ba6f93db81547b6e1ec29d83e7eaab8eb5d3e4382815e99ccc968d",
+      "colour": "glacier",
+      "region": "jp",
+      "seat_candidate": "r07",
+      "file_revision": "r08-normals-plus-212-Astra-revision3",
+      "runtime_role": "active_AGB_r08",
+      "upstream_source_path": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-05\\agb001-glacier-jp-slot19-seat-r08-normals.glb",
+      "upstream_registered_sha256": "2a7769764a3a6eb74638aef24f7ca417f392ec867969e07723348f789b448490",
+      "upstream_registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_colour_sha256": "2a7769764a3a6eb74638aef24f7ca417f392ec867969e07723348f789b448490",
+      "registration_pending": true
+    },
+    {
+      "title": "AGB glacier us",
+      "path": "D:\\gba-ticket212\\astra-calibration-r3\\assets\\agb001-glacier-us.glb",
+      "bytes": 5564076,
+      "sha256": "ca3c431132762c70d37fa191ccb4e090610e3ab2ade297aee986c680b2c20c61",
+      "application_path": "app/platform/models/colours/agb001-glacier-us.glb",
+      "status": "Qu_authorized_Godot_colour_calibration_candidate_pending_visual_and_registration",
+      "source_version": "r08-normals-plus-212-Astra-revision3-material-candidate",
+      "slot19Included": true,
+      "registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_sha256": "255df30fd30cc742d9df739bad0ddddcce12dd51a9ea15e61b94f781f9a00548",
+      "colour": "glacier",
+      "region": "us",
+      "seat_candidate": "r07",
+      "file_revision": "r08-normals-plus-212-Astra-revision3",
+      "runtime_role": "active_AGB_r08",
+      "upstream_source_path": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-05\\agb001-glacier-us-slot19-seat-r08-normals.glb",
+      "upstream_registered_sha256": "5b1b38971f8e2e50434190b9236072ad7d56940feb049b50f77610e70230e23a",
+      "upstream_registration": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\delivery\\asset-bindings.json",
+      "prior_colour_sha256": "5b1b38971f8e2e50434190b9236072ad7d56940feb049b50f77610e70230e23a",
+      "registration_pending": true
+    },
+    {
+      "title": "Micro 日本银",
+      "path": "D:\\gba-ticket236\\final-colours-r05\\jp-silver\\micro.glb",
+      "bytes": 3836404,
+      "sha256": "e588433174b42eabfc59a146b16b3d287ac23434aba87451d2340bdb4846e31c",
+      "application_path": "app/platform/models/colours/micro-jp-silver-r05.glb",
+      "status": "Qu_approved_colours_r05",
+      "source_version": "final-colours-r05"
+    },
+    {
+      "title": "Micro 日本黑",
+      "path": "D:\\gba-ticket236\\final-colours-r05\\jp-black\\micro.glb",
+      "bytes": 3836508,
+      "sha256": "627891874184ba410233fc5c4aaa46abf319c6b0befd721e00b99cb8d709bd0d",
+      "application_path": "app/platform/models/colours/micro-jp-black-r05.glb",
+      "status": "Qu_approved_colours_r05",
+      "source_version": "final-colours-r05"
+    },
+    {
+      "title": "Micro 欧洲绿",
+      "path": "D:\\gba-ticket236\\final-colours-r05\\eu-green\\micro.glb",
+      "bytes": 3836512,
+      "sha256": "5164f8a517d52103c2a2d772a5b42357f1030a4578b673cce0a85354694257bb",
+      "application_path": "app/platform/models/colours/micro-eu-green-r05.glb",
+      "status": "Qu_approved_colours_r05",
+      "source_version": "final-colours-r05"
+    },
+    {
+      "title": "Micro 欧洲粉",
+      "path": "D:\\gba-ticket236\\final-colours-r05\\eu-pink\\micro.glb",
+      "bytes": 3836504,
+      "sha256": "e8276279865ac5d3fee835d664b390f69aea630408aa3a6f3026c6add29ef324",
+      "application_path": "app/platform/models/colours/micro-eu-pink-r05.glb",
+      "status": "Qu_approved_colours_r05",
+      "source_version": "final-colours-r05"
+    },
+    {
+      "title": "Micro 日本法米康版",
+      "path": "D:\\gba-ticket236\\final-colours-r05\\jp-famicom\\micro.glb",
+      "bytes": 3927380,
+      "sha256": "cddde1c79ecba2c3d947c6418408235ffdb3b223f6c209fcff8b9a1eee2584bf",
+      "application_path": "app/platform/models/colours/micro-jp-famicom-r05.glb",
+      "status": "Qu_approved_colours_r05",
+      "source_version": "final-colours-r05"
+    },
+    {
+      "application_path": "app/platform/models/gba-agb001-slot19-r05.glb",
+      "source": "D:/gba-ticket222-astra/full-cad-19-slot/repair-r05/gba-agb001-cad.glb",
+      "sha256": "c28bdc0d65113eac03769afd7f06c5df3244d0cf54f05080201b66c02d23f251",
+      "bytes": 4180560,
+      "status": "rejected-by-Qu-front-top-lip-historical-not-used",
+      "handoff": "C:/tmp/gba-ticket222-slot19-r05-recovery-20261016/HANDOFF-216.md",
+      "front_check_manifest_sha256": "fc318260ca584f9c67844fac1904caeb3abe60ae5ec0151fe19de342b0b521fc",
+      "approval_scope": "Qu slot-clearance-01=A allows local cavity repair; r05 appearance and runtime integration remain pending"
+    },
+    {
+      "application_path": "app/platform/models/agb001-indigo-jp-slot19-seat-r07.glb",
+      "source": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-04\\agb001-indigo-jp-slot19-seat-r08-normals.glb",
+      "sha256": "bfb20291c5954ae5842c5643b5896bec47fe9beca32db61d91d0a3c32dfb3326",
+      "bytes": 4381316,
+      "colour": "indigo",
+      "region": "jp",
+      "seat_candidate": "r07",
+      "status": "Qu-approved-seat-r07-source; whole-ticket-integration-pending",
+      "binding_sha256": "761f561697f8d35dd167da48663cabc6a0eb1e19325f1dd317f769ac5735d891",
+      "source_materials": "Indigo/Arctic/Black01; Glacier06 uniform .78/.33; original internal/US nodes retained",
+      "approval": {
+        "authority": "Qu2026-10-16 19:58:33 relayed in current216session",
+        "scope": "seat-r07 complete8colour/JP-US assets; cartridge front top flush and local shoulder relief accepted",
+        "whole_195_ticket_acceptance": false
+      },
+      "runtime_role": "retained_dependency_history_not_active_AGB_binding"
+    },
+    {
+      "application_path": "app/platform/models/agb001-indigo-us-slot19-seat-r07.glb",
+      "source": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-04\\agb001-indigo-us-slot19-seat-r08-normals.glb",
+      "sha256": "64bdbc5c397d2f7d9e6889be477cce8879e45a3eca88b70aeed3ef92aa3ddb1c",
+      "bytes": 4401824,
+      "colour": "indigo",
+      "region": "us",
+      "seat_candidate": "r07",
+      "status": "Qu-approved-seat-r07-source; whole-ticket-integration-pending",
+      "binding_sha256": "761f561697f8d35dd167da48663cabc6a0eb1e19325f1dd317f769ac5735d891",
+      "source_materials": "Indigo/Arctic/Black01; Glacier06 uniform .78/.33; original internal/US nodes retained",
+      "approval": {
+        "authority": "Qu2026-10-16 19:58:33 relayed in current216session",
+        "scope": "seat-r07 complete8colour/JP-US assets; cartridge front top flush and local shoulder relief accepted",
+        "whole_195_ticket_acceptance": false
+      },
+      "runtime_role": "retained_dependency_history_not_active_AGB_binding"
+    },
+    {
+      "application_path": "app/platform/models/agb001-arctic-jp-slot19-seat-r07.glb",
+      "source": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-04\\agb001-arctic-jp-slot19-seat-r08-normals.glb",
+      "sha256": "b14e69e30957f9fa8da746eb0477140ee94ad3324846526de4c8fb7288c01eb3",
+      "bytes": 4381296,
+      "colour": "arctic",
+      "region": "jp",
+      "seat_candidate": "r07",
+      "status": "Qu-approved-seat-r07-source; whole-ticket-integration-pending",
+      "binding_sha256": "761f561697f8d35dd167da48663cabc6a0eb1e19325f1dd317f769ac5735d891",
+      "source_materials": "Indigo/Arctic/Black01; Glacier06 uniform .78/.33; original internal/US nodes retained",
+      "approval": {
+        "authority": "Qu2026-10-16 19:58:33 relayed in current216session",
+        "scope": "seat-r07 complete8colour/JP-US assets; cartridge front top flush and local shoulder relief accepted",
+        "whole_195_ticket_acceptance": false
+      },
+      "runtime_role": "retained_dependency_history_not_active_AGB_binding"
+    },
+    {
+      "application_path": "app/platform/models/agb001-arctic-us-slot19-seat-r07.glb",
+      "source": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-04\\agb001-arctic-us-slot19-seat-r08-normals.glb",
+      "sha256": "7c5386ba704085bf7b8a1fa66c6c67906132c6e774ca82302fc74f9df0d56834",
+      "bytes": 4401804,
+      "colour": "arctic",
+      "region": "us",
+      "seat_candidate": "r07",
+      "status": "Qu-approved-seat-r07-source; whole-ticket-integration-pending",
+      "binding_sha256": "761f561697f8d35dd167da48663cabc6a0eb1e19325f1dd317f769ac5735d891",
+      "source_materials": "Indigo/Arctic/Black01; Glacier06 uniform .78/.33; original internal/US nodes retained",
+      "approval": {
+        "authority": "Qu2026-10-16 19:58:33 relayed in current216session",
+        "scope": "seat-r07 complete8colour/JP-US assets; cartridge front top flush and local shoulder relief accepted",
+        "whole_195_ticket_acceptance": false
+      },
+      "runtime_role": "retained_dependency_history_not_active_AGB_binding"
+    },
+    {
+      "application_path": "app/platform/models/agb001-black-jp-slot19-seat-r07.glb",
+      "source": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-04\\agb001-black-jp-slot19-seat-r08-normals.glb",
+      "sha256": "edf621546e8a921dc650cf30a43a40cea3791adb214278f72e6b1dfab053d4ad",
+      "bytes": 4381328,
+      "colour": "black",
+      "region": "jp",
+      "seat_candidate": "r07",
+      "status": "Qu-approved-seat-r07-source; whole-ticket-integration-pending",
+      "binding_sha256": "761f561697f8d35dd167da48663cabc6a0eb1e19325f1dd317f769ac5735d891",
+      "source_materials": "Indigo/Arctic/Black01; Glacier06 uniform .78/.33; original internal/US nodes retained",
+      "approval": {
+        "authority": "Qu2026-10-16 19:58:33 relayed in current216session",
+        "scope": "seat-r07 complete8colour/JP-US assets; cartridge front top flush and local shoulder relief accepted",
+        "whole_195_ticket_acceptance": false
+      },
+      "runtime_role": "retained_dependency_history_not_active_AGB_binding"
+    },
+    {
+      "application_path": "app/platform/models/agb001-black-us-slot19-seat-r07.glb",
+      "source": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-04\\agb001-black-us-slot19-seat-r08-normals.glb",
+      "sha256": "97979ca105e644f8f0584fd7b6def036f7e31f7e60f0a09787aaa1b7ef73abb9",
+      "bytes": 4401832,
+      "colour": "black",
+      "region": "us",
+      "seat_candidate": "r07",
+      "status": "Qu-approved-seat-r07-source; whole-ticket-integration-pending",
+      "binding_sha256": "761f561697f8d35dd167da48663cabc6a0eb1e19325f1dd317f769ac5735d891",
+      "source_materials": "Indigo/Arctic/Black01; Glacier06 uniform .78/.33; original internal/US nodes retained",
+      "approval": {
+        "authority": "Qu2026-10-16 19:58:33 relayed in current216session",
+        "scope": "seat-r07 complete8colour/JP-US assets; cartridge front top flush and local shoulder relief accepted",
+        "whole_195_ticket_acceptance": false
+      },
+      "runtime_role": "retained_dependency_history_not_active_AGB_binding"
+    },
+    {
+      "application_path": "app/platform/models/agb001-glacier-jp-slot19-seat-r07.glb",
+      "source": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-05\\agb001-glacier-jp-slot19-seat-r08-normals.glb",
+      "sha256": "2a7769764a3a6eb74638aef24f7ca417f392ec867969e07723348f789b448490",
+      "bytes": 5543612,
+      "colour": "glacier",
+      "region": "jp",
+      "seat_candidate": "r07",
+      "status": "Qu-approved-seat-r07-source; whole-ticket-integration-pending",
+      "binding_sha256": "761f561697f8d35dd167da48663cabc6a0eb1e19325f1dd317f769ac5735d891",
+      "source_materials": "Indigo/Arctic/Black01; Glacier06 uniform .78/.33; original internal/US nodes retained",
+      "approval": {
+        "authority": "Qu2026-10-16 19:58:33 relayed in current216session",
+        "scope": "seat-r07 complete8colour/JP-US assets; cartridge front top flush and local shoulder relief accepted",
+        "whole_195_ticket_acceptance": false
+      },
+      "runtime_role": "retained_dependency_history_not_active_AGB_binding"
+    },
+    {
+      "application_path": "app/platform/models/agb001-glacier-us-slot19-seat-r07.glb",
+      "source": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-05\\agb001-glacier-us-slot19-seat-r08-normals.glb",
+      "sha256": "5b1b38971f8e2e50434190b9236072ad7d56940feb049b50f77610e70230e23a",
+      "bytes": 5564120,
+      "colour": "glacier",
+      "region": "us",
+      "seat_candidate": "r07",
+      "status": "Qu-approved-seat-r07-source; whole-ticket-integration-pending",
+      "binding_sha256": "761f561697f8d35dd167da48663cabc6a0eb1e19325f1dd317f769ac5735d891",
+      "source_materials": "Indigo/Arctic/Black01; Glacier06 uniform .78/.33; original internal/US nodes retained",
+      "approval": {
+        "authority": "Qu2026-10-16 19:58:33 relayed in current216session",
+        "scope": "seat-r07 complete8colour/JP-US assets; cartridge front top flush and local shoulder relief accepted",
+        "whole_195_ticket_acceptance": false
+      },
+      "runtime_role": "retained_dependency_history_not_active_AGB_binding"
+    },
+    {
+      "application_path": "app/platform/models/controller-us_face-us.png",
+      "source": "Godot 4.7.2 extraction of accepted controller-us.glb image bufferView; byte-identical embedded PNG",
+      "sha256": "698f686821354e1394a1561fc75c90ae8cf64088b88bbf3cbefa9f3404b51be9",
+      "status": "accepted-colour-extracted-texture"
+    },
+    {
+      "title": "W独立插头（#217同形换色候选）",
+      "application_path": "app/platform/models/psx-midnight-blue-pad-plug-217.glb",
+      "sha256": "432a31a118b4c6fc46eb49d7e55d16be9765a48ed6b1bb747522eb405d2ac622",
+      "bytes": 78296,
+      "source": "psx-pad-plug-r15.glb shape; dualshock-midnight-blue-r4.glb midnight_blue_shell_estimated baseColorFactor",
+      "source_sha256": "ee86f4f94d7c151aab9894befa8335028aed0cee754357b07757a87499669072",
+      "derivation": "python tools/models/w_pad_plug.py; plug_body baseColorFactor only; binary/nodes/anchors and remaining JSON unchanged",
+      "status": "Qu 2026-10-16 22:14:37 B permits separate W same-shape colour derivative; final W assembly pending Qu"
+    },
+    {
+      "title": "GBA AGB-001 オレンジ / Orange JP — #37 generic transition candidate",
+      "path": "D:\\gba-ticket289\\assets\\agb001-orange-jp.glb",
+      "bytes": 4380732,
+      "sha256": "17909c2bbd721e6cd1f4e0034cd19b6c949793213171716a5da4aa92f5f1f051",
+      "application_path": "app/platform/models/colours/agb001-orange-jp.glb",
+      "colour": "orange",
+      "region": "jp",
+      "status": "candidate-pending-Qu",
+      "colour_approved": false,
+      "registration_pending": true,
+      "runtime_role": "generic_transition_candidate_AGB_r08",
+      "source_version": "r08-normals-plus-289-orange-material-candidate",
+      "file_revision": "r08-normals-plus-289-r1",
+      "derived_from_application_path": "app/platform/models/colours/agb001-arctic-jp.glb",
+      "derived_from_sha256": "7084a7af2f24fee98e537607e6b8bfb125650aaf95bf61204c95402659f9dda2",
+      "upstream_source_path": "D:\\gba-ticket222-astra\\full-cad-19-slot\\seat-r08-normals\\models-04\\agb001-arctic-jp-slot19-seat-r08-normals.glb",
+      "upstream_registered_sha256": "b14e69e30957f9fa8da746eb0477140ee94ad3324846526de4c8fb7288c01eb3",
+      "colour_reference": "https://www.nintendo.co.jp/n08/hardware/gba/orange.jpg",
+      "colour_reference_page": "https://www.nintendo.co.jp/n08/hardware/gba/index.html",
+      "registered_baseColor": {
+        "shell": [
+          1.0,
+          0.32,
+          0.06,
+          1
+        ],
+        "controls": [
+          0.5,
+          0.5,
+          0.5,
+          1
+        ],
+        "lens": [
+          0.0295568344378088,
+          0.03189603307301153,
+          0.030713443732993635,
+          1
+        ]
+      },
+      "usage_note": "#289 supplies #37 generic appearance only; not an additional platform-page colour. Japan official colour; existing JP label retained. Candidate values await Qu approval."
+    },
+    {
+      "title": "GBA AGB-001 オレンジ / Orange US（#442 派生）",
+      "application_path": "app/platform/models/colours/agb001-orange-us.glb",
+      "bytes": 4573308,
+      "sha256": "a8429785031480425828931403975d54eb823cc8d3c85279eb9546d687028c33",
+      "colour": "orange",
+      "region": "us",
+      "derived_from_application_path": "app/platform/models/colours/agb001-black-us.glb",
+      "derived_from_sha256": "b3c29c4812b3de95067d9013c5cafb60afa49cf06ea52f25b6494d33a8a2aab2",
+      "colour_source_application_path": "app/platform/models/colours/agb001-orange-jp.glb",
+      "colour_source_sha256": "17909c2bbd721e6cd1f4e0034cd19b6c949793213171716a5da4aa92f5f1f051",
+      "derivation": "python -m tools.models.agb_orange_us（#442）：black-us 的 US 几何、US 铭牌与 US_serial_blank 不变，black-jp 与 orange-jp 不同的 14 个材质（壳、按键、镜片）整条换成 orange-jp 的值；铭牌图 2130×435 按 #442 第 6 项 Lanczos 缩到 2048×418（小字近看用上限 2048），其余 BIN 字节不变",
+      "status": "Qu 2026-10-20 Inbox Q7 A：橙色加进平台页 AGB-001 配色；壳色沿用 #289 orange-jp",
+      "runtime_role": "platform_colour_us_label (#444 接入)"
+    },
+    {
+      "application_path": "app/platform/models/colours/agb001-orange-us_label-us.png",
+      "source": "Godot 4.7.2 extraction of agb001-orange-us.glb image bufferView; agb001-black-us_label-us.png downscaled to 2048×418 (#442)",
+      "sha256": "b57feedb9281a8b791688d9855a1ec3083f2c5a6c77ecda518780232036768fc",
+      "status": "derived-extracted-texture"
+    },
+    {
+      "title": "GBA SP AGS-001 钴蓝 Cobalt Blue（原深蓝，共用几何基底）",
+      "path": "/run/media/noirbright/FC32F8CA32F88B42/ayaspace-data/work/model-color-20261014/gba-sp/sol61-high/r1/accepted-four/model/deep-blue.glb",
+      "bytes": 1284408,
+      "sha256": "91fd0e9722eed676e72976c2c912027bcc98a544735711861c2e9b1268c25ed6",
+      "application_path": "app/platform/models/colours/ags001-deep-blue.glb",
+      "colour": "cobalt-blue",
+      "shared_geometry_role": "base",
+      "status": "Qu_approved_colour_2026-10-14; Cobalt name approved 2026-10-20; 0.3.2 scope Q3 B",
+      "approval": {
+        "colour": "am01s accepted-four/colour-approval.json：Qu 2026-10-14 20:33 “都OK”（银色另有 silver-c1 批准）",
+        "shape": "accepted-four/status-shape-approved.json",
+        "scope_0_3_2": "Qu 2026-10-20 Inbox Q3 B：SP 现有四色全进（#195 S2）",
+        "cobalt_name": "Qu 2026-10-20 Inbox v032-449-sp-colours-r1 = C：现有深蓝直接作为 Cobalt Blue，不另调色；GLB 原字节保留"
+      },
+      "hierarchy": "BaseGroup > HingePivot > LidGroup; animation LidOpenClose 0→155°→0 / 3 s",
+      "source_licence_note": "accepted-four/README.md：参考出处沿用 reference-index.json；不把参考许可视为公开分发授权；GLB 无嵌入图像",
+      "source_colour": "deep-blue"
+    },
+    {
+      "title": "GBA SP AGS-001 玛瑙黑 Onyx Black（调色板）",
+      "path": "/run/media/noirbright/FC32F8CA32F88B42/ayaspace-data/work/model-color-20261014/gba-sp/sol61-high/r1/accepted-four/model/onyx-black.glb",
+      "source_sha256": "48c637194f2f10c27708212161484b5c8c634357d8a644566186e004e8cad577",
+      "bytes": 24592,
+      "sha256": "51f8b6f3ff84da03b349e0973cc8ac41caef92363229443925a188b5390e7aec",
+      "application_path": "app/platform/models/colours/ags001-onyx-black-palette.glb",
+      "colour": "onyx-black",
+      "shared_geometry_role": "palette",
+      "shared_geometry_base": "app/platform/models/colours/ags001-deep-blue.glb",
+      "derivation": "python -m tools.models.palette（#442）：节点树同基底；只给 26 个随色变化的网格节点留每图元首个三角形与该色材质；Godot 4.7.2 换色后与原色完整件逐 surface 0 差异",
+      "status": "Qu_approved_colour_2026-10-14; 0.3.2 scope Q3 B",
+      "approval": {
+        "colour": "am01s accepted-four/colour-approval.json：Qu 2026-10-14 20:33 “都OK”（银色另有 silver-c1 批准）",
+        "shape": "accepted-four/status-shape-approved.json",
+        "scope_0_3_2": "Qu 2026-10-20 Inbox Q3 B：SP 现有四色全进（#195 S2）"
+      }
+    },
+    {
+      "title": "GBA SP AGS-001 白金银 Platinum Silver（调色板）",
+      "path": "/run/media/noirbright/FC32F8CA32F88B42/ayaspace-data/work/model-color-20261014/gba-sp/sol61-high/r1/accepted-four/model/platinum-silver.glb",
+      "source_sha256": "7df73bd512e36d36e6a207f3b9bdbe34977abd08c4831b86e47feeafeb62afe3",
+      "bytes": 24832,
+      "sha256": "fdb7abcac25370142c7ceb3b314a2e23385a5f99f030aecfaec485450bf1626d",
+      "application_path": "app/platform/models/colours/ags001-platinum-silver-palette.glb",
+      "colour": "platinum-silver",
+      "shared_geometry_role": "palette",
+      "shared_geometry_base": "app/platform/models/colours/ags001-deep-blue.glb",
+      "derivation": "python -m tools.models.palette（#442）：节点树同基底；只给 26 个随色变化的网格节点留每图元首个三角形与该色材质；Godot 4.7.2 换色后与原色完整件逐 surface 0 差异",
+      "status": "Qu_approved_colour_2026-10-14; 0.3.2 scope Q3 B",
+      "approval": {
+        "colour": "am01s accepted-four/colour-approval.json：Qu 2026-10-14 20:33 “都OK”（银色另有 silver-c1 批准）",
+        "shape": "accepted-four/status-shape-approved.json",
+        "scope_0_3_2": "Qu 2026-10-20 Inbox Q3 B：SP 现有四色全进（#195 S2）"
+      }
+    },
+    {
+      "title": "GBA SP AGS-001 火焰红 Flame Red（调色板）",
+      "path": "/run/media/noirbright/FC32F8CA32F88B42/ayaspace-data/work/model-color-20261014/gba-sp/sol61-high/r1/accepted-four/model/flame-red.glb",
+      "source_sha256": "1a78defa881820c8fa7cc0b7851cb78fc3e186aef63aa22e43920e999dfeb8d1",
+      "bytes": 24588,
+      "sha256": "211829169e7533d54baac9eda20a330d7d8c7c18095b876db1789102d764e360",
+      "application_path": "app/platform/models/colours/ags001-flame-red-palette.glb",
+      "colour": "flame-red",
+      "shared_geometry_role": "palette",
+      "shared_geometry_base": "app/platform/models/colours/ags001-deep-blue.glb",
+      "derivation": "python -m tools.models.palette（#442）：节点树同基底；只给 26 个随色变化的网格节点留每图元首个三角形与该色材质；Godot 4.7.2 换色后与原色完整件逐 surface 0 差异",
+      "status": "Qu_approved_colour_2026-10-14; 0.3.2 scope Q3 B",
+      "approval": {
+        "colour": "am01s accepted-four/colour-approval.json：Qu 2026-10-14 20:33 “都OK”（银色另有 silver-c1 批准）",
+        "shape": "accepted-four/status-shape-approved.json",
+        "scope_0_3_2": "Qu 2026-10-20 Inbox Q3 B：SP 现有四色全进（#195 S2）"
+      }
+    },
+    {
+      "title": "GBA SP AGS-101 珍珠蓝 Pearl Blue（背光版）",
+      "path": "D:/gba-orchestration-storage/campaigns/pocket-museum-v3/deliveries/458/model-r2/ags101-pearl-blue.glb",
+      "bytes": 1544724,
+      "sha256": "cbf493e46c1314d27f323601b6c996103ebc8fef60e9db65de224332c75eb7a2",
+      "application_path": "app/platform/models/colours/ags101-pearl-blue.glb",
+      "model": "AGS-101",
+      "colour": "pearl-blue",
+      "derived_from": "app/platform/models/colours/ags001-deep-blue.glb",
+      "derivation": "python -m tools.models.ags101_pearl_blue <label.glb>（#458）：基底 ags001-deep-blue.glb（SHA 91fd0e97…）只换三处——base_label_print 网格换成美版 AGS-101 铭牌字（#458 交付 handoff/ags101-label-print.glb，SHA 1303129135d349628e008de89c058e6724ac8fd760604759d19ab0b58b146b55，Blender 5.2.1 由交付目录 work/blender/build_label.py 生成）、lid_lcd 材质换成背光熄屏 lcd_off_backlit_black、Pearl Blue PBR；其余 142 个 bufferView、网格、节点树与动画与基底一致，根节点名仍是 GBA_SP_AGS001 以保持节点路径（脚本自检）；与 Qu 过目的 r1（831eb07e…）只差根节点名，外观相同",
+      "status": "Qu_approved_shape_and_colour_2026-10-20; 0.3.2",
+      "approval": {
+        "shape": "Qu 2026-10-20 Inbox v032-458-ags101-shape-r1 = A（屏幕材质、美版铭牌含 FCC 全文、Pearl Blue；其余不动）",
+        "colour": "Qu 2026-10-20 Inbox v032-458-ags101-review-r1 = A（过目图：#458 交付 review-r1，开盖 155° 斜视与合盖斜视）",
+        "scope_0_3_2": "Qu 2026-10-20 Inbox v033-colour-fill-list-r1 = A；规格 14 §5：SP 的 Pearl Blue 以 AGS-101 背光模型展示"
+      },
+      "shared_geometry_role": "standalone",
+      "shared_geometry_note": "几何与 SP 基底只差铭牌字网格，不做调色板件；完整 GLB",
+      "hierarchy": "BaseGroup > HingePivot > LidGroup; animation LidOpenClose 0→155°→0 / 3 s（与 SP 基底相同）",
+      "screen_node": "lid_lcd",
+      "screen_material": "lcd_off_backlit_black",
+      "import": "不合批（import_script/path 为空），与 SP 基底相同",
+      "p9": {
+        "micro_nodes_under_1mm": 0,
+        "triangles": 36502,
+        "base_triangles": 28214,
+        "added_triangles_note": "增加的 8,288 面全在 base_label_print（扁平印字，只在底面可见）；Qu 在 shape-r1 选 A 时已知面数",
+        "mesh_nodes": 42,
+        "primitives": 48,
+        "materials": 13,
+        "textures": 0
+      },
+      "source_licence_note": "铭牌字按 gbhwdb XU30426483-2 背面照（gekkio / gbhwdb contributors，CC BY-SA 4.0）重排为几何字，不含照片像素，见 ATTRIBUTION.md；外形与配色参考另见 #458 交付 shape-r1/SOURCES.md；不把参考许可视为公开分发授权"
+    },
+    {
+      "title": "Game Boy Pocket MGB-001 黑 Black（运行时减面派生，共用几何基底）",
+      "path": "D:/gba-ticket225/revision-09/colors/pocket-black-rear.glb",
+      "source_sha256": "accb189ac0afb9df2ccea4277874591bebada9ee00054e09a2f772ee02a1117c",
+      "bytes": 3153500,
+      "sha256": "561ef14735c78e1753992b4454fd139f3a8e3c11a0dd92a8104aac29e52ccd0b",
+      "application_path": "app/platform/models/colours/mgb001-black.glb",
+      "colour": "black",
+      "shared_geometry_role": "base",
+      "derivation": "blender -b --python tools/models/pocket_lod.py -- pocket-black-rear.glb <lod.glb> <report.json> tools/models/data/pocket-lod-plan.json（#442，Blender 5.2.1）：P9 删 6 个 EXT 内部金触点，逐件共面溶解/折叠减面，291,054 → 57,262 面，双向最大偏差 0.051 mm；再 python -m tools.models.pocket_finalize：材质 JSON 逐字取自该色原件，4 张印字贴图 Lanczos 缩到长边 1024（每色 12.08 → 1.99 MPix）",
+      "status": "Qu_approved_runtime_derivative_2026-10-20",
+      "approval": {
+        "shape_colour": "Qu 2026-10-15 22:55:02 Inbox v3-225-rear-r9 A（#225 revision-09 三色）",
+        "runtime_derivative": "Qu 2026-10-20 Inbox v032-442-pocket-decimate-r1 = pass（#442 减面前后对照图）",
+        "scope_0_3_2": "Qu 2026-10-20 #195 S2 Q1 A：GB 平台含 Pocket 三色（先减面，Qu 再过目）"
+      },
+      "runtime": {
+        "triangles": 57262,
+        "meshes": 51,
+        "materials": 11,
+        "textures": "1024×307, 1024×869, 1024×469, 1024×302（1.994 MPix）"
+      },
+      "source_licence_note": "红机背面铭牌与序号条码图案衍生自 curbsideaudio / GBHWDB https://gbhwdb.gekkio.fi/consoles/mgb/curbsideaudio-1.html ，CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0/ ；照片转录重绘（#225），#442 缩图。主机形体参考 Evan-Amos（Public domain）。黑、黄背面商家照片只作对照，未嵌入。见 ATTRIBUTION.md"
+    },
+    {
+      "title": "Game Boy Pocket MGB-001 红 Red（调色板）",
+      "path": "D:/gba-ticket225/revision-09/colors/pocket-red-rear.glb",
+      "source_sha256": "70d3cdb12ed324a9de9ce567f1a0d4da68b49fc13feae1af7b6b4a1bb24ad286",
+      "runtime_derivative_sha256": "b69d75b720132c0d4117ec666a2fb58d6d33c9d2cafb706f14b510610b5b3dde",
+      "bytes": 296096,
+      "sha256": "f98c5509788dc51bbcf99e8519ba8401040c2527285f81527490446e82c48ec7",
+      "application_path": "app/platform/models/colours/mgb001-red-palette.glb",
+      "colour": "red",
+      "shared_geometry_role": "palette",
+      "shared_geometry_base": "app/platform/models/colours/mgb001-black.glb",
+      "derivation": "同 mgb001-black 的减面与定稿得到该色完整运行时件（sha b69d75b7），再 python -m tools.models.palette（#442）：节点树同基底；只给 24 个随色变化的网格节点留每图元首个三角形与该色材质/贴图；Godot 4.7.2 换色后与该色完整运行时件逐 surface 0 差异",
+      "status": "Qu_approved_runtime_derivative_2026-10-20",
+      "approval": {
+        "shape_colour": "Qu 2026-10-15 22:55:02 Inbox v3-225-rear-r9 A（#225 revision-09 三色）",
+        "runtime_derivative": "Qu 2026-10-20 Inbox v032-442-pocket-decimate-r1 = pass（#442 减面前后对照图）",
+        "scope_0_3_2": "Qu 2026-10-20 #195 S2 Q1 A：GB 平台含 Pocket 三色（先减面，Qu 再过目）"
+      },
+      "source_licence_note": "红机背面铭牌与序号条码图案衍生自 curbsideaudio / GBHWDB https://gbhwdb.gekkio.fi/consoles/mgb/curbsideaudio-1.html ，CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0/ ；照片转录重绘（#225），#442 缩图。主机形体参考 Evan-Amos（Public domain）。黑、黄背面商家照片只作对照，未嵌入。见 ATTRIBUTION.md"
+    },
+    {
+      "title": "Game Boy Pocket MGB-001 黄 Yellow（调色板）",
+      "path": "D:/gba-ticket225/revision-09/colors/pocket-yellow-rear.glb",
+      "source_sha256": "134e06ab7fd9285138284ba2e41a75202b64ab939c65e2e6a73fc9fd3dfcf50c",
+      "runtime_derivative_sha256": "ab5264ce2922fdf04427bc507a57ad5cdb8dc88b71ad18027cba7255fcf5597b",
+      "bytes": 286168,
+      "sha256": "ad807c9d2facef746a9e98e2c553ee15f0dd7cd1e34e78e348570d3ca5882ebb",
+      "application_path": "app/platform/models/colours/mgb001-yellow-palette.glb",
+      "colour": "yellow",
+      "shared_geometry_role": "palette",
+      "shared_geometry_base": "app/platform/models/colours/mgb001-black.glb",
+      "derivation": "同 mgb001-black 的减面与定稿得到该色完整运行时件（sha ab5264ce），再 python -m tools.models.palette（#442）：节点树同基底；只给 24 个随色变化的网格节点留每图元首个三角形与该色材质/贴图；Godot 4.7.2 换色后与该色完整运行时件逐 surface 0 差异",
+      "status": "Qu_approved_runtime_derivative_2026-10-20",
+      "approval": {
+        "shape_colour": "Qu 2026-10-15 22:55:02 Inbox v3-225-rear-r9 A（#225 revision-09 三色）",
+        "runtime_derivative": "Qu 2026-10-20 Inbox v032-442-pocket-decimate-r1 = pass（#442 减面前后对照图）",
+        "scope_0_3_2": "Qu 2026-10-20 #195 S2 Q1 A：GB 平台含 Pocket 三色（先减面，Qu 再过目）"
+      }
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-black_lens-led-candidate.png",
+      "source": "Godot 4.7.2 extraction of mgb001-black.glb image bufferView（#442 缩图）",
+      "sha256": "868806b280bafe43785030a0f5fd5d0e2a3eacc0797c972b499f00d2ca63845a",
+      "status": "derived-extracted-texture"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-black_regulatory-black-china.png",
+      "source": "Godot 4.7.2 extraction of mgb001-black.glb image bufferView（#442 缩图）",
+      "sha256": "b4f3488a444959d53d9939a0a838d2dc80db86741c5d9870f236d613138a7862",
+      "status": "derived-extracted-texture"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-black_serial-black-MG117693799.png",
+      "source": "Godot 4.7.2 extraction of mgb001-black.glb image bufferView（#442 缩图）",
+      "sha256": "dfee17583b82a6a3ae0388f6e6bfb698104ba5122fb108c0657781ba89ea01a4",
+      "status": "derived-extracted-texture"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-black_service.png",
+      "source": "Godot 4.7.2 extraction of mgb001-black.glb image bufferView（#442 缩图）",
+      "sha256": "4f64df34709dd566dc24962425cce18bf7f8fe1cac488cb8c28f5c77016384f7",
+      "status": "derived-extracted-texture"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-red-palette_regulatory-red-japan.png",
+      "source": "Godot 4.7.2 extraction of mgb001-red-palette.glb image bufferView（#442 缩图）",
+      "sha256": "6035478b1634861d9532bb4e7952c41f41eb4a460cd74c58233759295067ef65",
+      "status": "derived-extracted-texture",
+      "source_licence_note": "CC BY-SA 4.0 衍生图案（curbsideaudio / GBHWDB），见 ATTRIBUTION.md"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-red-palette_serial-red-MG900133792.png",
+      "source": "Godot 4.7.2 extraction of mgb001-red-palette.glb image bufferView（#442 缩图）",
+      "sha256": "5d9d20ff607f64d7ad3dac58701212dba5f8a72ebd78a9cbe799347dd05f2c9d",
+      "status": "derived-extracted-texture",
+      "source_licence_note": "CC BY-SA 4.0 衍生图案（curbsideaudio / GBHWDB），见 ATTRIBUTION.md"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-yellow-palette_regulatory-yellow-china.png",
+      "source": "Godot 4.7.2 extraction of mgb001-yellow-palette.glb image bufferView（#442 缩图）",
+      "sha256": "b4f3488a444959d53d9939a0a838d2dc80db86741c5d9870f236d613138a7862",
+      "status": "derived-extracted-texture"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-yellow-palette_serial-yellow-MG140724156.png",
+      "source": "Godot 4.7.2 extraction of mgb001-yellow-palette.glb image bufferView（#442 缩图）",
+      "sha256": "fcc2eb96ad4a2e564676d5525e20d55f64cfccca4737ee1268133faa4b525636",
+      "status": "derived-extracted-texture"
+    },
+    {
+      "title": "GBA AGB-001 ミルキーピンク / Fuchsia JP — #448 approved colour",
+      "path": "D:\\gba-orchestration-storage\\campaigns\\pocket-museum-v3\\deliveries\\448\\candidates-r1\\a\\agb001-fuchsia-jp.glb",
+      "bytes": 5543720,
+      "sha256": "2a0f5bdfa6467783cce7eec7db7fa8f7c5f966fa0ddbc74297a965d59168c442",
+      "application_path": "app/platform/models/colours/agb001-fuchsia-jp.glb",
+      "colour": "fuchsia",
+      "region": "jp",
+      "status": "Qu-approved-colour-pending-platform-integration",
+      "colour_approved": true,
+      "colour_approval": "Qu 2026-10-20 Inbox v033-448-fuchsia-colour-r1 = A (photo-ratio colour)",
+      "registration_pending": true,
+      "runtime_role": "approved_colour_pending_platform_integration_AGB_r08",
+      "source_version": "r08-normals-plus-212-Astra-revision3-plus-448-fuchsia-a",
+      "file_revision": "r08-normals-plus-448-r1-a",
+      "derived_from_application_path": "app/platform/models/colours/agb001-glacier-jp.glb",
+      "derived_from_sha256": "d9e44b67d0cc908768c3ccb13cbb5ff2c7f20909977163c8b05b1342c4f3a0af",
+      "upstream_registered_sha256": "2a7769764a3a6eb74638aef24f7ca417f392ec867969e07723348f789b448490",
+      "colour_reference": "https://commons.wikimedia.org/wiki/File:Nintendo-Game-Boy-Advance-Pink-FL.jpg",
+      "colour_reference_page": "https://www.nintendo.co.jp/n08/hardware/gba/index.html",
+      "sources": "D:\\gba-orchestration-storage\\campaigns\\pocket-museum-v3\\deliveries\\448\\SOURCES.md",
+      "registered_baseColor": {
+        "Glacier_shell_uniform": [
+          0.782815,
+          0.48237,
+          0.515124,
+          1
+        ],
+        "internal_glacier_moulding": [
+          1.0,
+          0.51816,
+          0.5046,
+          1
+        ]
+      },
+      "usage_note": "#448: geometry, UV, textures, labels and transmission parameters byte-identical to Glacier; only the two transmissive base colours differ. Material names kept so Colours.restore_glacier applies; platform-page wiring (set.gd file-name condition, colours.gd, styles.gd) is left to the 0.3.3 style integration."
+    },
+    {
+      "title": "GBA AGB-001 ミルキーピンク / Fuchsia US — #448 approved colour",
+      "path": "D:\\gba-orchestration-storage\\campaigns\\pocket-museum-v3\\deliveries\\448\\candidates-r1\\a\\agb001-fuchsia-us.glb",
+      "bytes": 5564228,
+      "sha256": "e97624699c374131d6786253048ea89286370eb4622433d80bdc7312061f6db4",
+      "application_path": "app/platform/models/colours/agb001-fuchsia-us.glb",
+      "colour": "fuchsia",
+      "region": "us",
+      "status": "Qu-approved-colour-pending-platform-integration",
+      "colour_approved": true,
+      "colour_approval": "Qu 2026-10-20 Inbox v033-448-fuchsia-colour-r1 = A (photo-ratio colour)",
+      "registration_pending": true,
+      "runtime_role": "approved_colour_pending_platform_integration_AGB_r08",
+      "source_version": "r08-normals-plus-212-Astra-revision3-plus-448-fuchsia-a",
+      "file_revision": "r08-normals-plus-448-r1-a",
+      "derived_from_application_path": "app/platform/models/colours/agb001-glacier-us.glb",
+      "derived_from_sha256": "ca3c431132762c70d37fa191ccb4e090610e3ab2ade297aee986c680b2c20c61",
+      "upstream_registered_sha256": "5b1b38971f8e2e50434190b9236072ad7d56940feb049b50f77610e70230e23a",
+      "colour_reference": "https://commons.wikimedia.org/wiki/File:Nintendo-Game-Boy-Advance-Pink-FL.jpg",
+      "colour_reference_page": "https://www.nintendo.co.jp/n08/hardware/gba/index.html",
+      "sources": "D:\\gba-orchestration-storage\\campaigns\\pocket-museum-v3\\deliveries\\448\\SOURCES.md",
+      "registered_baseColor": {
+        "Glacier_shell_uniform": [
+          0.782815,
+          0.48237,
+          0.515124,
+          1
+        ],
+        "internal_glacier_moulding": [
+          1.0,
+          0.51816,
+          0.5046,
+          1
+        ]
+      },
+      "usage_note": "#448: geometry, UV, textures, labels and transmission parameters byte-identical to Glacier; only the two transmissive base colours differ. Material names kept so Colours.restore_glacier applies; platform-page wiring (set.gd file-name condition, colours.gd, styles.gd) is left to the 0.3.3 style integration."
+    },
+    {
+      "title": "GBA SP AGS-001 珍珠粉 Pearl Pink（调色板）",
+      "path": "D:/gba-orchestration-storage/campaigns/pocket-museum-v3/deliveries/449/candidates-r1/ags001-pearl-pink.glb",
+      "source_sha256": "5dcec37c28c5a18dba278b37e59ccf9ffad7125fc76bcdb53042082e9ad0a2c7",
+      "bytes": 24812,
+      "sha256": "23a52ba6af532477d30eb3807477bd24e5c4e99cf1cc7b2aadae201b52f92c29",
+      "application_path": "app/platform/models/colours/ags001-pearl-pink-palette.glb",
+      "colour": "pearl-pink",
+      "shared_geometry_role": "palette",
+      "shared_geometry_base": "app/platform/models/colours/ags001-deep-blue.glb",
+      "derivation": "python -m tools.models.palette（#449）：沿用 #442 基底与节点树；26 个随色变化节点、32 个图元各留首个三角形供提取材质。完整获批件 BIN、几何、UV、动画不变；运行时只向原基底套材质，保留 LidOpenClose。",
+      "status": "Qu_approved_colour_2026-10-20",
+      "approval": {
+        "colour": "Qu 2026-10-20 Inbox v032-449-sp-colours-r1 = A+B+C；A Pearl Pink 展示款通过，B 前光 Pearl Blue 入库留存不展示",
+        "shape": "继承 #442 已批准 AGS-001 共用几何；本轮完整候选 BIN 与基底相同"
+      },
+      "runtime_role": "approved_colour_pending_platform_integration_AGS001",
+      "usage_note": "获批展示款；本票只入库，不接平台页或过场",
+      "runtime": {
+        "source_triangles": 28214,
+        "triangles_with_base": 28214,
+        "materials_with_base": 13,
+        "palette_triangles": 32,
+        "palette_materials": 8,
+        "textures": "none"
+      },
+      "sources": "D:/gba-orchestration-storage/campaigns/pocket-museum-v3/deliveries/449/SOURCES.md",
+      "source_licence_note": "参考实拍只用于估色，未嵌入照片像素。Pearl Pink：Perigeee / GBHWDB；前光 Pearl Blue：gekkio / GBHWDB；CC BY-SA 4.0；见 ATTRIBUTION.md 与 docs/verification/449-sp-colours.md",
+      "registration_pending": true
+    },
+    {
+      "title": "GBA SP AGS-001 前光珍珠蓝 Pearl Blue（调色板）",
+      "path": "D:/gba-orchestration-storage/campaigns/pocket-museum-v3/deliveries/449/candidates-r1/ags001-pearl-blue-frontlit.glb",
+      "source_sha256": "71b155f5a83c9a1c3f1245b26c5cc0cdaf8fe1240a4f17f63005218b27222390",
+      "bytes": 24816,
+      "sha256": "d448b6f8e14ee57b42da6b738be0b6480f969ba35d5b00cdf40e0c51158bf894",
+      "application_path": "app/platform/models/colours/ags001-pearl-blue-frontlit-palette.glb",
+      "colour": "pearl-blue-frontlit",
+      "shared_geometry_role": "palette",
+      "shared_geometry_base": "app/platform/models/colours/ags001-deep-blue.glb",
+      "derivation": "python -m tools.models.palette（#449）：沿用 #442 基底与节点树；26 个随色变化节点、32 个图元各留首个三角形供提取材质。完整获批件 BIN、几何、UV、动画不变；运行时只向原基底套材质，保留 LidOpenClose。",
+      "status": "Qu_approved_retained_colour_2026-10-20",
+      "approval": {
+        "colour": "Qu 2026-10-20 Inbox v032-449-sp-colours-r1 = A+B+C；A Pearl Pink 展示款通过，B 前光 Pearl Blue 入库留存不展示",
+        "shape": "继承 #442 已批准 AGS-001 共用几何；本轮完整候选 BIN 与基底相同"
+      },
+      "runtime_role": "retained_colour_not_displayed_AGS001_frontlit",
+      "usage_note": "仅入库留存，当前不展示、不增加前/背光选择；软件展示 Pearl Blue 用 #458 的 AGS-101 新形体",
+      "runtime": {
+        "source_triangles": 28214,
+        "triangles_with_base": 28214,
+        "materials_with_base": 13,
+        "palette_triangles": 32,
+        "palette_materials": 8,
+        "textures": "none"
+      },
+      "sources": "D:/gba-orchestration-storage/campaigns/pocket-museum-v3/deliveries/449/SOURCES.md",
+      "source_licence_note": "参考实拍只用于估色，未嵌入照片像素。Pearl Pink：Perigeee / GBHWDB；前光 Pearl Blue：gekkio / GBHWDB；CC BY-SA 4.0；见 ATTRIBUTION.md 与 docs/verification/449-sp-colours.md"
+    },
+    {
+      "title": "colours/gb-dmg01-r2-black.glb",
+      "path": "D:/gba-ticket225/dmg-colours/r2/candidate-02/models/gb-dmg01-black-r2.glb",
+      "application_path": "app/platform/models/colours/gb-dmg01-r2-black.glb",
+      "bytes": 2480032,
+      "sha256": "e9042993c8dbbd74c7ae0c1c9701a016a4a12fc525dc51a172ed766b56816dd5",
+      "status": "Qu-approved-model-pending-platform-visual-acceptance",
+      "approval": "Qu 2026-10-16 16:25:50 Inbox v3-225-dmg-colours-r2 A；2026-10-20 #195 S2 Q1 A；#442 共用几何交接。",
+      "source_licence_note": "来源入口：D:/gba-ticket225/dmg-colours/r2/candidate-02/source-licenses.json、DELIVERY.txt；#195 S2 §1.6 核对记录。GBHWDB 参考照片 CC BY-SA 4.0，仅作参考、未嵌入；两张材质贴图由制作脚本生成。原色灰继承 #168 已接收资产；不把参考许可扩展为模型或商标授权。",
+      "source_sha256": "05d874cae8618e1c18d9174345d641e01b762b5c05dff7d5d3cb6b55c03ba6db",
+      "shared_geometry_base": "app/platform/models/colours/gb-dmg01-r2-black.glb",
+      "shared_geometry_role": "base",
+      "derivation": "#442 tools/models/palette.py；完整基底＋逐节点逐 surface 材质调色板；两张相同贴图外置共用。灰色 print 三图元映射到基底四 surface。"
+    },
+    {
+      "title": "colours/gb-dmg01-r2-classic-grey-palette.glb",
+      "path": "D:/gba-ticket225/dmg-colours/r2/candidate-02/models/gb-dmg01-classic-grey-r2.glb",
+      "application_path": "app/platform/models/colours/gb-dmg01-r2-classic-grey-palette.glb",
+      "bytes": 16032,
+      "sha256": "210b57d8cdc42db0f39f6533cd8f3bdf5edf20176902e37279e005aebeb35135",
+      "status": "Qu-approved-model-pending-platform-visual-acceptance",
+      "approval": "Qu 2026-10-16 16:25:50 Inbox v3-225-dmg-colours-r2 A；2026-10-20 #195 S2 Q1 A；#442 共用几何交接。",
+      "source_licence_note": "来源入口：D:/gba-ticket225/dmg-colours/r2/candidate-02/source-licenses.json、DELIVERY.txt；#195 S2 §1.6 核对记录。GBHWDB 参考照片 CC BY-SA 4.0，仅作参考、未嵌入；两张材质贴图由制作脚本生成。原色灰继承 #168 已接收资产；不把参考许可扩展为模型或商标授权。",
+      "source_sha256": "af66d49b9789082ebef43761f208e8f8349f5ebd4d5f23fd593f6ee97396d678",
+      "shared_geometry_base": "app/platform/models/colours/gb-dmg01-r2-black.glb",
+      "shared_geometry_role": "palette",
+      "derivation": "#442 tools/models/palette.py；完整基底＋逐节点逐 surface 材质调色板；两张相同贴图外置共用。灰色 print 三图元映射到基底四 surface。"
+    },
+    {
+      "title": "colours/gb-dmg01-r2-red-palette.glb",
+      "path": "D:/gba-ticket225/dmg-colours/r2/candidate-02/models/gb-dmg01-red-r2.glb",
+      "application_path": "app/platform/models/colours/gb-dmg01-r2-red-palette.glb",
+      "bytes": 16220,
+      "sha256": "dda972f25e6d4c0efd759b649b427fcd1ec3a1c45c5d675c278d685035ede4d3",
+      "status": "Qu-approved-model-pending-platform-visual-acceptance",
+      "approval": "Qu 2026-10-16 16:25:50 Inbox v3-225-dmg-colours-r2 A；2026-10-20 #195 S2 Q1 A；#442 共用几何交接。",
+      "source_licence_note": "来源入口：D:/gba-ticket225/dmg-colours/r2/candidate-02/source-licenses.json、DELIVERY.txt；#195 S2 §1.6 核对记录。GBHWDB 参考照片 CC BY-SA 4.0，仅作参考、未嵌入；两张材质贴图由制作脚本生成。原色灰继承 #168 已接收资产；不把参考许可扩展为模型或商标授权。",
+      "source_sha256": "854d2066f5682c81aaa9ad9873e77a0fef19f5ecc0f623c10810ccd1124c2792",
+      "shared_geometry_base": "app/platform/models/colours/gb-dmg01-r2-black.glb",
+      "shared_geometry_role": "palette",
+      "derivation": "#442 tools/models/palette.py；完整基底＋逐节点逐 surface 材质调色板；两张相同贴图外置共用。灰色 print 三图元映射到基底四 surface。"
+    },
+    {
+      "title": "colours/gb-dmg01-r2-yellow-palette.glb",
+      "path": "D:/gba-ticket225/dmg-colours/r2/candidate-02/models/gb-dmg01-yellow-r2.glb",
+      "application_path": "app/platform/models/colours/gb-dmg01-r2-yellow-palette.glb",
+      "bytes": 16224,
+      "sha256": "5a168cedbaf0e56d65e0abd45dcc62fb9e2ef8f5269c35ea6bd9057bc349393a",
+      "status": "Qu-approved-model-pending-platform-visual-acceptance",
+      "approval": "Qu 2026-10-16 16:25:50 Inbox v3-225-dmg-colours-r2 A；2026-10-20 #195 S2 Q1 A；#442 共用几何交接。",
+      "source_licence_note": "来源入口：D:/gba-ticket225/dmg-colours/r2/candidate-02/source-licenses.json、DELIVERY.txt；#195 S2 §1.6 核对记录。GBHWDB 参考照片 CC BY-SA 4.0，仅作参考、未嵌入；两张材质贴图由制作脚本生成。原色灰继承 #168 已接收资产；不把参考许可扩展为模型或商标授权。",
+      "source_sha256": "a32c285bb7f88026aa790609fd6002510332d0e4233ba820cf1ab0be61afc4d4",
+      "shared_geometry_base": "app/platform/models/colours/gb-dmg01-r2-black.glb",
+      "shared_geometry_role": "palette",
+      "derivation": "#442 tools/models/palette.py；完整基底＋逐节点逐 surface 材质调色板；两张相同贴图外置共用。灰色 print 三图元映射到基底四 surface。"
+    },
+    {
+      "title": "colours/gb-dmg01-r2_shell-normal.png",
+      "path": "D:/gba-ticket225/dmg-colours/r2/candidate-02/models/*.glb embedded image",
+      "application_path": "app/platform/models/colours/gb-dmg01-r2_shell-normal.png",
+      "bytes": 1323931,
+      "sha256": "e74ebfc2d697d25e74b47cf6c39041281db26c5a26fd8825760ad2da01aae6dc",
+      "status": "Qu-approved-model-pending-platform-visual-acceptance",
+      "approval": "Qu 2026-10-16 16:25:50 Inbox v3-225-dmg-colours-r2 A；2026-10-20 #195 S2 Q1 A；#442 共用几何交接。",
+      "source_licence_note": "来源入口：D:/gba-ticket225/dmg-colours/r2/candidate-02/source-licenses.json、DELIVERY.txt；#195 S2 §1.6 核对记录。GBHWDB 参考照片 CC BY-SA 4.0，仅作参考、未嵌入；两张材质贴图由制作脚本生成。原色灰继承 #168 已接收资产；不把参考许可扩展为模型或商标授权。",
+      "derivation": "#442 原件内嵌 PNG 逐字节外置，四色共用，mipmaps/generate=true。"
+    },
+    {
+      "title": "colours/gb-dmg01-r2_shell-metallic-roughness.png",
+      "path": "D:/gba-ticket225/dmg-colours/r2/candidate-02/models/*.glb embedded image",
+      "application_path": "app/platform/models/colours/gb-dmg01-r2_shell-metallic-roughness.png",
+      "bytes": 691841,
+      "sha256": "39adf52242984313ecd0271ae13f327438303ec1989528c4b23059bd5d7fe22d",
+      "status": "Qu-approved-model-pending-platform-visual-acceptance",
+      "approval": "Qu 2026-10-16 16:25:50 Inbox v3-225-dmg-colours-r2 A；2026-10-20 #195 S2 Q1 A；#442 共用几何交接。",
+      "source_licence_note": "来源入口：D:/gba-ticket225/dmg-colours/r2/candidate-02/source-licenses.json、DELIVERY.txt；#195 S2 §1.6 核对记录。GBHWDB 参考照片 CC BY-SA 4.0，仅作参考、未嵌入；两张材质贴图由制作脚本生成。原色灰继承 #168 已接收资产；不把参考许可扩展为模型或商标授权。",
+      "derivation": "#442 原件内嵌 PNG 逐字节外置，四色共用，mipmaps/generate=true。"
+    },
+    {
+      "title": "colours/cgb001-grape.glb",
+      "path": "D:/gba-ticket226/draft-v13/gbc.glb",
+      "application_path": "app/platform/models/colours/cgb001-grape.glb",
+      "bytes": 4737084,
+      "sha256": "2dd97ef7aa2a991814214b5aa8c7f55d0fc2fe41ee1d8c2e6b287fb40c212ae2",
+      "status": "Qu-approved-model-pending-platform-visual-acceptance",
+      "approval": "Qu 2026-10-16 11:12 Inbox v3-226-fall-method A；2026-10-20 #195 S2 Q1 A。",
+      "source_licence_note": "来源入口 D:/gba-ticket226/HANDOFF-195.md、references/；#195 S2 §1.6 核对全部材质为自建色值，无嵌入第三方图像。形体与商标仅沿用该交付依据。"
+    },
+    {
+      "title": "gbc-cart-cgb-only.glb",
+      "path": "D:/gba-ticket226/cart-v5b/gbc-cart-cgb-only.glb",
+      "application_path": "app/platform/models/gbc-cart-cgb-only.glb",
+      "bytes": 930096,
+      "sha256": "cdd3dac563235d410501b7a51806ee5ffa9d18a79c528c2c90a8d9005a6f2ad5",
+      "status": "Qu-approved-model-pending-platform-visual-acceptance",
+      "approval": "Qu 2026-10-16 12:21 / 12:44 A，#226；2026-10-20 #195 S2 Q1 A。",
+      "source_licence_note": "来源入口 D:/gba-ticket226/HANDOFF-195.md、references/cart-colour/SOURCES.md；#195 S2 §1.6 核对全部材质为自建色值，无嵌入第三方图像。透明壳沿用原 GLB alpha BLEND。"
+    },
+    {
+      "title": "gb-dmg-cartridge.glb",
+      "path": "D:/gba-ticket225/final-selection/gb-dmg-cartridge.glb",
+      "application_path": "app/platform/models/gb-dmg-cartridge.glb",
+      "bytes": 377036,
+      "sha256": "08fde8e4e190e7bac30970141ac4425cbb61b1bc19d2427328c16af42f13baba",
+      "status": "Qu-approved-model-pending-platform-visual-acceptance",
+      "approval": "Qu #225 决定用原版；#225 issuecomment-6196062238；#195 S2 §1.2，08fde8e4 原件。",
+      "source_licence_note": "来源与许可沿用 #168 原版 GB 卡带资产链；#225 只读复用确认，原件 SHA 08fde8e4e190e7bac30970141ac4425cbb61b1bc19d2427328c16af42f13baba。无图像贴图，不新增第三方图片。"
+    },
+    {
+      "title": "SNS-101-console.glb",
+      "path": "D:/gba-ticket240/final-v01/SNS-101-console.glb",
+      "application_path": "app/platform/models/SNS-101-console.glb",
+      "bytes": 4427696,
+      "sha256": "fe31ccfe0c0c4f49ebb5ed00a316613c653e9bb6de037d5389cecb54996f3150",
+      "status": "Qu-approved-model-pending-platform-visual-acceptance",
+      "approval": "Qu 2026-10-16 03:22:49 Inbox v3-240-final-accept A；2026-10-20 #195 S2 Q2 A。",
+      "source_licence_note": "来源入口 D:/gba-ticket240/final-v01/README.md、D:/gba-ticket240/references/sources.json；#195 S2 §1.6 核对：无图像纹理，商标是注明 PD-textlogo 来源的挤出轮廓。Evan-Amos 参考 Public domain；非自由照片仅作内部对照，未进入模型/仓库/安装包。北美底面为估计。"
+    },
+    {
+      "title": "SHVC-101-console.glb",
+      "path": "D:/gba-ticket240/final-v01/SHVC-101-console.glb",
+      "application_path": "app/platform/models/SHVC-101-console.glb",
+      "bytes": 4020440,
+      "sha256": "03cc104c0f4de86ada105aaac2b9f52bb83a9f0c8933e805dfd732064e678326",
+      "status": "Qu-approved-model-pending-platform-visual-acceptance",
+      "approval": "Qu 2026-10-16 03:22:49 Inbox v3-240-final-accept A；2026-10-20 #195 S2 Q2 A。",
+      "source_licence_note": "来源入口 D:/gba-ticket240/final-v01/README.md、D:/gba-ticket240/references/sources.json；#195 S2 §1.6 核对：无图像纹理，商标是注明 PD-textlogo 来源的挤出轮廓。Evan-Amos 参考 Public domain；非自由照片仅作内部对照，未进入模型/仓库/安装包。北美底面为估计。"
+    },
+    {
+      "title": "colours/gb-dmg01-r2-white-palette.glb",
+      "path": "D:/gba-orchestration-storage/campaigns/pocket-museum-v3/deliveries/455/r02-review/models/gb-dmg01-white-r01.glb",
+      "application_path": "app/platform/models/colours/gb-dmg01-r2-white-palette.glb",
+      "bytes": 16224,
+      "sha256": "b7010c57e425c1b65d6261a39cb53f5b02d34f325da69dbf2982a58685db986f",
+      "status": "Qu-approved-model-pending-platform-visual-acceptance",
+      "approval": "Qu 2026-10-20 Inbox v040-455-dmg-colours-r1 白通过（模型确认）；#511 用 tools.models.palette 抽调色板接入",
+      "source_sha256": "f49125c897f815de52255c62bd8c00a185072f8e773f1c9b8480a5dd39d231a5",
+      "shared_geometry_base": "app/platform/models/colours/gb-dmg01-r2-black.glb",
+      "shared_geometry_role": "palette",
+      "derivation": "#511 tools/models/palette.py：完整白机相对黑基底抽调色板；共用 shell-normal / shell-metallic-roughness"
+    },
+    {
+      "title": "colours/gb-dmg01-r2-green-palette.glb",
+      "path": "D:/gba-orchestration-storage/campaigns/pocket-museum-v3/deliveries/455/r02-review/models/gb-dmg01-green-r01.glb",
+      "application_path": "app/platform/models/colours/gb-dmg01-r2-green-palette.glb",
+      "bytes": 16224,
+      "sha256": "a1a10a2b8a5bad94e855366bb993f765bcb0150ec78effe626624e00d9130343",
+      "status": "Qu-approved-model-pending-platform-visual-acceptance",
+      "approval": "Qu 2026-10-20 Inbox v040-455-dmg-colours-r1 绿通过（模型确认）；#511 用 tools.models.palette 抽调色板接入",
+      "source_sha256": "b8c8f53884c9ab0feb6a8b662f40dcfedfb5056627508cdf866a056e750793dc",
+      "shared_geometry_base": "app/platform/models/colours/gb-dmg01-r2-black.glb",
+      "shared_geometry_role": "palette",
+      "derivation": "#511 tools/models/palette.py：完整绿机相对黑基底抽调色板；共用 shell-normal / shell-metallic-roughness"
+    },
+    {
+      "title": "Game Boy Pocket MGB-001 · grey（调色板）",
+      "path": "D:/gba-orchestration-storage/campaigns/pocket-museum-v3/deliveries/456/palettes-r1/mgb001-grey-palette.glb",
+      "application_path": "app/platform/models/colours/mgb001-grey-palette.glb",
+      "bytes": 328740,
+      "sha256": "f37365bc975a81b368a2671f811ea1b27752aee6b2ec18c70d133fddd282b952",
+      "colour": "grey",
+      "shared_geometry_role": "palette",
+      "shared_geometry_base": "app/platform/models/colours/mgb001-black.glb",
+      "source_sha256": "117779d3eb8dae97e9982f31c11a25a45d2a5a28dd19fe34d1a019784f8c8b80",
+      "derivation": "#456 palettes-r1（tools.models.palette）原字节接入 #511；基底 mgb001-black.glb sha 561ef147…",
+      "status": "Qu_approved_model_confirmation_2026-10-20",
+      "approval": "Qu 2026-10-20 Inbox v040-456-pocket-colours-r1 五色通过（模型确认）；#511 平台页接入"
+    },
+    {
+      "title": "Game Boy Pocket MGB-001 · green（调色板）",
+      "path": "D:/gba-orchestration-storage/campaigns/pocket-museum-v3/deliveries/456/palettes-r1/mgb001-green-palette.glb",
+      "application_path": "app/platform/models/colours/mgb001-green-palette.glb",
+      "bytes": 328748,
+      "sha256": "79f95c4fab5696cb1b5688a8ea0ed3566b99d99791ce1b8b1524f5a728457f11",
+      "colour": "green",
+      "shared_geometry_role": "palette",
+      "shared_geometry_base": "app/platform/models/colours/mgb001-black.glb",
+      "source_sha256": "bd47fa7dd8f3de7934b80cec7ef68627fcaa8f39396507b9f1028fa58f4577ce",
+      "derivation": "#456 palettes-r1（tools.models.palette）原字节接入 #511；基底 mgb001-black.glb sha 561ef147…",
+      "status": "Qu_approved_model_confirmation_2026-10-20",
+      "approval": "Qu 2026-10-20 Inbox v040-456-pocket-colours-r1 五色通过（模型确认）；#511 平台页接入"
+    },
+    {
+      "title": "Game Boy Pocket MGB-001 · silver（调色板）",
+      "path": "D:/gba-orchestration-storage/campaigns/pocket-museum-v3/deliveries/456/palettes-r1/mgb001-silver-palette.glb",
+      "application_path": "app/platform/models/colours/mgb001-silver-palette.glb",
+      "bytes": 322584,
+      "sha256": "b88dea1d7bf48a61925c91f7c9be0a0f9faa47f1dd0948e772062c5a03d6a856",
+      "colour": "silver",
+      "shared_geometry_role": "palette",
+      "shared_geometry_base": "app/platform/models/colours/mgb001-black.glb",
+      "source_sha256": "5f876a87d634281f4ef1c698d75f182180e62dce50f92625f9f02ed9123967c5",
+      "derivation": "#456 palettes-r1（tools.models.palette）原字节接入 #511；基底 mgb001-black.glb sha 561ef147…",
+      "status": "Qu_approved_model_confirmation_2026-10-20",
+      "approval": "Qu 2026-10-20 Inbox v040-456-pocket-colours-r1 五色通过（模型确认）；#511 平台页接入"
+    },
+    {
+      "title": "Game Boy Pocket MGB-001 · gold（调色板）",
+      "path": "D:/gba-orchestration-storage/campaigns/pocket-museum-v3/deliveries/456/palettes-r1/mgb001-gold-palette.glb",
+      "application_path": "app/platform/models/colours/mgb001-gold-palette.glb",
+      "bytes": 328752,
+      "sha256": "9e4f85796e6e5699bc6c621a3443be5a43b76241ec204a2efe9d4089a017f767",
+      "colour": "gold",
+      "shared_geometry_role": "palette",
+      "shared_geometry_base": "app/platform/models/colours/mgb001-black.glb",
+      "source_sha256": "f3ba95849e438f75e9a4ab8ad4fb5c3401d9285f03fd7e7d68301e8c51594d8a",
+      "derivation": "#456 palettes-r1（tools.models.palette）原字节接入 #511；基底 mgb001-black.glb sha 561ef147…",
+      "status": "Qu_approved_model_confirmation_2026-10-20",
+      "approval": "Qu 2026-10-20 Inbox v040-456-pocket-colours-r1 五色通过（模型确认）；#511 平台页接入"
+    },
+    {
+      "title": "Game Boy Pocket MGB-001 · pink（调色板）",
+      "path": "D:/gba-orchestration-storage/campaigns/pocket-museum-v3/deliveries/456/palettes-r1/mgb001-pink-palette.glb",
+      "application_path": "app/platform/models/colours/mgb001-pink-palette.glb",
+      "bytes": 328744,
+      "sha256": "5719e98f359c0b348c06caa4c470de751b9312f3a70454effcb60e04ea4aefb3",
+      "colour": "pink",
+      "shared_geometry_role": "palette",
+      "shared_geometry_base": "app/platform/models/colours/mgb001-black.glb",
+      "source_sha256": "2226b57cdc7c4492711fe016ead61e926a9b63ddafd062629448429e7d19218e",
+      "derivation": "#456 palettes-r1（tools.models.palette）原字节接入 #511；基底 mgb001-black.glb sha 561ef147…",
+      "status": "Qu_approved_model_confirmation_2026-10-20",
+      "approval": "Qu 2026-10-20 Inbox v040-456-pocket-colours-r1 五色通过（模型确认）；#511 平台页接入"
+    },
+    {
+      "title": "PS one SCPH-100 v43",
+      "path": "/home/noirbright/AgentJobs/pocket-museum-v3-exec/237-console-v57/input/v43.glb",
+      "application_path": "app/platform/models/psone-scph100-v43.glb",
+      "bytes": 4012220,
+      "sha256": "8973b1b474585e8b5ae5d88ebecd2f3ea86d43a6b1d46f739063badba54e73d4",
+      "triangles": 96652,
+      "status": "Qu-approved-model-pending-platform-visual-acceptance",
+      "approval": "Qu 2026-10-16 #237 选定 v43 冻结为候选；#511 从 am01s 只读取回登记",
+      "source_note": "am01s 路径；原 D:/gba-ticket24x 已不存在。#277 局部表面毛刺未修，Qu 接受 v43 带此问题。手柄沿用 #168 digital.glb。",
+      "fetch": "scp am01s:/home/noirbright/AgentJobs/pocket-museum-v3-exec/237-console-v57/input/v43.glb → D:/gba-build-511/inputs/psone-v43.glb（远端不改不删）"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-grey-palette_lens-led-candidate.png",
+      "source": "Godot 4.7.2 extraction of mgb001-grey-palette.glb image bufferView（#442 缩图）",
+      "sha256": "868806b280bafe43785030a0f5fd5d0e2a3eacc0797c972b499f00d2ca63845a",
+      "status": "derived-extracted-texture"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-grey-palette_regulatory-red-japan.png",
+      "source": "Godot 4.7.2 extraction of mgb001-grey-palette.glb image bufferView（#442 缩图）",
+      "sha256": "6035478b1634861d9532bb4e7952c41f41eb4a460cd74c58233759295067ef65",
+      "status": "derived-extracted-texture",
+      "source_licence_note": "CC BY-SA 4.0 衍生图案（curbsideaudio / GBHWDB），见 ATTRIBUTION.md"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-grey-palette_serial-red-MG900133792.png",
+      "source": "Godot 4.7.2 extraction of mgb001-grey-palette.glb image bufferView（#442 缩图）",
+      "sha256": "5d9d20ff607f64d7ad3dac58701212dba5f8a72ebd78a9cbe799347dd05f2c9d",
+      "status": "derived-extracted-texture",
+      "source_licence_note": "CC BY-SA 4.0 衍生图案（curbsideaudio / GBHWDB），见 ATTRIBUTION.md"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-green-palette_lens-led-candidate.png",
+      "source": "Godot 4.7.2 extraction of mgb001-green-palette.glb image bufferView（#442 缩图）",
+      "sha256": "868806b280bafe43785030a0f5fd5d0e2a3eacc0797c972b499f00d2ca63845a",
+      "status": "derived-extracted-texture"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-green-palette_regulatory-red-japan.png",
+      "source": "Godot 4.7.2 extraction of mgb001-green-palette.glb image bufferView（#442 缩图）",
+      "sha256": "6035478b1634861d9532bb4e7952c41f41eb4a460cd74c58233759295067ef65",
+      "status": "derived-extracted-texture",
+      "source_licence_note": "CC BY-SA 4.0 衍生图案（curbsideaudio / GBHWDB），见 ATTRIBUTION.md"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-green-palette_serial-red-MG900133792.png",
+      "source": "Godot 4.7.2 extraction of mgb001-green-palette.glb image bufferView（#442 缩图）",
+      "sha256": "5d9d20ff607f64d7ad3dac58701212dba5f8a72ebd78a9cbe799347dd05f2c9d",
+      "status": "derived-extracted-texture",
+      "source_licence_note": "CC BY-SA 4.0 衍生图案（curbsideaudio / GBHWDB），见 ATTRIBUTION.md"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-silver-palette_456 early silver lens.png",
+      "source": "Godot 4.7.2 extraction of mgb001-silver-palette.glb image bufferView（#442 缩图）",
+      "sha256": "7888e001ff285459accc5d153cd7dead3540b14569bbe80127dd37407ff2ad93",
+      "status": "derived-extracted-texture"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-silver-palette_regulatory-red-japan.png",
+      "source": "Godot 4.7.2 extraction of mgb001-silver-palette.glb image bufferView（#442 缩图）",
+      "sha256": "6035478b1634861d9532bb4e7952c41f41eb4a460cd74c58233759295067ef65",
+      "status": "derived-extracted-texture",
+      "source_licence_note": "CC BY-SA 4.0 衍生图案（curbsideaudio / GBHWDB），见 ATTRIBUTION.md"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-silver-palette_serial-red-MG900133792.png",
+      "source": "Godot 4.7.2 extraction of mgb001-silver-palette.glb image bufferView（#442 缩图）",
+      "sha256": "5d9d20ff607f64d7ad3dac58701212dba5f8a72ebd78a9cbe799347dd05f2c9d",
+      "status": "derived-extracted-texture",
+      "source_licence_note": "CC BY-SA 4.0 衍生图案（curbsideaudio / GBHWDB），见 ATTRIBUTION.md"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-gold-palette_lens-led-candidate.png",
+      "source": "Godot 4.7.2 extraction of mgb001-gold-palette.glb image bufferView（#442 缩图）",
+      "sha256": "868806b280bafe43785030a0f5fd5d0e2a3eacc0797c972b499f00d2ca63845a",
+      "status": "derived-extracted-texture"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-gold-palette_regulatory-red-japan.png",
+      "source": "Godot 4.7.2 extraction of mgb001-gold-palette.glb image bufferView（#442 缩图）",
+      "sha256": "6035478b1634861d9532bb4e7952c41f41eb4a460cd74c58233759295067ef65",
+      "status": "derived-extracted-texture",
+      "source_licence_note": "CC BY-SA 4.0 衍生图案（curbsideaudio / GBHWDB），见 ATTRIBUTION.md"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-gold-palette_serial-red-MG900133792.png",
+      "source": "Godot 4.7.2 extraction of mgb001-gold-palette.glb image bufferView（#442 缩图）",
+      "sha256": "5d9d20ff607f64d7ad3dac58701212dba5f8a72ebd78a9cbe799347dd05f2c9d",
+      "status": "derived-extracted-texture",
+      "source_licence_note": "CC BY-SA 4.0 衍生图案（curbsideaudio / GBHWDB），见 ATTRIBUTION.md"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-pink-palette_lens-led-candidate.png",
+      "source": "Godot 4.7.2 extraction of mgb001-pink-palette.glb image bufferView（#442 缩图）",
+      "sha256": "868806b280bafe43785030a0f5fd5d0e2a3eacc0797c972b499f00d2ca63845a",
+      "status": "derived-extracted-texture"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-pink-palette_regulatory-red-japan.png",
+      "source": "Godot 4.7.2 extraction of mgb001-pink-palette.glb image bufferView（#442 缩图）",
+      "sha256": "6035478b1634861d9532bb4e7952c41f41eb4a460cd74c58233759295067ef65",
+      "status": "derived-extracted-texture",
+      "source_licence_note": "CC BY-SA 4.0 衍生图案（curbsideaudio / GBHWDB），见 ATTRIBUTION.md"
+    },
+    {
+      "application_path": "app/platform/models/colours/mgb001-pink-palette_serial-red-MG900133792.png",
+      "source": "Godot 4.7.2 extraction of mgb001-pink-palette.glb image bufferView（#442 缩图）",
+      "sha256": "5d9d20ff607f64d7ad3dac58701212dba5f8a72ebd78a9cbe799347dd05f2c9d",
+      "status": "derived-extracted-texture",
+      "source_licence_note": "CC BY-SA 4.0 衍生图案（curbsideaudio / GBHWDB），见 ATTRIBUTION.md"
+    },
+    {
+      "title": "PS one · SCPH-110 同色手柄调色板（digital.glb）",
+      "path": "D:/gba-orchestration-storage/campaigns/pocket-museum-v3/deliveries/511/work/psone-colour/out/digital-psone-scph110-palette.glb",
+      "application_path": "app/platform/models/colours/digital-psone-scph110-palette.glb",
+      "bytes": 4468,
+      "sha256": "c217e070d4d216e4adb4753109240a1cb1cd1efe16e5c6053156964799ecdf33",
+      "colour": "psone-light-grey",
+      "shared_geometry_role": "palette",
+      "shared_geometry_base": "app/platform/models/digital.glb",
+      "derivation": "#511 返修：body/seam 对齐 psone-scph100-v43 PSone Light Grey plastic；tools.models.palette 自 digital.glb 抽出；仅 scph100 款式套用",
+      "status": "derived-palette",
+      "approval": "Qu 2026-10-23 Inbox v33-511-styles-accept-r1 返修：PS one 手柄与机身同色；证据见 deliveries/511/psone-colour.md"
+    }
+  ],
+  "asset_spec_is_merged": false,
+  "assembly_source_blob": "4befb2d8b07078e88fb5bc1232fd3a9a094df254",
+  "integration_merge": "82b8afc0b307ecb86cdbac7db79f67cedf7d386e"
+}

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(taiji_desktop VERSION 1.0.0 LANGUAGES C)
+project(taiji_desktop VERSION 1.0.0 LANGUAGES C CXX)
 
 set(TAIJI_BUILD_NUMBER "" CACHE STRING "Build number suffix")
 if(NOT TAIJI_BUILD_NUMBER AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/BUILD_NUMBER")
@@ -330,3 +330,44 @@ if(UNIX AND NOT APPLE)
   install(FILES packaging/systemd/system/taiji-mtpd.service
           DESTINATION lib/systemd/system)
 endif()
+
+
+# ── AYAMUM museum rendering core (in-process; linked into taiji) ────────────
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_library(museum-core STATIC
+  src/museum/render/pm_gpu_factory.cpp
+  src/museum/render/pm_gpu_gl.cpp
+  src/museum/render/pm_gpu_gles.cpp
+  src/museum/render/pm_render3d.cpp
+  src/museum/render/pm_model.cpp
+  src/museum/render/pm_stage.cpp
+  src/museum/render/generated/pm_cart_mesh.cpp
+  src/museum/render/generated/pm_console_mesh.cpp
+  src/museum/render/generated/pm_console_decal.cpp
+)
+target_include_directories(museum-core PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/museum/render"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/museum/platform"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/museum/ui"
+  "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lvgl"
+  "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lvgl/include"
+  ${SDL2_INCLUDE_DIRS}
+  ${PNG_INCLUDE_DIRS}
+)
+target_compile_definitions(museum-core PUBLIC PM_HAVE_GL=1)
+if(APPLE)
+  target_compile_definitions(museum-core PUBLIC PM_HAVE_GLES=0)
+  find_library(COCOA_LIB Cocoa REQUIRED)
+  find_library(OPENGL_LIB OpenGL REQUIRED)
+  target_link_libraries(museum-core PUBLIC ${OPENGL_LIB} ${COCOA_LIB})
+else()
+  target_compile_definitions(museum-core PUBLIC PM_HAVE_GLES=1)
+  find_package(OpenGL REQUIRED)
+  pkg_check_modules(EGL REQUIRED egl)
+  pkg_check_modules(GLES2 REQUIRED glesv2)
+  target_include_directories(museum-core PUBLIC ${EGL_INCLUDE_DIRS} ${GLES2_INCLUDE_DIRS})
+  target_link_libraries(museum-core PUBLIC
+    OpenGL::GL ${EGL_LIBRARIES} ${GLES2_LIBRARIES})
+endif()
+target_link_libraries(museum-core PUBLIC ${SDL2_LIBRARIES} m Threads::Threads)
