@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend.h"
 #include "util.h"
+#include "taiji_mum.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,15 +35,16 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 static void backend_output_size(Backend *b, int *w, int *h)
 {
     int ow = 0, oh = 0;
-    if (!b || !b->renderer) {
+    if (!b || !b->window) {
         if (w) *w = 0;
         if (h) *h = 0;
         return;
     }
     int ww = 0, wh = 0;
     SDL_GetWindowSize(b->window, &ww, &wh);
-    int raw_w = 0, raw_h = 0;
-    SDL_GetRendererOutputSize(b->renderer, &raw_w, &raw_h);
+    int raw_w = ww, raw_h = wh;
+    if (SDL_GetWindowFlags(b->window) & SDL_WINDOW_OPENGL)
+        SDL_GL_GetDrawableSize(b->window, &raw_w, &raw_h);
     const char *no_hidpi = getenv("TAIJI_NO_HIDPI");
 
     /* Small handheld windows keep the old 1x layout.  Without this guard a
@@ -72,14 +74,7 @@ static void backend_output_size(Backend *b, int *w, int *h)
 
 void backend_logical_to_window(Backend *b, int *x, int *y)
 {
-    if (!b || !b->renderer || !x || !y) return;
-    int wx = 0, wy = 0;
-#if SDL_VERSION_ATLEAST(2, 0, 18)
-    SDL_RenderLogicalToWindow(b->renderer, (float)*x, (float)*y, &wx, &wy);
-    *x = wx;
-    *y = wy;
-    return;
-#endif
+    if (!b || !b->window || !x || !y) return;
     int ww = 0, wh = 0;
     SDL_GetWindowSize(b->window, &ww, &wh);
     if (ww > 0 && wh > 0 && b->width > 0 && b->height > 0) {
@@ -742,7 +737,8 @@ bool backend_init(Backend *b, int width, int height, BackendInputCb cb, void *us
     b->window = SDL_CreateWindow("太极 / Taiji",
                                  SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                  win_w, win_h,
-                                 SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_SHOWN);
+                                 SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
+                                     SDL_WINDOW_SHOWN | SDL_WINDOW_OPENGL);
     if (!b->window) {
         fprintf(stderr, "[taiji] SDL_CreateWindow failed: %s\n", SDL_GetError());
         return false;
@@ -761,25 +757,7 @@ bool backend_init(Backend *b, int width, int height, BackendInputCb cb, void *us
     }
     SDL_SetRelativeMouseMode(SDL_FALSE);
     SDL_SetWindowGrab(b->window, SDL_FALSE);
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
-    b->renderer = SDL_CreateRenderer(b->window, -1,
-                                     SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC | SDL_RENDERER_TARGETTEXTURE);
-    if (!b->renderer) {
-        b->renderer = SDL_CreateRenderer(b->window, -1, SDL_RENDERER_SOFTWARE);
-    }
-    if (!b->renderer) {
-        fprintf(stderr, "[taiji] SDL_CreateRenderer failed: %s\n", SDL_GetError());
-        return false;
-    }
-    {
-        SDL_RendererInfo ri;
-        if (SDL_GetRendererInfo(b->renderer, &ri) == 0) {
-            g_renderer_vsync =
-                (ri.flags & SDL_RENDERER_PRESENTVSYNC) != 0;
-            if (ri.name && strstr(ri.name, "opengl"))
-                SDL_GL_SetSwapInterval(1);
-        }
-    }
+
     int draw_w = width, draw_h = height;
     backend_output_size(b, &draw_w, &draw_h);
     scale_size(&draw_w, &draw_h);
@@ -790,14 +768,25 @@ bool backend_init(Backend *b, int width, int height, BackendInputCb cb, void *us
     b->mouse_x = draw_w / 2;
     b->mouse_y = draw_h / 2;
 
-    SDL_RenderSetLogicalSize(b->renderer, b->width, b->height);
-
-    b->texture = SDL_CreateTexture(b->renderer, SDL_PIXELFORMAT_ARGB8888,
-                                   SDL_TEXTUREACCESS_STREAMING, b->width, b->height);
-    if (!b->texture) {
-        fprintf(stderr, "[taiji] SDL_CreateTexture failed: %s\n", SDL_GetError());
-        return false;
+    {
+        const char *mum_data = getenv("TAIJI_MUM_DATA");
+        if (!mum_data || !*mum_data) mum_data = "/usr/share/taiji/taiji-mum";
+        char err[256] = "";
+        b->mum = taiji_mum_create(b->window, b->width, b->height, mum_data,
+                                  err, sizeof(err));
+        if (!b->mum) {
+            fprintf(stderr, "[taiji] taiji-mum init failed: %s\n",
+                    err[0] ? err : "unknown");
+            return false;
+        }
+        fprintf(stderr, "[taiji] 3D backend: %s\n",
+                taiji_mum_gpu_name((TaijiMum *)b->mum));
+        const char *show_picker = getenv("TAIJI_MUM_PICKER");
+        if (show_picker && *show_picker == '1')
+            taiji_mum_set_enabled((TaijiMum *)b->mum, true);
     }
+    SDL_GL_SetSwapInterval(1);
+    g_renderer_vsync = true;
 
     size_t fb_bytes = (size_t)b->width * (size_t)b->height * 4u;
     b->framebuffer = (uint32_t *)malloc(fb_bytes);
@@ -844,17 +833,12 @@ static void backend_apply_size(Backend *b, int w, int h)
     if (!fb) return;
     memset(fb, 0, fb_bytes);
 
-    if (b->texture) SDL_DestroyTexture(b->texture);
-    b->texture = SDL_CreateTexture(b->renderer, SDL_PIXELFORMAT_ARGB8888,
-                                   SDL_TEXTUREACCESS_STREAMING, w, h);
-    if (!b->texture) { free(fb); return; }
-
     uint32_t *old = b->framebuffer;
     b->framebuffer = fb;
     b->width = w;
     b->height = h;
+    if (b->mum) taiji_mum_resize((TaijiMum *)b->mum, w, h);
 
-    SDL_RenderSetLogicalSize(b->renderer, w, h);
     if (b->display) {
         lv_display_set_resolution(b->display, w, h);
         lv_display_set_buffers(b->display, b->framebuffer, NULL, fb_bytes,
@@ -880,11 +864,11 @@ void backend_present(Backend *b)
      * something changed made the 120 Hz compositor schedule sparse frames
      * badly, which looked like the focus jumping backwards. */
     b->needs_present = false;
-    SDL_UpdateTexture(b->texture, NULL, b->framebuffer, b->width * 4);
-    SDL_SetRenderDrawColor(b->renderer, 5, 6, 10, 255);
-    SDL_RenderClear(b->renderer);
-    SDL_RenderCopy(b->renderer, b->texture, NULL, NULL);
-    SDL_RenderPresent(b->renderer);
+    if (b->mum)
+        taiji_mum_present((TaijiMum *)b->mum, b->framebuffer, b->width,
+                          b->height, b->width);
+    else
+        SDL_GL_SwapWindow(b->window);
 
     {
         const char *cap_env = getenv("TAJI_FPS_CAP");
@@ -1099,9 +1083,8 @@ int backend_controller_battery(Backend *b)
 void backend_shutdown(Backend *b)
 {
     if (b->controller) SDL_GameControllerClose(b->controller);
+    if (b->mum) taiji_mum_destroy((TaijiMum *)b->mum);
     if (b->framebuffer) free(b->framebuffer);
-    if (b->texture) SDL_DestroyTexture(b->texture);
-    if (b->renderer) SDL_DestroyRenderer(b->renderer);
     if (b->window) SDL_DestroyWindow(b->window);
     SDL_Quit();
     memset(b, 0, sizeof(*b));

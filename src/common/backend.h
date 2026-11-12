@@ -35,6 +35,7 @@ struct Backend {
     SDL_Window *window;
     SDL_Renderer *renderer;
     SDL_Texture *texture;
+    void *mum;
     lv_display_t *display;
     lv_indev_t *pointer;
 

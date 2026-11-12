@@ -120,6 +120,7 @@ target_include_directories(taiji PRIVATE
 )
 target_link_directories(taiji PRIVATE ${SDL2_LIBRARY_DIRS})
 target_link_libraries(taiji PRIVATE lvgl ${SDL2_LIBRARIES} m Threads::Threads z)
+set_target_properties(taiji PROPERTIES LINKER_LANGUAGE CXX)
 target_compile_definitions(taiji PRIVATE
   TAIJI_BUILD_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
   TAIJI_VERSION="${TAIJI_VERSION}"
@@ -335,39 +336,43 @@ endif()
 # ── AYAMUM museum rendering core (in-process; linked into taiji) ────────────
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-add_library(museum-core STATIC
-  src/museum/render/pm_gpu_factory.cpp
-  src/museum/render/pm_gpu_gl.cpp
-  src/museum/render/pm_gpu_gles.cpp
-  src/museum/render/pm_render3d.cpp
-  src/museum/render/pm_model.cpp
-  src/museum/render/pm_stage.cpp
-  src/museum/render/generated/pm_cart_mesh.cpp
-  src/museum/render/generated/pm_console_mesh.cpp
-  src/museum/render/generated/pm_console_decal.cpp
+add_library(taiji-mum STATIC
+  src/taiji-mum/taiji_mum.cpp
+  src/taiji-mum/render/pm_gpu_factory.cpp
+  src/taiji-mum/render/pm_gpu_gl.cpp
+  src/taiji-mum/render/pm_gpu_gles.cpp
+  src/taiji-mum/render/pm_render3d.cpp
+  src/taiji-mum/render/pm_model.cpp
+  src/taiji-mum/render/pm_stage.cpp
+  src/taiji-mum/render/generated/pm_cart_mesh.cpp
+  src/taiji-mum/render/generated/pm_console_mesh.cpp
+  src/taiji-mum/render/generated/pm_console_decal.cpp
 )
-target_include_directories(museum-core PUBLIC
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/museum/render"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/museum/platform"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/museum/ui"
+target_include_directories(taiji-mum PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/taiji-mum"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/taiji-mum/render"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/taiji-mum/platform"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/taiji-mum/ui"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lvgl"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lvgl/include"
   ${SDL2_INCLUDE_DIRS}
   ${PNG_INCLUDE_DIRS}
 )
-target_compile_definitions(museum-core PUBLIC PM_HAVE_GL=1)
+target_compile_definitions(taiji-mum PUBLIC PM_HAVE_GL=1)
 if(APPLE)
-  target_compile_definitions(museum-core PUBLIC PM_HAVE_GLES=0)
+  target_compile_definitions(taiji-mum PUBLIC PM_HAVE_GLES=0)
   find_library(COCOA_LIB Cocoa REQUIRED)
   find_library(OPENGL_LIB OpenGL REQUIRED)
-  target_link_libraries(museum-core PUBLIC ${OPENGL_LIB} ${COCOA_LIB})
+  target_link_libraries(taiji-mum PUBLIC ${OPENGL_LIB} ${COCOA_LIB})
 else()
-  target_compile_definitions(museum-core PUBLIC PM_HAVE_GLES=1)
+  target_compile_definitions(taiji-mum PUBLIC PM_HAVE_GLES=1)
   find_package(OpenGL REQUIRED)
   pkg_check_modules(EGL REQUIRED egl)
   pkg_check_modules(GLES2 REQUIRED glesv2)
-  target_include_directories(museum-core PUBLIC ${EGL_INCLUDE_DIRS} ${GLES2_INCLUDE_DIRS})
-  target_link_libraries(museum-core PUBLIC
+  target_include_directories(taiji-mum PUBLIC ${EGL_INCLUDE_DIRS} ${GLES2_INCLUDE_DIRS})
+  target_link_libraries(taiji-mum PUBLIC
     OpenGL::GL ${EGL_LIBRARIES} ${GLES2_LIBRARIES})
 endif()
-target_link_libraries(museum-core PUBLIC ${SDL2_LIBRARIES} m Threads::Threads)
+target_link_libraries(taiji-mum PUBLIC ${SDL2_LIBRARIES} m Threads::Threads)
+
+target_link_libraries(taiji PRIVATE taiji-mum)
