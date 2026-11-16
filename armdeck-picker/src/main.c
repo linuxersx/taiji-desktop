@@ -684,6 +684,7 @@ static lv_obj_t *g_tab_label[TAB_COUNT];
 static lv_obj_t *g_tab_underline[TAB_COUNT];
 static lv_obj_t *g_user_menu;
 static lv_obj_t **g_user_menu_rows;
+static int g_user_menu_height;
 static int g_user_menu_row_count;
 static int g_user_menu_x;
 static int g_user_menu_y;
@@ -830,13 +831,16 @@ static void refresh_user_menu_styles(void)
     for (int i = 0; i < g_user_menu_row_count; i++) {
         lv_obj_t *row = g_user_menu_rows[i];
         bool active = (i == g_user_highlight);
+        /* Only the background changes: no per-entry border that could shift
+         * the text or make the fill look one or two pixels off-centre. */
         lv_obj_set_style_bg_color(row,
             color_hex(active ? COL_ELEVATED : COL_CARD), 0);
         lv_obj_set_style_bg_opa(row, active ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(row, active ? 2 : 0, 0);
-        lv_obj_set_style_border_color(row, color_hex(COL_BORDER_FOCUS), 0);
-        lv_obj_set_style_text_color(row,
-            color_hex(active ? COL_TEXT : COL_TEXT2), 0);
+        lv_obj_set_style_border_width(row, 0, 0);
+        lv_obj_t *label = lv_obj_get_child(row, 0);
+        if (label)
+            lv_obj_set_style_text_color(label,
+                color_hex(active ? COL_TEXT : COL_TEXT2), 0);
         if (active) lv_obj_scroll_to_view(row, LV_ANIM_ON);
     }
 }
@@ -849,7 +853,10 @@ static void close_user_menu(const char *trigger)
     free(g_user_menu_rows);
     g_user_menu_rows = NULL;
     g_user_menu_row_count = 0;
+    g_user_menu_height = 0;
     g_user_menu_open = false;
+    layout_picker_ui();
+    if (g_focus >= 0) set_focus(g_focus, false);
     fprintf(stderr, "[armdeck-picker] user-menu close trigger=%s\n",
             trigger ? trigger : "unknown");
 }
@@ -878,8 +885,7 @@ static void build_user_menu(void)
 {
     lv_obj_t *scr = lv_screen_active();
     int row_h = scaled(52);
-    int menu_h = scaled(14) + g_users.count * row_h;
-    if (menu_h > scaled(330)) menu_h = scaled(330);
+    int menu_h = g_user_menu_height;
 
     g_user_menu = lv_obj_create(scr);
     lv_obj_remove_style_all(g_user_menu);
@@ -893,7 +899,7 @@ static void build_user_menu(void)
     lv_obj_set_style_shadow_width(g_user_menu, 24, 0);
     lv_obj_set_style_shadow_color(g_user_menu, color_hex(COL_ACCENT), 0);
     lv_obj_set_style_shadow_opa(g_user_menu, 120, 0);
-    lv_obj_set_style_pad_all(g_user_menu, scaled(7), 0);
+    lv_obj_set_style_pad_all(g_user_menu, scaled(8), 0);
     lv_obj_set_style_pad_row(g_user_menu, scaled(4), 0);
     lv_obj_set_flex_flow(g_user_menu, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scroll_dir(g_user_menu, LV_DIR_VER);
@@ -956,8 +962,18 @@ static void toggle_user_menu(const char *trigger)
             }
         }
     }
+    int row_h = scaled(52);
+    int menu_h = scaled(16) + g_users.count * row_h +
+                 (g_users.count > 1 ? (g_users.count - 1) * scaled(4) : 0);
+    int cap = scaled(330);
+    int screen_cap = g_h * 40 / 100;
+    if (cap > screen_cap) cap = screen_cap;
+    if (menu_h > cap) menu_h = cap;
+    g_user_menu_height = menu_h;
     g_user_menu_open = true;
+    layout_picker_ui();
     build_user_menu();
+    if (g_focus >= 0) set_focus(g_focus, false);
     fprintf(stderr, "[armdeck-picker] user-menu open trigger=%s user=%s\n",
             trigger ? trigger : "unknown", g_user ? g_user : "?");
 }
@@ -1340,8 +1356,12 @@ static void layout_picker_ui(void)
     int countdown_h = lv_font_get_line_height(FONT_MD);
     int tab_w = scaled(180);
 
+    int menu_gap = scaled(8);
+    int tab_gap = scaled(16);
+    if (g_user_menu_open && g_user_menu_height > 0)
+        tab_gap = menu_gap + g_user_menu_height + scaled(10);
     int header_h = title_h + scaled(10) + scaled(5) + scaled(20) +
-                   user_h + scaled(16) + tab_h + scaled(7) + scaled(22);
+                   user_h + tab_gap + tab_h + scaled(7) + scaled(22);
     int footer_top = g_h - safe_bottom - footer_h;
     int countdown_top = footer_top - countdown_h - scaled(4);
     int block_limit = countdown_top - scaled(8);
@@ -1390,7 +1410,7 @@ static void layout_picker_ui(void)
     }
     y += user_h;
 
-    int tab_y = y + scaled(16);
+    int tab_y = y + tab_gap;
     int group_w = tab_w * TAB_COUNT;
     int group_x = content_x + (col - group_w) / 2;
     for (int i = 0; i < TAB_COUNT; i++) {
@@ -1416,9 +1436,15 @@ static void layout_picker_ui(void)
             scrolls ? LV_SCROLLBAR_MODE_ON : LV_SCROLLBAR_MODE_OFF);
     }
 
-    g_user_menu_y = user_y + user_h + scaled(8);
-    g_user_menu_width = col < scaled(360) ? col : scaled(360);
-    g_user_menu_x = content_x + (col - g_user_menu_width) / 2;
+    g_user_menu_y = user_y + user_h + menu_gap;
+    int menu_w = col * 66 / 100;
+    int min_menu_w = scaled(320);
+    int max_menu_w = scaled(760);
+    if (menu_w < min_menu_w) menu_w = min_menu_w;
+    if (menu_w > max_menu_w) menu_w = max_menu_w;
+    if (menu_w > col) menu_w = col;
+    g_user_menu_width = menu_w;
+    g_user_menu_x = content_x + (col - menu_w) / 2;
 
     int safe_margin = g_w * 4 / 100;
     int min_margin = scaled(16);
