@@ -708,10 +708,13 @@ static Uint32 g_timeout_notice_until;
 static int g_countdown_last_second;
 static bool g_countdown_active;
 static bool g_countdown_canceled;
+static int g_stick_dir;
+static int g_raw_stick_dir;
 
 static int scaled(int px);
 static void rebuild_session_rows(void);
 static int picker_row_height(void);
+static int picker_column_width(void);
 static void layout_picker_ui(void);
 
 static bool session_matches_tab(const Session *s)
@@ -855,8 +858,8 @@ static void close_user_menu(const char *trigger)
     g_user_menu_row_count = 0;
     g_user_menu_height = 0;
     g_user_menu_open = false;
-    layout_picker_ui();
-    if (g_focus >= 0) set_focus(g_focus, false);
+    g_stick_dir = 0;
+    g_raw_stick_dir = 0;
     fprintf(stderr, "[armdeck-picker] user-menu close trigger=%s\n",
             trigger ? trigger : "unknown");
 }
@@ -941,12 +944,21 @@ static void build_user_menu(void)
     }
     refresh_user_menu_styles();
     lv_obj_move_foreground(g_user_menu);
+    int col = picker_column_width();
+    int column_x = (g_w - col) / 2;
+    fprintf(stderr,
+            "[armdeck-picker] user-menu geometry x=%d y=%d w=%d h=%d "
+            "center_x=%d column_center=%d\n",
+            g_user_menu_x, g_user_menu_y, g_user_menu_width, menu_h,
+            g_user_menu_x + g_user_menu_width / 2,
+            column_x + col / 2);
 }
 
 static void toggle_user_menu(const char *trigger)
 {
     if (g_user_menu_open) {
-        close_user_menu(trigger);
+        fprintf(stderr, "[armdeck-picker] user-menu: toggle ignored while open (%s)\n",
+                trigger ? trigger : "unknown");
         return;
     }
     if (g_users.count <= 0) {
@@ -971,17 +983,19 @@ static void toggle_user_menu(const char *trigger)
     if (menu_h > cap) menu_h = cap;
     g_user_menu_height = menu_h;
     g_user_menu_open = true;
-    layout_picker_ui();
     build_user_menu();
-    if (g_focus >= 0) set_focus(g_focus, false);
     fprintf(stderr, "[armdeck-picker] user-menu open trigger=%s user=%s\n",
             trigger ? trigger : "unknown", g_user ? g_user : "?");
 }
 
 static void user_row_cb(lv_event_t *e)
 {
-    if (lv_event_get_code(e) == LV_EVENT_CLICKED)
-        toggle_user_menu("pointer-user-row");
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (g_user_menu_open) {
+        fprintf(stderr, "[armdeck-picker] user-row click ignored while menu open\n");
+        return;
+    }
+    toggle_user_menu("pointer-user-row");
 }
 
 static void finish_with_session(int index, const char *trigger)
@@ -1178,7 +1192,10 @@ static void handle_default(const char *trigger)
 static void switch_tab(PickerTab tab, const char *trigger)
 {
     if (tab < 0 || tab >= TAB_COUNT) return;
-    if (g_user_menu_open) close_user_menu(trigger);
+    if (g_user_menu_open) {
+        fprintf(stderr, "[armdeck-picker] tab switch ignored while user menu open\n");
+        return;
+    }
     if (tab == g_tab) {
         update_tab_styles();
         return;
@@ -1304,6 +1321,10 @@ static void rebuild_session_rows(void)
 static void tab_clicked_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (g_user_menu_open) {
+        fprintf(stderr, "[armdeck-picker] tab click ignored while user menu open\n");
+        return;
+    }
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
     switch_tab((PickerTab)idx, "pointer-tab");
 }
@@ -1358,8 +1379,6 @@ static void layout_picker_ui(void)
 
     int menu_gap = scaled(8);
     int tab_gap = scaled(16);
-    if (g_user_menu_open && g_user_menu_height > 0)
-        tab_gap = menu_gap + g_user_menu_height + scaled(10);
     int header_h = title_h + scaled(10) + scaled(5) + scaled(20) +
                    user_h + tab_gap + tab_h + scaled(7) + scaled(22);
     int footer_top = g_h - safe_bottom - footer_h;
@@ -1370,18 +1389,16 @@ static void layout_picker_ui(void)
 
     int max_list_h = available - header_h;
     if (max_list_h < scaled(90)) max_list_h = scaled(90);
-    int list_h;
-    bool scrolls = false;
-    if (g_visible_count > 0) {
-        list_h = g_visible_count * (row_h + gap) - gap + scaled(4);
-        if (list_h > max_list_h) {
-            list_h = max_list_h;
-            scrolls = true;
-        }
-    } else {
-        list_h = scaled(180);
-    }
+    /* Fixed list viewport: its size does not depend on the active tab, row
+     * count, or whether the user dropdown is open. */
+    int list_h = max_list_h;
+    int preferred_list_h = g_h * 52 / 100;
+    if (preferred_list_h < scaled(180)) preferred_list_h = scaled(180);
+    if (list_h > preferred_list_h) list_h = preferred_list_h;
     if (list_h < scaled(90)) list_h = scaled(90);
+    int content_h = g_visible_count > 0
+                        ? g_visible_count * (row_h + gap) - gap : 0;
+    bool scrolls = content_h > list_h;
 
     int block_h = header_h + list_h;
     /* Centre between the top safe margin and the footer, with equal visual
@@ -1428,13 +1445,19 @@ static void layout_picker_ui(void)
     }
     y = tab_y + tab_h + scaled(7) + scaled(22);
 
+    int list_y = y;
     if (g_list) {
-        lv_obj_set_pos(g_list, content_x, y);
+        lv_obj_set_pos(g_list, content_x, list_y);
         lv_obj_set_size(g_list, col, list_h);
         lv_obj_set_style_pad_row(g_list, gap, 0);
         lv_obj_set_scrollbar_mode(g_list,
             scrolls ? LV_SCROLLBAR_MODE_ON : LV_SCROLLBAR_MODE_OFF);
     }
+    fprintf(stderr,
+            "[armdeck-picker] layout col=%d x=%d top=%d header=%d list_y=%d "
+            "list_h=%d tabs_y=%d tab=%s rows=%d menu_open=%d\n",
+            col, content_x, top_y, header_h, list_y, list_h, tab_y,
+            tab_name(g_tab), g_visible_count, g_user_menu_open ? 1 : 0);
 
     g_user_menu_y = user_y + user_h + menu_gap;
     int menu_w = col * 66 / 100;
@@ -1443,6 +1466,9 @@ static void layout_picker_ui(void)
     if (menu_w < min_menu_w) menu_w = min_menu_w;
     if (menu_w > max_menu_w) menu_w = max_menu_w;
     if (menu_w > col) menu_w = col;
+    /* Match the column parity so the integer centre is exactly the column
+     * centre (avoids the 1 px asymmetry the user noticed). */
+    if ((menu_w & 1) != (col & 1)) menu_w--;
     g_user_menu_width = menu_w;
     g_user_menu_x = content_x + (col - menu_w) / 2;
 
@@ -1647,6 +1673,10 @@ static void show_timeout_notice(void)
 
 static void cycle_timeout(const char *trigger)
 {
+    if (g_user_menu_open) {
+        fprintf(stderr, "[armdeck-picker] timeout cycle ignored while user menu open\n");
+        return;
+    }
     int next;
     if (g_timeout_seconds == 5) next = 10;
     else if (g_timeout_seconds == 10) next = 30;
@@ -1810,7 +1840,7 @@ static void row_clicked_cb(lv_event_t *e)
         return;
     }
     if (g_user_menu_open) {
-        close_user_menu("pointer-session-during-menu");
+        fprintf(stderr, "[armdeck-picker] session click ignored while user menu open\n");
         return;
     }
     int session = (int)(intptr_t)lv_event_get_user_data(e);
@@ -1874,9 +1904,7 @@ static SDL_GameController *g_controllers[MAX_CONTROLLERS];
 static int g_controller_count;
 static SDL_Joystick *g_joysticks[MAX_JOYSTICKS];
 static int g_joystick_count;
-static int g_stick_dir;
 static Uint32 g_stick_next;
-static int g_raw_stick_dir;
 static Uint32 g_raw_stick_next;
 
 static void recompute_pad_family(void)
@@ -2143,6 +2171,75 @@ static void log_controller_axis(SDL_ControllerAxisEvent *a)
             (int)a->which, name ? name : "?", a->axis, a->value);
 }
 
+static void modal_key(SDL_KeyboardEvent *key)
+{
+    if (key->repeat && SDL_GetTicks() - g_last_nav_ms < NAV_REPEAT_MS) return;
+    SDL_Keycode code = key->keysym.sym;
+    char trigger[64];
+    snprintf(trigger, sizeof(trigger), "key:%s", SDL_GetKeyName(code));
+    if (is_nav_up_key(code)) {
+        g_last_nav_ms = SDL_GetTicks();
+        handle_nav(-1);
+    } else if (is_nav_down_key(code)) {
+        g_last_nav_ms = SDL_GetTicks();
+        handle_nav(1);
+    } else if (is_confirm_key(code)) {
+        /* Enter/Space/keyboard A map to the physical east face button. */
+        select_user(g_user_highlight, trigger);
+    } else if (is_default_key(code)) {
+        close_user_menu(trigger);
+    } else {
+        fprintf(stderr, "[armdeck-picker] user-menu modal ignored key=%s\n",
+                SDL_GetKeyName(code));
+    }
+}
+
+static void modal_controller_button(SDL_ControllerButtonEvent *b)
+{
+    const char *name = SDL_GameControllerGetStringForButton(
+        (SDL_GameControllerButton)b->button);
+    char trigger[96];
+    snprintf(trigger, sizeof(trigger), "gamepad:%s", name ? name : "?");
+    switch (b->button) {
+    case SDL_CONTROLLER_BUTTON_DPAD_UP:
+        handle_nav(-1);
+        break;
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+        handle_nav(1);
+        break;
+    case SDL_CONTROLLER_BUTTON_B: /* physical east: select user */
+        select_user(g_user_highlight, trigger);
+        break;
+    case SDL_CONTROLLER_BUTTON_A: /* physical south: close unchanged */
+    case SDL_CONTROLLER_BUTTON_BACK:
+        close_user_menu(trigger);
+        break;
+    default:
+        fprintf(stderr,
+                "[armdeck-picker] user-menu modal ignored controller button=%s(%d)\n",
+                name ? name : "?", b->button);
+        break;
+    }
+}
+
+static void modal_raw_button(Uint8 button)
+{
+    char trigger[64];
+    snprintf(trigger, sizeof(trigger), "joystick:button%d", (int)button);
+    switch (button) {
+    case 11: handle_nav(-1); break;               /* dpad up */
+    case 12: handle_nav(1); break;                /* dpad down */
+    case 1: select_user(g_user_highlight, trigger); break; /* east */
+    case 0: close_user_menu(trigger); break;      /* south */
+    case 6: close_user_menu(trigger); break;      /* back */
+    default:
+        fprintf(stderr,
+                "[armdeck-picker] user-menu modal ignored joystick button=%d\n",
+                button);
+        break;
+    }
+}
+
 static void pump_events(void)
 {
     SDL_Event e;
@@ -2161,12 +2258,16 @@ static void pump_events(void)
                 log_startup_ignored(what);
                 break;
             }
+            if (g_user_menu_open) {
+                modal_key(&e.key);
+                break;
+            }
             note_user_input("keyboard");
             handle_key(&e.key);
             break;
         case SDL_MOUSEMOTION:
             if (!input_ready()) break;
-            note_user_input("mouse-motion");
+            if (!g_user_menu_open) note_user_input("mouse-motion");
             if (g_pointer_pressed || (e.motion.state & SDL_BUTTON_LMASK))
                 set_pointer(e.motion.x, e.motion.y, true);
             else
@@ -2177,13 +2278,13 @@ static void pump_events(void)
                 log_startup_ignored("mouse button down");
                 break;
             }
-            note_user_input("mouse-button");
+            if (!g_user_menu_open) note_user_input("mouse-button");
             if (e.button.button == SDL_BUTTON_LEFT)
                 set_pointer(e.button.x, e.button.y, true);
             break;
         case SDL_MOUSEBUTTONUP:
             if (!input_ready()) break;
-            note_user_input("mouse-button");
+            if (!g_user_menu_open) note_user_input("mouse-button");
             if (e.button.button == SDL_BUTTON_LEFT)
                 set_pointer(e.button.x, e.button.y, false);
             break;
@@ -2192,12 +2293,12 @@ static void pump_events(void)
                 log_startup_ignored("finger down");
                 break;
             }
-            note_user_input("touch");
+            if (!g_user_menu_open) note_user_input("touch");
             handle_finger(&e.tfinger, true, false);
             break;
         case SDL_FINGERMOTION:
             if (!input_ready()) break;
-            note_user_input("touch");
+            if (!g_user_menu_open) note_user_input("touch");
             handle_finger(&e.tfinger, false, true);
             break;
         case SDL_FINGERUP:
@@ -2215,6 +2316,10 @@ static void pump_events(void)
                 log_startup_ignored(what);
                 break;
             }
+            if (g_user_menu_open) {
+                modal_controller_button(&e.cbutton);
+                break;
+            }
             if (e.cbutton.button != SDL_CONTROLLER_BUTTON_Y)
                 note_user_input("controller-button");
             handle_controller_button(&e.cbutton);
@@ -2225,6 +2330,15 @@ static void pump_events(void)
         case SDL_CONTROLLERAXISMOTION:
             log_controller_axis(&e.caxis);
             if (!input_ready()) break;
+            if (g_user_menu_open) {
+                if (e.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY)
+                    handle_controller_axis(&e.caxis);
+                else
+                    fprintf(stderr,
+                            "[armdeck-picker] user-menu modal ignored axis=%d\n",
+                            e.caxis.axis);
+                break;
+            }
             if (e.caxis.value <= -PAD_AXIS || e.caxis.value >= PAD_AXIS)
                 note_user_input("controller-axis");
             handle_controller_axis(&e.caxis);
@@ -2242,6 +2356,10 @@ static void pump_events(void)
                 log_startup_ignored(what);
                 break;
             }
+            if (g_user_menu_open) {
+                modal_raw_button(e.jbutton.button);
+                break;
+            }
             if (e.jbutton.button != 3)
                 note_user_input("joystick-button");
             handle_raw_button(e.jbutton.button);
@@ -2257,6 +2375,11 @@ static void pump_events(void)
                     (int)e.jaxis.which, e.jaxis.axis, e.jaxis.value);
             if (controller_instance_open(e.jaxis.which)) break;
             if (!input_ready()) break;
+            if (g_user_menu_open) {
+                if (e.jaxis.axis == 1)
+                    handle_raw_axis(&e.jaxis);
+                break;
+            }
             if (e.jaxis.value <= -PAD_AXIS || e.jaxis.value >= PAD_AXIS)
                 note_user_input("joystick-axis");
             handle_raw_axis(&e.jaxis);
@@ -2267,6 +2390,10 @@ static void pump_events(void)
                     (int)e.jhat.which, e.jhat.hat, e.jhat.value);
             if (controller_instance_open(e.jhat.which)) break;
             if (!input_ready()) break;
+            if (g_user_menu_open) {
+                handle_raw_hat(e.jhat.value);
+                break;
+            }
             if (e.jhat.value != SDL_HAT_CENTERED)
                 note_user_input("joystick-hat");
             handle_raw_hat(e.jhat.value);
