@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -22,6 +23,8 @@
 #include <unistd.h>
 
 #include <png.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <SDL.h>
 #include <lvgl.h>
 #include <lvgl/font/lv_tiny_ttf.h>
@@ -789,6 +792,8 @@ static void update_footer(void)
     const char *defstart = "A";    /* physical south: Xbox A */
     const char *userm = "X";       /* physical west: Xbox X */
     const char *timeoutkey = "Y";  /* physical north: Xbox Y */
+    const char *startkey = "ST";   /* Start = poweroff */
+    const char *selectkey = "SE";  /* Select/Back = reboot */
     if (g_pad_family == PAD_FAMILY_PS) {
         start = "○";
         defstart = "×";
@@ -799,11 +804,21 @@ static void update_footer(void)
         defstart = "B";            /* physical south prints B */
         userm = "Y";               /* physical west prints Y */
         timeoutkey = "X";          /* physical north prints X */
+        startkey = "+";
+        selectkey = "−";
     }
-    char text[640];
-    snprintf(text, sizeof(text),
-             "L1/R1 切换会话类型   上下 选择   %s 启动   %s 默认启动   %s 用户   %s 倒计时   Enter/Esc 键盘",
-             start, defstart, userm, timeoutkey);
+    char text[768];
+    if (g_w < scaled(1200)) {
+        snprintf(text, sizeof(text),
+                 "L1/R1 切换   %s 启动   %s 默认   %s 用户   %s 倒计时   "
+                 "%s 关机   %s 重启   Enter/Esc",
+                 start, defstart, userm, timeoutkey, startkey, selectkey);
+    } else {
+        snprintf(text, sizeof(text),
+                 "L1/R1 切换会话类型   上下 选择   %s 启动   %s 默认启动   %s 用户   "
+                 "%s 倒计时   %s 关机   %s 重启   Enter/Esc 键盘",
+                 start, defstart, userm, timeoutkey, startkey, selectkey);
+    }
     lv_label_set_text(g_status, text);
 }
 
@@ -2026,6 +2041,43 @@ static void open_all_input_devices(void)
             g_controller_count, g_joystick_count);
 }
 
+extern char **environ;
+
+static void power_action(const char *action, const char *trigger)
+{
+    const char *dry = getenv("TAIJI_PICKER_POWER_DRY_RUN");
+    bool dry_run = dry && (strcmp(dry, "1") == 0 ||
+                           strcasecmp(dry, "true") == 0 ||
+                           strcasecmp(dry, "yes") == 0);
+    fprintf(stderr,
+            "[armdeck-picker] power action=%s trigger=%s dry_run=%d uid=%d\n",
+            action, trigger ? trigger : "unknown", dry_run ? 1 : 0,
+            (int)geteuid());
+    if (dry_run) {
+        fprintf(stderr, "[armdeck-picker] power dry-run: would run systemctl --no-block %s\n",
+                action);
+        return;
+    }
+    if (geteuid() != 0) {
+        fprintf(stderr,
+                "[armdeck-picker] power denied: picker is not root (uid=%d); "
+                "not running systemctl %s\n",
+                (int)geteuid(), action);
+        return;
+    }
+
+    char *argv[] = { "systemctl", "--no-block", (char *)action, NULL };
+    pid_t pid = -1;
+    int rc = posix_spawn(&pid, "/usr/bin/systemctl", NULL, NULL, argv, environ);
+    if (rc != 0) {
+        fprintf(stderr, "[armdeck-picker] power spawn failed action=%s: %s\n",
+                action, strerror(rc));
+        return;
+    }
+    fprintf(stderr, "[armdeck-picker] power spawned action=%s pid=%ld\n",
+            action, (long)pid);
+}
+
 static void handle_controller_button(SDL_ControllerButtonEvent *b)
 {
     const char *name = SDL_GameControllerGetStringForButton(
@@ -2044,11 +2096,13 @@ static void handle_controller_button(SDL_ControllerButtonEvent *b)
         handle_set_default(trigger);
         break;
     case SDL_CONTROLLER_BUTTON_B: /* physical east = start */
-    case SDL_CONTROLLER_BUTTON_START:
         handle_start(trigger);
         break;
+    case SDL_CONTROLLER_BUTTON_START:
+        power_action("poweroff", trigger);
+        break;
     case SDL_CONTROLLER_BUTTON_BACK:
-        handle_default(trigger);
+        power_action("reboot", trigger);
         break;
     case SDL_CONTROLLER_BUTTON_X: /* physical west */
         toggle_user_menu(trigger);
@@ -2093,8 +2147,8 @@ static void handle_raw_button(Uint8 button)
     case 3: cycle_timeout(trigger); break;        /* north */
     case 4: switch_tab_relative(-1, trigger); break;
     case 5: switch_tab_relative(1, trigger); break;
-    case 6: handle_default(trigger); break;       /* back */
-    case 7: handle_start(trigger); break;         /* start */
+    case 6: power_action("reboot", trigger); break; /* select/back */
+    case 7: power_action("poweroff", trigger); break; /* start */
     case 11: handle_nav(-1); break;               /* dpad up */
     case 12: handle_nav(1); break;                /* dpad down */
     default: break;
@@ -2211,7 +2265,6 @@ static void modal_controller_button(SDL_ControllerButtonEvent *b)
         select_user(g_user_highlight, trigger);
         break;
     case SDL_CONTROLLER_BUTTON_A: /* physical south: close unchanged */
-    case SDL_CONTROLLER_BUTTON_BACK:
         close_user_menu(trigger);
         break;
     default:
@@ -2231,7 +2284,6 @@ static void modal_raw_button(Uint8 button)
     case 12: handle_nav(1); break;                /* dpad down */
     case 1: select_user(g_user_highlight, trigger); break; /* east */
     case 0: close_user_menu(trigger); break;      /* south */
-    case 6: close_user_menu(trigger); break;      /* back */
     default:
         fprintf(stderr,
                 "[armdeck-picker] user-menu modal ignored joystick button=%d\n",
