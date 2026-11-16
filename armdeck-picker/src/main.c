@@ -77,6 +77,11 @@ static uint32_t *g_phys_buf;       /* rotated frame sent to the display */
 static bool g_ui_built;
 static char *g_shot_path;
 static bool g_shot_saved;
+static bool g_present_dirty;
+static bool g_phys_ready;
+static bool g_present_test;
+static unsigned long g_present_frames;
+static bool g_render_error_logged;
 static lv_indev_t *g_pointer;
 static lv_point_t g_pointer_pos;
 static bool g_pointer_pressed;   /* physical button/touch state */
@@ -446,24 +451,98 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
 {
     (void)area;
     (void)px; /* direct mode renders into g_draw_buf at absolute coordinates */
-    if (!g_ren || !g_tex || !g_phys_buf) {
-        lv_display_flush_ready(disp);
-        return;
+    (void)disp;
+    /* LVGL only tells us that its logical frame changed. Scanout happens in
+     * present_frame() on every iteration, which is required by the KMSDRM
+     * backend: a single present during the first flush can happen before the
+     * GBM/DRM page flip is ready and leaves the primary plane black. */
+    if (g_draw_buf) g_present_dirty = true;
+    lv_display_flush_ready(disp);
+}
+
+static void present_frame(void)
+{
+    if (!g_ren || !g_tex || !g_phys_buf) return;
+
+    if (g_present_dirty) {
+        rotate_frame(g_draw_buf, g_w, g_h, g_phys_buf,
+                     g_phys_w, g_phys_h, g_rotation);
+        if (SDL_UpdateTexture(g_tex, NULL, g_phys_buf, g_phys_w * 4) != 0) {
+            fprintf(stderr, "[armdeck-picker] SDL_UpdateTexture failed: %s\n",
+                    SDL_GetError());
+        }
+        g_present_dirty = false;
+        g_phys_ready = true;
     }
 
-    rotate_frame(g_draw_buf, g_w, g_h, g_phys_buf, g_phys_w, g_phys_h, g_rotation);
-    SDL_UpdateTexture(g_tex, NULL, g_phys_buf, g_phys_w * 4);
-
+    /* Never leave an offscreen render target bound: KMSDRM scans out the
+     * default framebuffer only. */
+    SDL_SetRenderTarget(g_ren, NULL);
+    SDL_RenderSetViewport(g_ren, NULL);
     SDL_SetRenderDrawColor(g_ren, 0x0A, 0x0C, 0x12, 0xFF);
-    SDL_RenderClear(g_ren);
-    SDL_RenderCopy(g_ren, g_tex, NULL, NULL);
+    if (SDL_RenderClear(g_ren) != 0 || SDL_RenderCopy(g_ren, g_tex, NULL, NULL) != 0) {
+        if (!g_render_error_logged) {
+            fprintf(stderr, "[armdeck-picker] render failed: %s\n", SDL_GetError());
+            g_render_error_logged = true;
+        }
+    }
     SDL_RenderPresent(g_ren);
+    g_present_frames++;
 
-    if (g_shot_path && g_ui_built && !g_shot_saved &&
-        lv_display_flush_is_last(disp)) {
+    if (g_present_frames <= 3 || (g_present_frames % 120) == 0) {
+        int ow = 0, oh = 0;
+        SDL_GetRendererOutputSize(g_ren, &ow, &oh);
+        fprintf(stderr,
+                "[armdeck-picker] present frame=%lu target=%p output=%dx%d "
+                "texture=%dx%d rotation=%d\n",
+                g_present_frames, (void *)SDL_GetRenderTarget(g_ren),
+                ow, oh, g_phys_w, g_phys_h, g_rotation);
+    }
+
+    if (g_shot_path && g_ui_built && g_phys_ready && !g_shot_saved) {
         g_shot_saved = save_png_rgb(g_shot_path, g_phys_buf, g_phys_w, g_phys_h);
     }
-    lv_display_flush_ready(disp);
+}
+
+static void present_test_frame(void)
+{
+    if (!g_ren) return;
+    SDL_SetRenderTarget(g_ren, NULL);
+    SDL_RenderSetViewport(g_ren, NULL);
+
+    /* Bright, unmistakable frame: solid background plus moving bars. */
+    SDL_SetRenderDrawColor(g_ren, 0x10, 0x38, 0x78, 0xFF);
+    SDL_RenderClear(g_ren);
+
+    int bar_w = g_phys_w / 10;
+    if (bar_w < 32) bar_w = 32;
+    int travel_x = g_phys_w + bar_w;
+    int bx = (int)((g_present_frames * 14UL) % (unsigned long)travel_x) - bar_w;
+    SDL_Rect vbar = { bx, 0, bar_w, g_phys_h };
+    SDL_SetRenderDrawColor(g_ren, 0x40, 0xE0, 0xFF, 0xFF);
+    SDL_RenderFillRect(g_ren, &vbar);
+
+    int bar_h = g_phys_h / 14;
+    if (bar_h < 24) bar_h = 24;
+    int travel_y = g_phys_h + bar_h;
+    int by = (int)((g_present_frames * 9UL) % (unsigned long)travel_y) - bar_h;
+    SDL_Rect hbar = { 0, by, g_phys_w, bar_h };
+    SDL_SetRenderDrawColor(g_ren, 0xFF, 0xB8, 0x4C, 0xFF);
+    SDL_RenderFillRect(g_ren, &hbar);
+
+    SDL_Rect marker = { 24, 24, 160, 160 };
+    SDL_SetRenderDrawColor(g_ren, 0xFF, 0x30, 0x60, 0xFF);
+    SDL_RenderFillRect(g_ren, &marker);
+
+    SDL_RenderPresent(g_ren);
+    g_present_frames++;
+    if (g_present_frames <= 3 || (g_present_frames % 120) == 0) {
+        int ow = 0, oh = 0;
+        SDL_GetRendererOutputSize(g_ren, &ow, &oh);
+        fprintf(stderr,
+                "[armdeck-picker] present-test frame=%lu target=%p output=%dx%d\n",
+                g_present_frames, (void *)SDL_GetRenderTarget(g_ren), ow, oh);
+    }
 }
 
 static bool create_display_backend(SDL_Window *win)
@@ -478,6 +557,11 @@ static bool create_display_backend(SDL_Window *win)
         return false;
     }
     g_ren = ren;
+    SDL_RendererInfo rinfo;
+    if (SDL_GetRendererInfo(ren, &rinfo) == 0) {
+        fprintf(stderr, "[armdeck-picker] renderer: %s flags=0x%x\n",
+                rinfo.name ? rinfo.name : "?", rinfo.flags);
+    }
 
     int out_w = 0, out_h = 0;
     if (SDL_GetRendererOutputSize(ren, &out_w, &out_h) != 0 ||
@@ -1185,9 +1269,12 @@ int main(int argc, char **argv)
         return 3;
     }
     SDL_GameControllerEventState(SDL_ENABLE);
-    SDL_ShowCursor(SDL_ENABLE);
+    /* No cursor: on KMSDRM a black primary plane plus a visible cursor looks
+     * like a working window but hides presentation failures. */
+    SDL_ShowCursor(SDL_DISABLE);
 
     g_windowed = env_truthy("TAIJI_PICKER_WINDOWED");
+    g_present_test = env_truthy("TAIJI_PICKER_PRESENT_TEST");
 
     int want_w = 1280, want_h = 720;
     Uint32 win_flags = SDL_WINDOW_SHOWN;
@@ -1242,6 +1329,23 @@ int main(int argc, char **argv)
         fprintf(stderr, "[armdeck-picker] screenshot hook: %s\n", g_shot_path);
     }
 
+    if (g_present_test) {
+        fprintf(stderr,
+                "[armdeck-picker] present test mode: solid background + moving bars\n");
+        while (g_running) {
+            SDL_Event e;
+            while (SDL_PollEvent(&e)) {
+                if (e.type == SDL_QUIT) g_running = false;
+                else if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)
+                    g_running = false;
+            }
+            present_test_frame();
+            SDL_Delay(16);
+        }
+        teardown();
+        return 0;
+    }
+
     load_font();
     load_theme_fonts();
 
@@ -1259,7 +1363,8 @@ int main(int argc, char **argv)
         while (g_running && SDL_GetTicks() < deadline) {
             pump_events();
             lv_timer_handler();
-            SDL_Delay(8);
+            present_frame();
+            SDL_Delay(16);
         }
         fprintf(stderr, "[armdeck-picker] exiting code=%d signal=%d\n",
                 g_exit_code, (int)g_signal_received);
@@ -1279,13 +1384,15 @@ int main(int argc, char **argv)
     log_initial_input_state();
 
     g_ui_built = true;
+    g_present_dirty = true;
     lv_obj_invalidate(lv_screen_active());
 
     while (g_running) {
         pump_events();
         if (!g_running) break;
         lv_timer_handler();
-        SDL_Delay(4);
+        present_frame(); /* every frame, not only on LVGL flush */
+        SDL_Delay(16);
     }
 
     fprintf(stderr, "[armdeck-picker] exiting code=%d signal=%d reason=%s\n",
