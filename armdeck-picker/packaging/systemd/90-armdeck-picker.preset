@@ -1,0 +1,5 @@
+# Safety: the pre-SDDM picker must never be enabled automatically by a package
+# install or upgrade. Enabling it without a working SDDM configuration can leave
+# the device without a desktop. Enable it explicitly:
+#   sudo systemctl enable armdeck-picker.service
+disable armdeck-picker.service

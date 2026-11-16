@@ -1,0 +1,18 @@
+post_install() {
+  cat <<'EOF'
+armdeck-picker is installed but intentionally NOT enabled.
+It runs fullscreen on tty1 before SDDM and writes
+/etc/sddm.conf.d/10-armdeck-autologin.conf.
+
+To enable (only after verifying SDDM works):
+  sudo systemctl enable armdeck-picker.service
+
+To disable and remove the autologin drop-in:
+  sudo systemctl disable armdeck-picker.service
+  sudo rm -f /etc/sddm.conf.d/10-armdeck-autologin.conf
+EOF
+}
+
+post_upgrade() {
+  post_install
+}

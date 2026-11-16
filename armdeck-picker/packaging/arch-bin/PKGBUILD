@@ -1,0 +1,30 @@
+# Maintainer: ArmDeck
+# Independent source build. The tarball contains armdeck-picker plus the
+# vendored LVGL used for its UI; no taiji payload files are used or installed.
+pkgname=armdeck-picker
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Fullscreen pre-SDDM Wayland/X11 session picker for ArmDeck"
+arch=('aarch64')
+url="https://github.com/armdeck/novaretro-lvgl"
+license=('GPL-3.0-or-later')
+depends=('sdl2')
+optdepends=(
+  'noto-fonts-cjk: CJK fallback when the TaijiCJK font is not installed'
+)
+install=armdeck-picker.install
+source=("$pkgname-$pkgver-$CARCH.tar.gz")
+sha256sums=('d595388d7d715cd2d7d73dac548bdcb69e76ef46d484ddf0f8c31827a685dbfa')
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+  cmake -S . -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build --parallel "$(nproc)"
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  DESTDIR="$pkgdir" cmake --install build
+}

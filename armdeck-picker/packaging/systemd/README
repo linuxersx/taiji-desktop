@@ -1,0 +1,67 @@
+ArmDeck session picker
+======================
+
+`armdeck-picker` is a standalone fullscreen program that runs on the console
+before SDDM, lists the installed Wayland and X11 desktop sessions, and writes
+the SDDM autologin drop-in for the chosen session:
+
+    /etc/sddm.conf.d/10-armdeck-autologin.conf
+    [Autologin]
+    User=<user>
+    Session=<desktop id without .desktop>
+    Relogin=false
+
+It exits immediately after writing that file. The systemd unit is ordered
+`Before=sddm.service` and `Wants=sddm.service`, so SDDM starts as soon as the
+picker releases the display.
+
+The unit is installed **disabled**. It is also covered by a preset that keeps
+it disabled. Do not enable it unless the SDDM session list and the target user
+are known to work: a broken autologin session can leave the device without a
+usable desktop.
+
+Enable
+------
+
+    sudo systemctl enable armdeck-picker.service
+    sudo systemctl start armdeck-picker.service   # optional test without reboot
+
+Disable / recover
+-----------------
+
+    sudo systemctl disable armdeck-picker.service
+    sudo rm -f /etc/sddm.conf.d/10-armdeck-autologin.conf
+
+If the desktop fails to start, switch to a TTY (Ctrl+Alt+F2), run the commands
+above, then reboot or start SDDM manually:
+
+    sudo systemctl start sddm.service
+
+User selection
+--------------
+
+SDDM logs in as:
+
+1. `$TAIJI_PICKER_USER` when the picker is started with it set.
+2. `User=` from `/etc/armdeck-picker.conf` (the legacy
+   `/etc/taiji/session-picker.conf` is also read).
+3. The first regular account (uid >= 1000 with an existing home directory).
+4. `armdeck`.
+
+Controls
+--------
+
+* Arrow keys / W,S / J,K: move selection
+* Enter, Space, gamepad A or Start: start the selected session
+* Esc, B, gamepad B or Back: use the default session (first Wayland session,
+  or the first X11 session when no Wayland session is installed)
+
+Configuration path override (testing)
+-------------------------------------
+
+`TAIJI_PICKER_CONF_DIR` replaces the `/etc` prefix. For example:
+
+    TAIJI_PICKER_CONF_DIR=/tmp/picker-test \
+    SDL_VIDEODRIVER=x11 TAIJI_PICKER_WINDOWED=1 armdeck-picker
+
+writes `/tmp/picker-test/sddm.conf.d/10-armdeck-autologin.conf`.
