@@ -50,7 +50,6 @@
 #define ERROR_AUTO_EXIT_MS 12000
 #define NAV_REPEAT_MS 110
 #define PAD_AXIS 16000
-#define AXIS_RELEASE 8000
 
 typedef struct {
     lv_obj_t *row;
@@ -59,10 +58,11 @@ typedef struct {
     lv_obj_t *badge;
 } RowWidgets;
 
+static void row_clicked_cb(lv_event_t *e);
+
 static SDL_Window *g_win;
 static SDL_Renderer *g_ren;
 static SDL_Texture *g_tex;
-static SDL_GameController *g_pad;
 static int g_phys_w, g_phys_h;     /* real framebuffer/window size */
 static int g_w, g_h;               /* logical LVGL/UI size after rotation */
 static int g_rotation;             /* 0/90/180/270 degrees */
@@ -94,11 +94,9 @@ static size_t g_font_size;
 
 static SessionList g_sessions;
 static RowWidgets *g_rows;
-static int g_selected;
 static char *g_user;
 
 /* Gamepad repeat/latch state. */
-static bool g_axis_latched;
 static Uint32 g_last_nav_ms;
 
 /* Startup input guard: controllers and keyboards can emit stale events while
@@ -662,29 +660,69 @@ static void set_pointer(int x, int y, bool pressed)
     g_pointer_valid = true;
 }
 
-static void open_first_gamepad(void)
-{
-    for (int i = 0; i < SDL_NumJoysticks(); i++) {
-        if (!SDL_IsGameController(i)) continue;
-        g_pad = SDL_GameControllerOpen(i);
-        if (g_pad) {
-            fprintf(stderr, "[armdeck-picker] gamepad: %s\n",
-                    SDL_GameControllerName(g_pad));
-            return;
-        }
-    }
-}
-
 /* ── UI ───────────────────────────────────────────────────────────────────── */
+typedef enum {
+    TAB_WAYLAND = 0,
+    TAB_X11 = 1,
+    TAB_COUNT = 2,
+} PickerTab;
+
+typedef enum {
+    PAD_FAMILY_XBOX = 0,
+    PAD_FAMILY_PS = 1,
+    PAD_FAMILY_SWITCH = 2,
+} PadFamily;
+
 static lv_obj_t *g_list;
 static lv_obj_t *g_status;
+static lv_obj_t *g_user_row;
+static lv_obj_t *g_user_label;
+static lv_obj_t *g_tab_label[TAB_COUNT];
+static lv_obj_t *g_tab_underline[TAB_COUNT];
+static lv_obj_t *g_user_menu;
+static lv_obj_t **g_user_menu_rows;
+static int g_user_menu_row_count;
+static int g_user_menu_x;
+static int g_user_menu_y;
+static int g_user_menu_width;
+
+static PickerTab g_tab = TAB_WAYLAND;
+static int *g_visible;
+static int g_visible_count;
+static int g_focus = -1;
+
+static UserList g_users;
+static int g_user_highlight;
+static bool g_user_menu_open;
+static PadFamily g_pad_family = PAD_FAMILY_XBOX;
+
+static int scaled(int px);
+static void rebuild_session_rows(void);
+
+static bool session_matches_tab(const Session *s)
+{
+    return (g_tab == TAB_WAYLAND && s->type == SESSION_TYPE_WAYLAND) ||
+           (g_tab == TAB_X11 && s->type == SESSION_TYPE_X11);
+}
+
+static const char *tab_name(PickerTab tab)
+{
+    return tab == TAB_WAYLAND ? "Wayland" : "X11";
+}
+
+static int focused_session(void)
+{
+    if (g_focus < 0 || g_focus >= g_visible_count) return -1;
+    return g_visible[g_focus];
+}
 
 static void refresh_row_styles(void)
 {
     if (!g_rows) return;
     for (int i = 0; i < g_sessions.count; i++) {
         RowWidgets *r = &g_rows[i];
-        bool selected = (i == g_selected);
+        if (!r->row) continue;
+        bool selected = (i == focused_session());
         lv_obj_set_style_bg_color(r->row,
             color_hex(selected ? COL_ELEVATED : COL_CARD), 0);
         lv_obj_set_style_bg_opa(r->row, LV_OPA_COVER, 0);
@@ -704,32 +742,220 @@ static void refresh_row_styles(void)
     }
 }
 
-static void select_index(int index, bool animate)
+static void update_tab_styles(void)
 {
-    if (index < 0) index = 0;
-    if (index >= g_sessions.count) index = g_sessions.count - 1;
-    if (index < 0) return;
-    bool changed = index != g_selected;
-    g_selected = index;
-    refresh_row_styles();
-    if (changed && g_rows && g_rows[index].row) {
-        lv_obj_scroll_to_view(g_rows[index].row,
-                              animate ? LV_ANIM_ON : LV_ANIM_OFF);
+    for (int i = 0; i < TAB_COUNT; i++) {
+        bool active = ((PickerTab)i == g_tab);
+        if (g_tab_label[i])
+            lv_obj_set_style_text_color(g_tab_label[i],
+                color_hex(active ? COL_TEXT : COL_TEXT3), 0);
+        if (g_tab_underline[i])
+            lv_obj_set_style_bg_opa(g_tab_underline[i],
+                active ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
     }
-    fprintf(stderr, "[armdeck-picker] selected %d %s\n", index,
-            g_sessions.items[index].id);
+}
+
+static void update_user_label(void)
+{
+    if (!g_user_label) return;
+    char *text = NULL;
+    if (asprintf(&text, "登录用户：%s " LV_SYMBOL_DOWN, g_user ? g_user : "") < 0) text = NULL;
+    lv_label_set_text(g_user_label, text ? text : "登录用户：" LV_SYMBOL_DOWN);
+    free(text);
+}
+
+static void update_footer(void)
+{
+    if (!g_status) return;
+    const char *confirm = "A";
+    const char *deflt = "B";
+    const char *userm = "X";
+    if (g_pad_family == PAD_FAMILY_PS) {
+        confirm = "×";
+        deflt = "○";
+        userm = "□";
+    } else if (g_pad_family == PAD_FAMILY_SWITCH) {
+        confirm = "B";
+        deflt = "A";
+        userm = "Y";
+    }
+    char text[512];
+    snprintf(text, sizeof(text),
+             "L1/R1 切换会话类型   上下 选择   %s 启动   %s 默认   %s 用户   Enter/Esc 键盘",
+             confirm, deflt, userm);
+    lv_label_set_text(g_status, text);
+}
+
+static void set_focus(int focus, bool animate)
+{
+    if (g_visible_count <= 0) {
+        g_focus = -1;
+        refresh_row_styles();
+        return;
+    }
+    if (focus < 0) focus = 0;
+    if (focus >= g_visible_count) focus = g_visible_count - 1;
+    g_focus = focus;
+    refresh_row_styles();
+    int session = focused_session();
+    if (animate && session >= 0 && g_rows && g_rows[session].row)
+        lv_obj_scroll_to_view(g_rows[session].row, LV_ANIM_ON);
+    if (session >= 0)
+        fprintf(stderr, "[armdeck-picker] focus=%d session=%s tab=%s\n",
+                g_focus, g_sessions.items[session].id, tab_name(g_tab));
+}
+
+static void refresh_user_menu_styles(void)
+{
+    for (int i = 0; i < g_user_menu_row_count; i++) {
+        lv_obj_t *row = g_user_menu_rows[i];
+        bool active = (i == g_user_highlight);
+        lv_obj_set_style_bg_color(row,
+            color_hex(active ? COL_ELEVATED : COL_CARD), 0);
+        lv_obj_set_style_bg_opa(row, active ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(row, active ? 2 : 0, 0);
+        lv_obj_set_style_border_color(row, color_hex(COL_BORDER_FOCUS), 0);
+        lv_obj_set_style_text_color(row,
+            color_hex(active ? COL_TEXT : COL_TEXT2), 0);
+        if (active) lv_obj_scroll_to_view(row, LV_ANIM_ON);
+    }
+}
+
+static void close_user_menu(const char *trigger)
+{
+    if (!g_user_menu_open) return;
+    if (g_user_menu) lv_obj_delete(g_user_menu);
+    g_user_menu = NULL;
+    free(g_user_menu_rows);
+    g_user_menu_rows = NULL;
+    g_user_menu_row_count = 0;
+    g_user_menu_open = false;
+    fprintf(stderr, "[armdeck-picker] user-menu close trigger=%s\n",
+            trigger ? trigger : "unknown");
+}
+
+static void select_user(int index, const char *trigger)
+{
+    if (index < 0 || index >= g_users.count) return;
+    char *name = strdup(g_users.names[index]);
+    if (!name) return;
+    free(g_user);
+    g_user = name;
+    update_user_label();
+    fprintf(stderr, "[armdeck-picker] user-selected trigger=%s user=%s\n",
+            trigger ? trigger : "unknown", g_user);
+    close_user_menu(trigger);
+}
+
+static void user_menu_row_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    select_user(idx, "pointer-user-menu");
+}
+
+static void build_user_menu(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    int row_h = scaled(52);
+    int menu_h = scaled(14) + g_users.count * row_h;
+    if (menu_h > scaled(330)) menu_h = scaled(330);
+
+    g_user_menu = lv_obj_create(scr);
+    lv_obj_remove_style_all(g_user_menu);
+    lv_obj_set_pos(g_user_menu, g_user_menu_x, g_user_menu_y);
+    lv_obj_set_size(g_user_menu, g_user_menu_width, menu_h);
+    lv_obj_set_style_bg_color(g_user_menu, color_hex(COL_CARD), 0);
+    lv_obj_set_style_bg_opa(g_user_menu, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(g_user_menu, scaled(14), 0);
+    lv_obj_set_style_border_width(g_user_menu, 2, 0);
+    lv_obj_set_style_border_color(g_user_menu, color_hex(COL_BORDER_FOCUS), 0);
+    lv_obj_set_style_shadow_width(g_user_menu, 24, 0);
+    lv_obj_set_style_shadow_color(g_user_menu, color_hex(COL_ACCENT), 0);
+    lv_obj_set_style_shadow_opa(g_user_menu, 120, 0);
+    lv_obj_set_style_pad_all(g_user_menu, scaled(7), 0);
+    lv_obj_set_style_pad_row(g_user_menu, scaled(4), 0);
+    lv_obj_set_flex_flow(g_user_menu, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_scroll_dir(g_user_menu, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(g_user_menu, LV_SCROLLBAR_MODE_AUTO);
+
+    g_user_menu_rows = calloc((size_t)(g_users.count > 0 ? g_users.count : 1),
+                              sizeof(*g_user_menu_rows));
+    g_user_menu_row_count = 0;
+
+    if (g_users.count == 0) {
+        lv_obj_t *empty = lv_label_create(g_user_menu);
+        lv_label_set_text(empty, "没有可用用户");
+        lv_obj_set_style_text_font(empty, FONT_MD, 0);
+        lv_obj_set_style_text_color(empty, color_hex(COL_TEXT3), 0);
+        return;
+    }
+
+    for (int i = 0; i < g_users.count; i++) {
+        lv_obj_t *row = lv_obj_create(g_user_menu);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_width(row, lv_pct(100));
+        lv_obj_set_height(row, row_h);
+        lv_obj_set_style_radius(row, scaled(10), 0);
+        lv_obj_set_style_pad_hor(row, scaled(16), 0);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(row, user_menu_row_cb, LV_EVENT_CLICKED,
+                            (void *)(intptr_t)i);
+        lv_obj_t *name = lv_label_create(row);
+        lv_label_set_text(name, g_users.names[i]);
+        lv_obj_set_style_text_font(name, FONT_LG, 0);
+        lv_obj_set_style_text_color(name, color_hex(COL_TEXT2), 0);
+        g_user_menu_rows[g_user_menu_row_count++] = row;
+    }
+    refresh_user_menu_styles();
+    lv_obj_move_foreground(g_user_menu);
+}
+
+static void toggle_user_menu(const char *trigger)
+{
+    if (g_user_menu_open) {
+        close_user_menu(trigger);
+        return;
+    }
+    if (g_users.count <= 0) {
+        fprintf(stderr, "[armdeck-picker] user-menu: no regular users\n");
+        return;
+    }
+    g_user_highlight = 0;
+    if (g_user) {
+        for (int i = 0; i < g_users.count; i++) {
+            if (strcmp(g_users.names[i], g_user) == 0) {
+                g_user_highlight = i;
+                break;
+            }
+        }
+    }
+    g_user_menu_open = true;
+    build_user_menu();
+    fprintf(stderr, "[armdeck-picker] user-menu open trigger=%s user=%s\n",
+            trigger ? trigger : "unknown", g_user ? g_user : "?");
+}
+
+static void user_row_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED)
+        toggle_user_menu("pointer-user-row");
 }
 
 static void finish_with_session(int index, const char *trigger)
 {
     if (index < 0 || index >= g_sessions.count) {
-        g_exit_code = 2;
-        g_running = false;
+        fprintf(stderr, "[armdeck-picker] no focused session (%s)\n",
+                trigger ? trigger : "unknown");
         return;
     }
     Session *s = &g_sessions.items[index];
-    fprintf(stderr, "[armdeck-picker] confirm trigger=%s index=%d id=%s\n",
-            trigger ? trigger : "unknown", index, s->id);
+    fprintf(stderr, "[armdeck-picker] confirm trigger=%s index=%d id=%s user=%s\n",
+            trigger ? trigger : "unknown", index, s->id, g_user ? g_user : "?");
     char err[512];
     if (picker_write_autologin(s->id, g_user, err, sizeof(err))) {
         char *conf_dir = picker_config_dir();
@@ -746,14 +972,20 @@ static void finish_with_session(int index, const char *trigger)
     g_running = false;
 }
 
-static void launch_selected(const char *trigger)
+static void launch_focused(const char *trigger)
 {
     if (!input_ready()) {
         fprintf(stderr, "[armdeck-picker] ignoring confirm during startup guard (%s)\n",
                 trigger ? trigger : "unknown");
         return;
     }
-    finish_with_session(g_selected, trigger);
+    int session = focused_session();
+    if (session < 0) {
+        fprintf(stderr, "[armdeck-picker] confirm ignored: no session in %s tab\n",
+                tab_name(g_tab));
+        return;
+    }
+    finish_with_session(session, trigger);
 }
 
 static void choose_default(const char *trigger)
@@ -769,30 +1001,198 @@ static void choose_default(const char *trigger)
         g_running = false;
         return;
     }
-    select_index(idx, true);
     finish_with_session(idx, trigger);
 }
 
-static void nav_step(int delta)
+static void nav_focus(int delta)
 {
-    if (g_sessions.count <= 0) return;
-    int idx = g_selected + delta;
-    if (idx < 0) idx = 0;
-    if (idx >= g_sessions.count) idx = g_sessions.count - 1;
-    select_index(idx, true);
+    if (g_visible_count <= 0) {
+        fprintf(stderr, "[armdeck-picker] navigation ignored: no sessions in %s tab\n",
+                tab_name(g_tab));
+        return;
+    }
+    int next = g_focus + delta;
+    if (next < 0) next = 0;
+    if (next >= g_visible_count) next = g_visible_count - 1;
+    set_focus(next, true);
 }
 
-static void row_clicked_cb(lv_event_t *e)
+static void nav_user_menu(int delta)
+{
+    if (!g_user_menu_open || g_users.count <= 0) return;
+    int next = g_user_highlight + delta;
+    if (next < 0) next = 0;
+    if (next >= g_users.count) next = g_users.count - 1;
+    g_user_highlight = next;
+    refresh_user_menu_styles();
+    fprintf(stderr, "[armdeck-picker] user-menu focus=%d user=%s\n",
+            g_user_highlight, g_users.names[g_user_highlight]);
+}
+
+static void handle_nav(int delta)
+{
+    if (g_user_menu_open) nav_user_menu(delta);
+    else nav_focus(delta);
+}
+
+static void handle_confirm(const char *trigger)
+{
+    if (!input_ready()) {
+        fprintf(stderr, "[armdeck-picker] ignoring confirm during startup guard (%s)\n",
+                trigger ? trigger : "unknown");
+        return;
+    }
+    if (g_user_menu_open) {
+        select_user(g_user_highlight, trigger);
+        return;
+    }
+    launch_focused(trigger);
+}
+
+static void handle_default(const char *trigger)
+{
+    if (!input_ready()) {
+        fprintf(stderr, "[armdeck-picker] ignoring default during startup guard (%s)\n",
+                trigger ? trigger : "unknown");
+        return;
+    }
+    if (g_user_menu_open) {
+        close_user_menu(trigger);
+        return;
+    }
+    choose_default(trigger);
+}
+
+static void switch_tab(PickerTab tab, const char *trigger)
+{
+    if (tab < 0 || tab >= TAB_COUNT) return;
+    if (g_user_menu_open) close_user_menu(trigger);
+    if (tab == g_tab) {
+        update_tab_styles();
+        return;
+    }
+    g_tab = tab;
+    fprintf(stderr, "[armdeck-picker] tab trigger=%s tab=%s\n",
+            trigger ? trigger : "unknown", tab_name(g_tab));
+    rebuild_session_rows();
+    update_tab_styles();
+    update_footer();
+}
+
+static void switch_tab_relative(int delta, const char *trigger)
+{
+    int tab = ((int)g_tab + delta + TAB_COUNT) % TAB_COUNT;
+    switch_tab((PickerTab)tab, trigger);
+}
+
+static void create_session_row(int session_index, int row_h)
+{
+    Session *s = &g_sessions.items[session_index];
+    lv_obj_t *row = lv_obj_create(g_list);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_width(row, lv_pct(100));
+    lv_obj_set_height(row, row_h);
+    lv_obj_set_style_radius(row, scaled(18), 0);
+    lv_obj_set_style_pad_hor(row, scaled(22), 0);
+    lv_obj_set_style_pad_ver(row, scaled(10), 0);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(row, row_clicked_cb, LV_EVENT_CLICKED,
+                        (void *)(intptr_t)session_index);
+
+    lv_obj_t *left = lv_obj_create(row);
+    lv_obj_remove_style_all(left);
+    lv_obj_set_width(left, lv_pct(76));
+    lv_obj_set_height(left, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(left, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_row(left, scaled(3), 0);
+    lv_obj_remove_flag(left, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(left, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *name = lv_label_create(left);
+    lv_label_set_text(name, s->name);
+    lv_obj_set_width(name, lv_pct(100));
+    lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_text_font(name, FONT_XL, 0);
+    lv_obj_set_style_text_color(name, color_hex(COL_TEXT), 0);
+
+    lv_obj_t *comment = NULL;
+    if (s->comment[0]) {
+        comment = lv_label_create(left);
+        lv_label_set_text(comment, s->comment);
+        lv_obj_set_width(comment, lv_pct(100));
+        lv_label_set_long_mode(comment, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_style_text_font(comment, FONT_SM, 0);
+        lv_obj_set_style_text_color(comment, color_hex(COL_TEXT3), 0);
+    }
+
+    lv_obj_t *badge = lv_label_create(row);
+    lv_label_set_text(badge, session_type_name(s->type));
+    lv_obj_set_style_text_font(badge, FONT_SM, 0);
+    lv_obj_set_style_text_color(badge,
+        color_hex(s->type == SESSION_TYPE_WAYLAND ? COL_ACCENT2 : COL_WARNING), 0);
+    lv_obj_set_style_bg_color(badge, color_hex(COL_ELEVATED), 0);
+    lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(badge, scaled(9), 0);
+    lv_obj_set_style_pad_hor(badge, scaled(12), 0);
+    lv_obj_set_style_pad_ver(badge, scaled(5), 0);
+
+    g_rows[session_index].row = row;
+    g_rows[session_index].name = name;
+    g_rows[session_index].comment = comment;
+    g_rows[session_index].badge = badge;
+}
+
+static void rebuild_session_rows(void)
+{
+    if (!g_list) return;
+    lv_obj_clean(g_list);
+    free(g_visible);
+    g_visible = calloc((size_t)(g_sessions.count > 0 ? g_sessions.count : 1),
+                       sizeof(*g_visible));
+    g_visible_count = 0;
+    free(g_rows);
+    g_rows = calloc((size_t)(g_sessions.count > 0 ? g_sessions.count : 1),
+                    sizeof(*g_rows));
+
+    int row_h = g_h * 92 / 1000;
+    if (row_h < scaled(58)) row_h = scaled(58);
+    if (row_h > scaled(104)) row_h = scaled(104);
+
+    for (int i = 0; i < g_sessions.count; i++) {
+        if (!session_matches_tab(&g_sessions.items[i])) continue;
+        g_visible[g_visible_count++] = i;
+        create_session_row(i, row_h);
+    }
+
+    if (g_visible_count == 0) {
+        g_focus = -1;
+        lv_obj_t *empty = lv_label_create(g_list);
+        lv_label_set_text(empty, "没找到会话");
+        lv_obj_set_width(empty, lv_pct(100));
+        lv_obj_set_style_pad_top(empty, scaled(44), 0);
+        lv_obj_set_style_text_align(empty, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_font(empty, FONT_XL, 0);
+        lv_obj_set_style_text_color(empty, color_hex(COL_TEXT3), 0);
+        fprintf(stderr, "[armdeck-picker] tab=%s sessions=0 empty\n", tab_name(g_tab));
+    } else {
+        fprintf(stderr, "[armdeck-picker] tab=%s sessions=%d\n",
+                tab_name(g_tab), g_visible_count);
+        set_focus(0, false);
+    }
+    update_tab_styles();
+}
+
+static void tab_clicked_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
-    if (!input_ready()) {
-        fprintf(stderr, "[armdeck-picker] ignoring pointer click during startup guard\n");
-        return;
-    }
-    select_index(idx, false);
-    /* A click/tap on a row is an explicit confirmation, not just a highlight. */
-    launch_selected("pointer-click");
+    switch_tab((PickerTab)idx, "pointer-tab");
 }
 
 static lv_obj_t *make_root(void)
@@ -809,6 +1209,12 @@ static lv_obj_t *make_root(void)
 
 static void build_picker_ui(void)
 {
+    const char *initial_tab = getenv("TAIJI_PICKER_INITIAL_TAB");
+    if (initial_tab && *initial_tab) {
+        if (strcasecmp(initial_tab, "x11") == 0) g_tab = TAB_X11;
+        else if (strcasecmp(initial_tab, "wayland") == 0) g_tab = TAB_WAYLAND;
+    }
+
     lv_obj_t *scr = make_root();
     int pad = scaled(52);
     int title_y = scaled(46);
@@ -828,128 +1234,92 @@ static void build_picker_ui(void)
     lv_obj_set_style_bg_opa(underline, LV_OPA_COVER, 0);
     lv_obj_set_pos(underline, pad, title_y + title_h + scaled(10));
 
-    lv_obj_t *subtitle = lv_label_create(scr);
-    char *sub = NULL;
-    if (asprintf(&sub, "登录用户：%s", g_user ? g_user : "") < 0) sub = NULL;
-    lv_label_set_text(subtitle, sub ? sub : "登录用户：");
-    free(sub);
-    lv_obj_set_style_text_font(subtitle, FONT_LG, 0);
-    lv_obj_set_style_text_color(subtitle, color_hex(COL_TEXT2), 0);
-    int sub_y = title_y + title_h + scaled(24);
-    lv_obj_set_pos(subtitle, pad, sub_y);
+    int user_y = title_y + title_h + scaled(20);
+    g_user_row = lv_obj_create(scr);
+    lv_obj_remove_style_all(g_user_row);
+    lv_obj_set_pos(g_user_row, pad, user_y);
+    lv_obj_set_size(g_user_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_ver(g_user_row, scaled(2), 0);
+    lv_obj_set_style_pad_hor(g_user_row, scaled(2), 0);
+    lv_obj_add_flag(g_user_row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(g_user_row, user_row_cb, LV_EVENT_CLICKED, NULL);
 
-    int sub_h = lv_font_get_line_height(FONT_LG);
-    int footer_h = lv_font_get_line_height(FONT_MD) + scaled(14);
-    int list_y = sub_y + sub_h + scaled(26);
+    g_user_label = lv_label_create(g_user_row);
+    lv_obj_set_style_text_font(g_user_label, FONT_LG, 0);
+    lv_obj_set_style_text_color(g_user_label, color_hex(COL_TEXT2), 0);
+    update_user_label();
+
+    int user_h = lv_font_get_line_height(FONT_LG) + scaled(4);
+    int tab_y = user_y + user_h + scaled(16);
+    int tab_h = lv_font_get_line_height(FONT_LG);
+    int tab_w = scaled(180);
+
+    for (int i = 0; i < TAB_COUNT; i++) {
+        lv_obj_t *label = lv_label_create(scr);
+        lv_label_set_text(label, tab_name((PickerTab)i));
+        lv_obj_set_style_text_font(label, FONT_LG, 0);
+        lv_obj_set_pos(label, pad + i * tab_w, tab_y);
+        lv_obj_add_flag(label, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(label, tab_clicked_cb, LV_EVENT_CLICKED,
+                            (void *)(intptr_t)i);
+        g_tab_label[i] = label;
+
+        lv_obj_t *ul = lv_obj_create(scr);
+        lv_obj_remove_style_all(ul);
+        lv_obj_set_size(ul, scaled(86), scaled(4));
+        lv_obj_set_style_radius(ul, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(ul, color_hex(COL_ACCENT), 0);
+        lv_obj_set_style_bg_opa(ul, LV_OPA_TRANSP, 0);
+        lv_obj_set_pos(ul, pad + i * tab_w, tab_y + tab_h + scaled(3));
+        g_tab_underline[i] = ul;
+    }
+
+    int footer_h = lv_font_get_line_height(FONT_SM) + scaled(16);
+    int list_y = tab_y + tab_h + scaled(22);
     int list_h = g_h - list_y - footer_h - pad;
     if (list_h < scaled(120)) list_h = scaled(120);
 
-    lv_obj_t *list = lv_obj_create(scr);
-    lv_obj_remove_style_all(list);
-    lv_obj_set_pos(list, pad, list_y);
-    lv_obj_set_size(list, g_w - pad * 2, list_h);
-    lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_pad_all(list, 0, 0);
-    lv_obj_set_style_pad_row(list, scaled(12), 0);
-    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START,
+    g_list = lv_obj_create(scr);
+    lv_obj_remove_style_all(g_list);
+    lv_obj_set_pos(g_list, pad, list_y);
+    lv_obj_set_size(g_list, g_w - pad * 2, list_h);
+    lv_obj_set_style_bg_opa(g_list, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_all(g_list, 0, 0);
+    lv_obj_set_style_pad_row(g_list, scaled(12), 0);
+    lv_obj_set_flex_flow(g_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(g_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_START);
-    lv_obj_set_scroll_dir(list, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_width(list, scaled(4), LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_color(list, color_hex(COL_BORDER), LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(list, LV_OPA_COVER, LV_PART_SCROLLBAR);
-    g_list = list;
+    lv_obj_set_scroll_dir(g_list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(g_list, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_width(g_list, scaled(4), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(g_list, color_hex(COL_BORDER), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(g_list, LV_OPA_COVER, LV_PART_SCROLLBAR);
 
-    int row_h = g_h * 92 / 1000;
-    if (row_h < scaled(58)) row_h = scaled(58);
-    if (row_h > scaled(104)) row_h = scaled(104);
-
-    g_rows = calloc((size_t)g_sessions.count, sizeof(*g_rows));
-
-    for (int i = 0; i < g_sessions.count; i++) {
-        Session *s = &g_sessions.items[i];
-        lv_obj_t *row = lv_obj_create(list);
-        lv_obj_remove_style_all(row);
-        lv_obj_set_width(row, lv_pct(100));
-        lv_obj_set_height(row, row_h);
-        lv_obj_set_style_radius(row, scaled(18), 0);
-        lv_obj_set_style_pad_hor(row, scaled(22), 0);
-        lv_obj_set_style_pad_ver(row, scaled(10), 0);
-        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN,
-                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(row, row_clicked_cb, LV_EVENT_CLICKED,
-                            (void *)(intptr_t)i);
-
-        lv_obj_t *left = lv_obj_create(row);
-        lv_obj_remove_style_all(left);
-        lv_obj_set_width(left, lv_pct(76));
-        lv_obj_set_height(left, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(left, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START,
-                              LV_FLEX_ALIGN_START);
-        lv_obj_set_style_pad_row(left, scaled(3), 0);
-        lv_obj_remove_flag(left, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_remove_flag(left, LV_OBJ_FLAG_CLICKABLE);
-
-        lv_obj_t *name = lv_label_create(left);
-        lv_label_set_text(name, s->name);
-        lv_obj_set_width(name, lv_pct(100));
-        lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_set_style_text_font(name, FONT_XL, 0);
-        lv_obj_set_style_text_color(name, color_hex(COL_TEXT), 0);
-
-        lv_obj_t *comment = NULL;
-        if (s->comment[0]) {
-            comment = lv_label_create(left);
-            lv_label_set_text(comment, s->comment);
-            lv_obj_set_width(comment, lv_pct(100));
-            lv_label_set_long_mode(comment, LV_LABEL_LONG_MODE_DOTS);
-            lv_obj_set_style_text_font(comment, FONT_SM, 0);
-            lv_obj_set_style_text_color(comment, color_hex(COL_TEXT3), 0);
-        }
-
-        lv_obj_t *badge = lv_label_create(row);
-        lv_label_set_text(badge, session_type_name(s->type));
-        lv_obj_set_style_text_font(badge, FONT_SM, 0);
-        lv_obj_set_style_text_color(badge,
-            color_hex(s->type == SESSION_TYPE_WAYLAND ? COL_ACCENT2 : COL_WARNING), 0);
-        lv_obj_set_style_bg_color(badge, color_hex(COL_ELEVATED), 0);
-        lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(badge, scaled(9), 0);
-        lv_obj_set_style_pad_hor(badge, scaled(12), 0);
-        lv_obj_set_style_pad_ver(badge, scaled(5), 0);
-
-        g_rows[i].row = row;
-        g_rows[i].name = name;
-        g_rows[i].comment = comment;
-        g_rows[i].badge = badge;
-
-        char *meta = NULL;
-        if (asprintf(&meta, "session[%d] id=%s type=%s name=%s path=%s",
-                     i, s->id, session_type_name(s->type), s->name, s->path) >= 0) {
-            fprintf(stderr, "[armdeck-picker] %s\n", meta);
-            free(meta);
-        }
-    }
+    g_user_menu_x = pad;
+    g_user_menu_y = user_y + user_h + scaled(8);
+    g_user_menu_width = scaled(360);
 
     g_status = lv_label_create(scr);
-    lv_label_set_text(g_status, "上下 选择   A/Enter 启动   B/Esc 使用默认");
-    lv_obj_set_style_text_font(g_status, FONT_MD, 0);
+    lv_obj_set_width(g_status, g_w - pad * 2);
+    lv_obj_set_style_text_align(g_status, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(g_status, FONT_SM, 0);
     lv_obj_set_style_text_color(g_status, color_hex(COL_TEXT3), 0);
     lv_obj_align(g_status, LV_ALIGN_BOTTOM_MID, 0, -scaled(26));
+    update_footer();
+
+    picker_list_users(&g_users);
+    fprintf(stderr, "[armdeck-picker] regular users=%d\n", g_users.count);
 
     g_pointer = lv_indev_create();
     lv_indev_set_type(g_pointer, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(g_pointer, pointer_read_cb);
 
-    g_selected = session_list_default_index(&g_sessions);
-    if (g_selected < 0) g_selected = 0;
-    refresh_row_styles();
-    select_index(g_selected, false);
+    rebuild_session_rows();
+    update_tab_styles();
+
+    const char *open_menu = getenv("TAIJI_PICKER_OPEN_USER_MENU");
+    if (open_menu && *open_menu && strcmp(open_menu, "0") != 0)
+        toggle_user_menu("env");
 }
 
 static void build_error_ui(void)
@@ -987,7 +1357,7 @@ static void build_error_ui(void)
     g_status = hint;
 }
 
-/* ── events ───────────────────────────────────────────────────────────────── */
+/* ── events / input devices ──────────────────────────────────────────────── */
 static bool is_nav_up_key(SDL_Keycode key)
 {
     return key == SDLK_UP || key == SDLK_w || key == SDLK_k;
@@ -1011,83 +1381,331 @@ static bool is_default_key(SDL_Keycode key)
 
 static void handle_key(SDL_KeyboardEvent *key)
 {
-    if (g_sessions.count <= 0) {
-        g_running = false;
-        g_exit_code = 2;
-        return;
-    }
     if (key->repeat && SDL_GetTicks() - g_last_nav_ms < NAV_REPEAT_MS) return;
     SDL_Keycode code = key->keysym.sym;
+    char trigger[64];
+    snprintf(trigger, sizeof(trigger), "key:%s", SDL_GetKeyName(code));
+
     if (is_nav_up_key(code)) {
         g_last_nav_ms = SDL_GetTicks();
-        nav_step(-1);
+        handle_nav(-1);
     } else if (is_nav_down_key(code)) {
         g_last_nav_ms = SDL_GetTicks();
-        nav_step(1);
+        handle_nav(1);
+    } else if (code == SDLK_LEFT || code == SDLK_RIGHT || code == SDLK_TAB) {
+        switch_tab_relative(code == SDLK_LEFT ? -1 : 1, trigger);
     } else if (is_confirm_key(code)) {
-        char trigger[64];
-        snprintf(trigger, sizeof(trigger), "key:%s", SDL_GetKeyName(code));
-        launch_selected(trigger);
+        handle_confirm(trigger);
     } else if (is_default_key(code)) {
-        char trigger[64];
-        snprintf(trigger, sizeof(trigger), "key:%s", SDL_GetKeyName(code));
-        choose_default(trigger);
+        handle_default(trigger);
+    } else if (code == SDLK_u) {
+        toggle_user_menu(trigger);
     }
+}
+
+static void row_clicked_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (!input_ready()) {
+        fprintf(stderr, "[armdeck-picker] ignoring pointer click during startup guard\n");
+        return;
+    }
+    if (g_user_menu_open) {
+        close_user_menu("pointer-session-during-menu");
+        return;
+    }
+    int session = (int)(intptr_t)lv_event_get_user_data(e);
+    for (int i = 0; i < g_visible_count; i++) {
+        if (g_visible[i] != session) continue;
+        set_focus(i, false);
+        launch_focused("pointer-click");
+        return;
+    }
+}
+
+/* True when the device name suggests a platform, used for hint labels. */
+static PadFamily family_from_name(const char *name)
+{
+    if (!name) return PAD_FAMILY_XBOX;
+    if (strcasestr(name, "playstation") || strcasestr(name, "dualsense") ||
+        strcasestr(name, "dualshock") || strcasestr(name, "sony"))
+        return PAD_FAMILY_PS;
+    if (strcasestr(name, "switch") || strcasestr(name, "nintendo") ||
+        strcasestr(name, "joy-con") || strcasestr(name, "joycon"))
+        return PAD_FAMILY_SWITCH;
+    return PAD_FAMILY_XBOX;
+}
+
+static PadFamily family_from_type(SDL_GameControllerType type)
+{
+    switch (type) {
+    case SDL_CONTROLLER_TYPE_PS3:
+    case SDL_CONTROLLER_TYPE_PS4:
+    case SDL_CONTROLLER_TYPE_PS5:
+        return PAD_FAMILY_PS;
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+        return PAD_FAMILY_SWITCH;
+    default:
+        return PAD_FAMILY_XBOX;
+    }
+}
+
+static const char *controller_type_name(SDL_GameControllerType type)
+{
+    switch (type) {
+    case SDL_CONTROLLER_TYPE_XBOX360: return "xbox360";
+    case SDL_CONTROLLER_TYPE_XBOXONE: return "xboxone";
+    case SDL_CONTROLLER_TYPE_PS3: return "ps3";
+    case SDL_CONTROLLER_TYPE_PS4: return "ps4";
+    case SDL_CONTROLLER_TYPE_PS5: return "ps5";
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO: return "switch-pro";
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_LEFT: return "joycon-left";
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: return "joycon-right";
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return "joycon-pair";
+    default: return "unknown";
+    }
+}
+
+#define MAX_CONTROLLERS 8
+#define MAX_JOYSTICKS 8
+static SDL_GameController *g_controllers[MAX_CONTROLLERS];
+static int g_controller_count;
+static SDL_Joystick *g_joysticks[MAX_JOYSTICKS];
+static int g_joystick_count;
+static int g_stick_dir;
+static Uint32 g_stick_next;
+static int g_raw_stick_dir;
+static Uint32 g_raw_stick_next;
+
+static void recompute_pad_family(void)
+{
+    PadFamily family = PAD_FAMILY_XBOX;
+    for (int i = 0; i < g_controller_count; i++) {
+        SDL_GameControllerType type = SDL_GameControllerGetType(g_controllers[i]);
+        PadFamily f = family_from_type(type);
+        if (f != PAD_FAMILY_XBOX) {
+            family = f;
+            break;
+        }
+        family = f;
+    }
+    if (g_controller_count == 0) {
+        for (int i = 0; i < g_joystick_count; i++)
+            family = family_from_name(SDL_JoystickName(g_joysticks[i]));
+    }
+    if (family != g_pad_family) {
+        g_pad_family = family;
+        fprintf(stderr, "[armdeck-picker] pad family=%s\n",
+                family == PAD_FAMILY_PS ? "playstation" :
+                family == PAD_FAMILY_SWITCH ? "switch" : "xbox");
+        update_footer();
+    }
+}
+
+static bool controller_instance_open(SDL_JoystickID id)
+{
+    for (int i = 0; i < g_controller_count; i++) {
+        SDL_Joystick *joy = SDL_GameControllerGetJoystick(g_controllers[i]);
+        if (joy && SDL_JoystickInstanceID(joy) == id) return true;
+    }
+    return false;
+}
+
+static void add_controller(int device_index)
+{
+    if (g_controller_count >= MAX_CONTROLLERS) return;
+    if (!SDL_IsGameController(device_index)) return;
+    SDL_GameController *ctrl = SDL_GameControllerOpen(device_index);
+    if (!ctrl) {
+        fprintf(stderr, "[armdeck-picker] controller open failed index=%d: %s\n",
+                device_index, SDL_GetError());
+        return;
+    }
+    SDL_Joystick *joy = SDL_GameControllerGetJoystick(ctrl);
+    SDL_JoystickID id = joy ? SDL_JoystickInstanceID(joy) : -1;
+    if (controller_instance_open(id)) {
+        SDL_GameControllerClose(ctrl);
+        return;
+    }
+    g_controllers[g_controller_count++] = ctrl;
+    SDL_GameControllerType type = SDL_GameControllerGetType(ctrl);
+    fprintf(stderr,
+            "[armdeck-picker] controller opened: %s type=%s(%d) instance=%d "
+            "buttons=%d axes=%d\n",
+            SDL_GameControllerName(ctrl), controller_type_name(type), (int)type,
+            (int)id, SDL_JoystickNumButtons(joy), SDL_JoystickNumAxes(joy));
+    recompute_pad_family();
+}
+
+static void remove_controller(SDL_JoystickID id)
+{
+    for (int i = 0; i < g_controller_count; i++) {
+        SDL_Joystick *joy = SDL_GameControllerGetJoystick(g_controllers[i]);
+        if (!joy || SDL_JoystickInstanceID(joy) != id) continue;
+        fprintf(stderr, "[armdeck-picker] controller removed instance=%d\n", (int)id);
+        SDL_GameControllerClose(g_controllers[i]);
+        for (int j = i + 1; j < g_controller_count; j++)
+            g_controllers[j - 1] = g_controllers[j];
+        g_controller_count--;
+        recompute_pad_family();
+        return;
+    }
+}
+
+static void add_joystick(int device_index)
+{
+    if (g_joystick_count >= MAX_JOYSTICKS) return;
+    if (SDL_IsGameController(device_index)) return;
+    SDL_Joystick *joy = SDL_JoystickOpen(device_index);
+    if (!joy) {
+        fprintf(stderr, "[armdeck-picker] joystick open failed index=%d: %s\n",
+                device_index, SDL_GetError());
+        return;
+    }
+    g_joysticks[g_joystick_count++] = joy;
+    fprintf(stderr,
+            "[armdeck-picker] joystick opened: %s instance=%d buttons=%d axes=%d "
+            "hats=%d (raw fallback)\n",
+            SDL_JoystickName(joy), (int)SDL_JoystickInstanceID(joy),
+            SDL_JoystickNumButtons(joy), SDL_JoystickNumAxes(joy),
+            SDL_JoystickNumHats(joy));
+    recompute_pad_family();
+}
+
+static void remove_joystick(SDL_JoystickID id)
+{
+    for (int i = 0; i < g_joystick_count; i++) {
+        if (SDL_JoystickInstanceID(g_joysticks[i]) != id) continue;
+        fprintf(stderr, "[armdeck-picker] joystick removed instance=%d\n", (int)id);
+        SDL_JoystickClose(g_joysticks[i]);
+        for (int j = i + 1; j < g_joystick_count; j++)
+            g_joysticks[j - 1] = g_joysticks[j];
+        g_joystick_count--;
+        recompute_pad_family();
+        return;
+    }
+}
+
+static void open_all_input_devices(void)
+{
+    for (int i = 0; i < SDL_NumJoysticks(); i++) {
+        if (SDL_IsGameController(i)) add_controller(i);
+        else add_joystick(i);
+    }
+    fprintf(stderr, "[armdeck-picker] input devices: controllers=%d raw_joysticks=%d\n",
+            g_controller_count, g_joystick_count);
 }
 
 static void handle_controller_button(SDL_ControllerButtonEvent *b)
 {
-    if (g_sessions.count <= 0) {
-        g_running = false;
-        g_exit_code = 2;
-        return;
-    }
+    const char *name = SDL_GameControllerGetStringForButton(
+        (SDL_GameControllerButton)b->button);
+    char trigger[96];
+    snprintf(trigger, sizeof(trigger), "gamepad:%s", name ? name : "?");
+
     switch (b->button) {
     case SDL_CONTROLLER_BUTTON_DPAD_UP:
-        nav_step(-1);
+        handle_nav(-1);
         break;
     case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
-        nav_step(1);
+        handle_nav(1);
         break;
-    case SDL_CONTROLLER_BUTTON_A:
-    case SDL_CONTROLLER_BUTTON_START: {
-        char trigger[64];
-        snprintf(trigger, sizeof(trigger), "gamepad:%s",
-                 SDL_GameControllerGetStringForButton((SDL_GameControllerButton)b->button));
-        launch_selected(trigger);
+    case SDL_CONTROLLER_BUTTON_A: /* physical south */
+    case SDL_CONTROLLER_BUTTON_START:
+        handle_confirm(trigger);
         break;
-    }
-    case SDL_CONTROLLER_BUTTON_B:
-    case SDL_CONTROLLER_BUTTON_BACK: {
-        char trigger[64];
-        snprintf(trigger, sizeof(trigger), "gamepad:%s",
-                 SDL_GameControllerGetStringForButton((SDL_GameControllerButton)b->button));
-        choose_default(trigger);
+    case SDL_CONTROLLER_BUTTON_B: /* physical east */
+    case SDL_CONTROLLER_BUTTON_BACK:
+        handle_default(trigger);
         break;
-    }
+    case SDL_CONTROLLER_BUTTON_X: /* physical west */
+        toggle_user_menu(trigger);
+        break;
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
+        switch_tab_relative(-1, trigger);
+        break;
+    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+        switch_tab_relative(1, trigger);
+        break;
     default:
         break;
     }
 }
 
-static void handle_hat(SDL_JoyHatEvent *hat)
-{
-    if (hat->value & SDL_HAT_UP) nav_step(-1);
-    else if (hat->value & SDL_HAT_DOWN) nav_step(1);
-}
-
-static void handle_axis(SDL_ControllerAxisEvent *axis)
+static void handle_controller_axis(SDL_ControllerAxisEvent *axis)
 {
     if (axis->axis != SDL_CONTROLLER_AXIS_LEFTY) return;
-    int v = axis->value;
-    if (v > -AXIS_RELEASE && v < AXIS_RELEASE) {
-        g_axis_latched = false;
+    int dir = axis->value <= -PAD_AXIS ? -1 :
+              axis->value >= PAD_AXIS ? 1 : 0;
+    if (dir == 0) {
+        g_stick_dir = 0;
         return;
     }
-    if (g_axis_latched) return;
-    g_axis_latched = true;
-    if (v <= -PAD_AXIS) nav_step(-1);
-    else if (v >= PAD_AXIS) nav_step(1);
+    if (dir == g_stick_dir) return;
+    g_stick_dir = dir;
+    g_stick_next = SDL_GetTicks() + 380;
+    if (input_ready()) handle_nav(dir);
+}
+
+static void handle_raw_button(Uint8 button)
+{
+    char trigger[64];
+    snprintf(trigger, sizeof(trigger), "joystick:button%d", (int)button);
+    switch (button) {
+    case 0: handle_confirm(trigger); break;       /* south */
+    case 1: handle_default(trigger); break;       /* east */
+    case 2: toggle_user_menu(trigger); break;     /* west */
+    case 4: switch_tab_relative(-1, trigger); break;
+    case 5: switch_tab_relative(1, trigger); break;
+    case 6: handle_default(trigger); break;       /* back */
+    case 7: handle_confirm(trigger); break;       /* start */
+    case 11: handle_nav(-1); break;               /* dpad up */
+    case 12: handle_nav(1); break;                /* dpad down */
+    default: break;
+    }
+}
+
+static void handle_raw_axis(SDL_JoyAxisEvent *axis)
+{
+    /* Left stick Y is axis 1 on virtually all Linux gamepads. */
+    if (axis->axis != 1) return;
+    int dir = axis->value <= -PAD_AXIS ? -1 :
+              axis->value >= PAD_AXIS ? 1 : 0;
+    if (dir == 0) {
+        g_raw_stick_dir = 0;
+        return;
+    }
+    if (dir == g_raw_stick_dir) return;
+    g_raw_stick_dir = dir;
+    g_raw_stick_next = SDL_GetTicks() + 380;
+    if (input_ready()) handle_nav(dir);
+}
+
+static void handle_raw_hat(Uint8 value)
+{
+    if (value & SDL_HAT_UP) handle_nav(-1);
+    else if (value & SDL_HAT_DOWN) handle_nav(1);
+}
+
+static void poll_stick_repeat(void)
+{
+    if (!input_ready()) {
+        g_stick_dir = 0;
+        g_raw_stick_dir = 0;
+        return;
+    }
+    Uint32 now = SDL_GetTicks();
+    if (g_stick_dir && (Sint32)(now - g_stick_next) >= 0) {
+        handle_nav(g_stick_dir);
+        g_stick_next = now + 180;
+    }
+    if (g_raw_stick_dir && (Sint32)(now - g_raw_stick_next) >= 0) {
+        handle_nav(g_raw_stick_dir);
+        g_raw_stick_next = now + 180;
+    }
 }
 
 static void handle_finger(SDL_TouchFingerEvent *f, bool down, bool motion)
@@ -1102,12 +1720,31 @@ static void handle_finger(SDL_TouchFingerEvent *f, bool down, bool motion)
     if (!motion && !down) g_pointer_pressed = false;
 }
 
+static void log_controller_button(SDL_ControllerButtonEvent *b, bool down)
+{
+    const char *name = SDL_GameControllerGetStringForButton(
+        (SDL_GameControllerButton)b->button);
+    fprintf(stderr,
+            "[armdeck-picker] controller-button which=%d button=%s(%d) %s\n",
+            (int)b->which, name ? name : "?", b->button, down ? "down" : "up");
+}
+
+static void log_controller_axis(SDL_ControllerAxisEvent *a)
+{
+    const char *name = SDL_GameControllerGetStringForAxis(
+        (SDL_GameControllerAxis)a->axis);
+    fprintf(stderr,
+            "[armdeck-picker] controller-axis which=%d axis=%s(%d) value=%d\n",
+            (int)a->which, name ? name : "?", a->axis, a->value);
+}
+
 static void pump_events(void)
 {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         switch (e.type) {
         case SDL_QUIT:
+            fprintf(stderr, "[armdeck-picker] SDL_QUIT event\n");
             g_exit_code = g_exit_code ? g_exit_code : 3;
             g_running = false;
             break;
@@ -1157,42 +1794,74 @@ static void pump_events(void)
             handle_finger(&e.tfinger, false, false);
             break;
         case SDL_CONTROLLERBUTTONDOWN:
+            log_controller_button(&e.cbutton, true);
             if (!input_ready()) {
                 char what[96];
+                const char *name = SDL_GameControllerGetStringForButton(
+                    (SDL_GameControllerButton)e.cbutton.button);
                 snprintf(what, sizeof(what), "controller button %s (%d)",
-                         SDL_GameControllerGetStringForButton(
-                             (SDL_GameControllerButton)e.cbutton.button),
-                         e.cbutton.button);
+                         name ? name : "?", e.cbutton.button);
                 log_startup_ignored(what);
                 break;
             }
             handle_controller_button(&e.cbutton);
             break;
+        case SDL_CONTROLLERBUTTONUP:
+            log_controller_button(&e.cbutton, false);
+            break;
         case SDL_CONTROLLERAXISMOTION:
+            log_controller_axis(&e.caxis);
             if (!input_ready()) break;
-            handle_axis(&e.caxis);
+            handle_controller_axis(&e.caxis);
+            break;
+        case SDL_JOYBUTTONDOWN:
+            fprintf(stderr,
+                    "[armdeck-picker] joystick-button which=%d button=%d down\n",
+                    (int)e.jbutton.which, e.jbutton.button);
+            /* SDL emits raw joystick events for devices opened as game
+             * controllers too; acting on both would move twice per press. */
+            if (controller_instance_open(e.jbutton.which)) break;
+            if (!input_ready()) {
+                char what[96];
+                snprintf(what, sizeof(what), "joystick button %d", e.jbutton.button);
+                log_startup_ignored(what);
+                break;
+            }
+            handle_raw_button(e.jbutton.button);
+            break;
+        case SDL_JOYBUTTONUP:
+            fprintf(stderr,
+                    "[armdeck-picker] joystick-button which=%d button=%d up\n",
+                    (int)e.jbutton.which, e.jbutton.button);
+            break;
+        case SDL_JOYAXISMOTION:
+            fprintf(stderr,
+                    "[armdeck-picker] joystick-axis which=%d axis=%d value=%d\n",
+                    (int)e.jaxis.which, e.jaxis.axis, e.jaxis.value);
+            if (controller_instance_open(e.jaxis.which)) break;
+            if (!input_ready()) break;
+            handle_raw_axis(&e.jaxis);
             break;
         case SDL_JOYHATMOTION:
+            fprintf(stderr,
+                    "[armdeck-picker] joystick-hat which=%d hat=%d value=%d\n",
+                    (int)e.jhat.which, e.jhat.hat, e.jhat.value);
+            if (controller_instance_open(e.jhat.which)) break;
             if (!input_ready()) break;
-            handle_hat(&e.jhat);
+            handle_raw_hat(e.jhat.value);
             break;
         case SDL_CONTROLLERDEVICEADDED:
-            if (!g_pad) {
-                g_pad = SDL_GameControllerOpen(e.cdevice.which);
-                if (g_pad)
-                    fprintf(stderr, "[armdeck-picker] gamepad: %s\n",
-                            SDL_GameControllerName(g_pad));
-            }
+            add_controller(e.cdevice.which);
             break;
         case SDL_CONTROLLERDEVICEREMOVED:
-            if (g_pad) {
-                SDL_Joystick *joy = SDL_GameControllerGetJoystick(g_pad);
-                if (joy && SDL_JoystickInstanceID(joy) == e.cdevice.which) {
-                    SDL_GameControllerClose(g_pad);
-                    g_pad = NULL;
-                    open_first_gamepad();
-                }
-            }
+            remove_controller(e.cdevice.which);
+            break;
+        case SDL_JOYDEVICEADDED:
+            if (!SDL_IsGameController(e.jdevice.which))
+                add_joystick(e.jdevice.which);
+            break;
+        case SDL_JOYDEVICEREMOVED:
+            remove_joystick(e.jdevice.which);
             break;
         default:
             break;
@@ -1203,7 +1872,10 @@ static void pump_events(void)
 /* ── main ─────────────────────────────────────────────────────────────────── */
 static void teardown(void)
 {
-    if (g_pad) SDL_GameControllerClose(g_pad);
+    for (int i = 0; i < g_controller_count; i++)
+        SDL_GameControllerClose(g_controllers[i]);
+    for (int i = 0; i < g_joystick_count; i++)
+        SDL_JoystickClose(g_joysticks[i]);
     if (g_tex) SDL_DestroyTexture(g_tex);
     if (g_ren) SDL_DestroyRenderer(g_ren);
     if (g_win) SDL_DestroyWindow(g_win);
@@ -1211,6 +1883,8 @@ static void teardown(void)
     free(g_phys_buf);
     free(g_shot_path);
     free(g_rows);
+    free(g_visible);
+    picker_user_list_free(&g_users);
     free(g_user);
     free(g_font_data);
     session_list_free(&g_sessions);
@@ -1239,16 +1913,29 @@ static void log_initial_input_state(void)
     if (!pressed)
         fprintf(stderr, "[armdeck-picker] initial keyboard state: none pressed\n");
 
-    if (g_pad) {
-        int pad_pressed = 0;
+    int pad_pressed = 0;
+    for (int c = 0; c < g_controller_count; c++) {
         for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++) {
-            if (!SDL_GameControllerGetButton(g_pad, (SDL_GameControllerButton)b)) continue;
-            fprintf(stderr, "[armdeck-picker] initial gamepad state: %s pressed\n",
-                    SDL_GameControllerGetStringForButton((SDL_GameControllerButton)b));
+            if (!SDL_GameControllerGetButton(g_controllers[c],
+                                             (SDL_GameControllerButton)b))
+                continue;
+            fprintf(stderr, "[armdeck-picker] initial gamepad[%d] state: %s pressed\n",
+                    c, SDL_GameControllerGetStringForButton(
+                           (SDL_GameControllerButton)b));
             pad_pressed++;
         }
-        if (!pad_pressed)
-            fprintf(stderr, "[armdeck-picker] initial gamepad state: none pressed\n");
+    }
+    if (!pad_pressed)
+        fprintf(stderr, "[armdeck-picker] initial gamepad state: none pressed\n");
+
+    for (int j = 0; j < g_joystick_count; j++) {
+        int buttons = SDL_JoystickNumButtons(g_joysticks[j]);
+        for (int b = 0; b < buttons && b < 32; b++) {
+            if (SDL_JoystickGetButton(g_joysticks[j], b))
+                fprintf(stderr,
+                        "[armdeck-picker] initial joystick[%d] button %d pressed\n",
+                        j, b);
+        }
     }
 }
 
@@ -1362,6 +2049,7 @@ int main(int argc, char **argv)
         g_exit_code = 2;
         while (g_running && SDL_GetTicks() < deadline) {
             pump_events();
+            poll_stick_repeat();
             lv_timer_handler();
             present_frame();
             SDL_Delay(16);
@@ -1373,7 +2061,7 @@ int main(int argc, char **argv)
     }
 
     build_picker_ui();
-    open_first_gamepad();
+    open_all_input_devices();
 
     /* Drain and ignore everything that arrived while the mode/UI was being
      * prepared. No session may be confirmed before this window expires. */
@@ -1390,6 +2078,7 @@ int main(int argc, char **argv)
     while (g_running) {
         pump_events();
         if (!g_running) break;
+        poll_stick_repeat();
         lv_timer_handler();
         present_frame(); /* every frame, not only on LVGL flush */
         SDL_Delay(16);

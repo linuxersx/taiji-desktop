@@ -3,7 +3,7 @@
 # vendored LVGL used for its UI; no taiji payload files are used or installed.
 pkgname=armdeck-picker
 pkgver=0.1.0
-pkgrel=3
+pkgrel=4
 pkgdesc="Fullscreen pre-SDDM Wayland/X11 session picker for ArmDeck"
 arch=('aarch64')
 url="https://github.com/armdeck/novaretro-lvgl"
@@ -14,7 +14,7 @@ optdepends=(
 )
 install=armdeck-picker.install
 source=("$pkgname-$pkgver-$CARCH.tar.gz")
-sha256sums=('8d5592bf84cff5c2a2053f0f1b4caecccc7ea87beda92827ddc3999b476a5255')
+sha256sums=('1f2c45f78012e7118417eb95f211d92e092616fe679a180e86145e38e83e9a17')
 
 build() {
   cd "$srcdir/$pkgname-$pkgver"

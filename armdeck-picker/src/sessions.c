@@ -350,6 +350,56 @@ char *picker_target_user(void)
     return dup_str("armdeck");
 }
 
+void picker_user_list_free(UserList *list)
+{
+    if (!list) return;
+    for (int i = 0; i < list->count; i++) free(list->names[i]);
+    free(list->names);
+    memset(list, 0, sizeof(*list));
+}
+
+static int user_name_cmp(const void *a, const void *b)
+{
+    const char *const *sa = a;
+    const char *const *sb = b;
+    return strcasecmp(*sa, *sb);
+}
+
+void picker_list_users(UserList *list)
+{
+    memset(list, 0, sizeof(*list));
+    struct passwd *pw;
+    setpwent();
+    while ((pw = getpwent())) {
+        if (pw->pw_uid < 1000 || pw->pw_uid >= 65534) continue;
+        if (!pw->pw_name || !*pw->pw_name) continue;
+        if (!pw->pw_dir || !*pw->pw_dir) continue;
+        struct stat st;
+        if (stat(pw->pw_dir, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+
+        bool duplicate = false;
+        for (int i = 0; i < list->count; i++) {
+            if (strcmp(list->names[i], pw->pw_name) == 0) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate) continue;
+
+        if (list->count == list->cap) {
+            int cap = list->cap ? list->cap * 2 : 8;
+            char **names = realloc(list->names, (size_t)cap * sizeof(char *));
+            if (!names) break;
+            list->names = names;
+            list->cap = cap;
+        }
+        list->names[list->count++] = dup_str(pw->pw_name);
+    }
+    endpwent();
+    if (list->count > 1)
+        qsort(list->names, (size_t)list->count, sizeof(char *), user_name_cmp);
+}
+
 char *picker_config_dir(void)
 {
     const char *env = getenv("TAIJI_PICKER_CONF_DIR");

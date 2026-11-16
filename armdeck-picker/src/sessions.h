@@ -48,6 +48,16 @@ const char *session_type_name(SessionType type);
  * "armdeck". Returns a malloc'd string. */
 char *picker_target_user(void);
 
+typedef struct {
+    char **names;
+    int count;
+    int cap;
+} UserList;
+
+/* Regular login users (uid >= 1000, existing home), sorted by name. */
+void picker_list_users(UserList *list);
+void picker_user_list_free(UserList *list);
+
 /* Config dir from TAIJI_PICKER_CONF_DIR, else /etc. The autologin drop-in is
  * written to <dir>/sddm.conf.d/10-taiji-autologin.conf. Returns malloc'd. */
 char *picker_config_dir(void);
