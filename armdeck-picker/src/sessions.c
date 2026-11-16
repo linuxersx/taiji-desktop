@@ -407,6 +407,119 @@ char *picker_config_dir(void)
     return dup_str("/etc");
 }
 
+static bool parse_timeout_value(const char *value, int *out)
+{
+    if (!value || !*value) return false;
+    char *end = NULL;
+    long v = strtol(value, &end, 10);
+    if (end == value || !end || *end != '\0') return false;
+    if (v < 0 || v > 3600) return false;
+    *out = (int)v;
+    return true;
+}
+
+static bool atomic_write_text(const char *path, const char *content,
+                              char *err, size_t err_size);
+
+char *picker_timeout_config_path(void)
+{
+    char *dir = picker_config_dir();
+    if (!dir) return NULL;
+    size_t size = strlen(dir) + 32;
+    char *path = malloc(size);
+    if (path)
+        snprintf(path, size, "%s/armdeck-picker.conf", dir);
+    free(dir);
+    return path;
+}
+
+int picker_config_timeout(void)
+{
+    const char *env = getenv("TAIJI_PICKER_TIMEOUT");
+    int value = 5;
+    if (env && *env) {
+        if (parse_timeout_value(env, &value)) return value;
+    }
+
+    const char *paths[3];
+    char *primary = picker_timeout_config_path();
+    paths[0] = primary;
+    paths[1] = "/etc/taiji/session-picker.conf";
+    paths[2] = NULL;
+    for (int i = 0; paths[i]; i++) {
+        size_t len = 0;
+        char *conf = read_text_file(paths[i], &len);
+        (void)len;
+        if (!conf) continue;
+        char *save = NULL;
+        for (char *line = strtok_r(conf, "\n", &save); line;
+             line = strtok_r(NULL, "\n", &save)) {
+            char *s = trim_in_place(line);
+            if (*s == '#' || !*s) continue;
+            if (strncmp(s, "Timeout=", 8) != 0) continue;
+            char *v = trim_in_place(s + 8);
+            if (parse_timeout_value(v, &value)) {
+                free(conf);
+                free(primary);
+                return value;
+            }
+        }
+        free(conf);
+    }
+    free(primary);
+    return 5;
+}
+
+bool picker_save_timeout(int seconds, char *err, size_t err_size)
+{
+    if (err && err_size) err[0] = '\0';
+    if (seconds < 0 || seconds > 3600) {
+        if (err && err_size) snprintf(err, err_size, "invalid timeout");
+        return false;
+    }
+    char *path = picker_timeout_config_path();
+    if (!path) return false;
+
+    size_t old_len = 0;
+    char *old = read_text_file(path, &old_len);
+    char *out = malloc((old ? old_len : 0) + 64);
+    if (!out) {
+        free(old);
+        free(path);
+        return false;
+    }
+    size_t used = 0;
+
+    if (old) {
+        char *copy = dup_str(old);
+        char *save = NULL;
+        for (char *line = strtok_r(copy, "\n", &save); line;
+             line = strtok_r(NULL, "\n", &save)) {
+            while (*line == '\r') line++;
+            char *trim = line;
+            while (*trim == ' ' || *trim == '\t') trim++;
+            if (strncmp(trim, "Timeout=", 8) == 0) continue;
+            size_t n = strlen(line);
+            memcpy(out + used, line, n);
+            used += n;
+            out[used++] = '\n';
+        }
+        free(copy);
+        free(old);
+    }
+    int n = snprintf(out + used, 64, "Timeout=%d\n", seconds);
+    if (n <= 0) {
+        free(out);
+        free(path);
+        return false;
+    }
+    used += (size_t)n;
+    bool ok = atomic_write_text(path, out, err, err_size);
+    free(out);
+    free(path);
+    return ok;
+}
+
 static bool mkdir_p_local(const char *path)
 {
     char tmp[PATH_MAX];
@@ -420,6 +533,113 @@ static bool mkdir_p_local(const char *path)
     }
     if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return false;
     return true;
+}
+
+static bool valid_config_value(const char *value);
+
+static bool atomic_write_text(const char *path, const char *content,
+                              char *err, size_t err_size)
+{
+    char dirbuf[AUTOLOGIN_PATH_MAX];
+    snprintf(dirbuf, sizeof(dirbuf), "%s", path);
+    char *slash = strrchr(dirbuf, '/');
+    if (!slash) {
+        if (err && err_size) snprintf(err, err_size, "invalid path %s", path);
+        return false;
+    }
+    *slash = '\0';
+    if (!mkdir_p_local(dirbuf)) {
+        if (err && err_size)
+            snprintf(err, err_size, "cannot create %s: %s", dirbuf, strerror(errno));
+        return false;
+    }
+
+    char temp_path[AUTOLOGIN_PATH_MAX];
+    int n = snprintf(temp_path, sizeof(temp_path), "%s/.tmp.XXXXXX", dirbuf);
+    if (n < 0 || (size_t)n >= sizeof(temp_path)) {
+        if (err && err_size) snprintf(err, err_size, "path too long");
+        return false;
+    }
+
+    int fd = mkstemp(temp_path);
+    if (fd < 0) {
+        if (err && err_size)
+            snprintf(err, err_size, "cannot create temp file in %s: %s",
+                     dirbuf, strerror(errno));
+        return false;
+    }
+
+    bool ok = true;
+    size_t len = strlen(content);
+    size_t written = 0;
+    if (fchmod(fd, 0644) != 0) ok = false;
+    while (ok && written < len) {
+        ssize_t w = write(fd, content + written, len - written);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            ok = false;
+            break;
+        }
+        written += (size_t)w;
+    }
+    if (ok && fsync(fd) != 0) ok = false;
+    if (close(fd) != 0) ok = false;
+    if (ok && rename(temp_path, path) != 0) ok = false;
+    if (!ok) {
+        if (err && err_size)
+            snprintf(err, err_size, "cannot write %s: %s", path, strerror(errno));
+        unlink(temp_path);
+    }
+    return ok;
+}
+
+char *picker_default_session_path(void)
+{
+    char *dir = picker_config_dir();
+    if (!dir) return NULL;
+    size_t size = strlen(dir) + 48;
+    char *path = malloc(size);
+    if (path)
+        snprintf(path, size, "%s/armdeck-picker/default-session", dir);
+    free(dir);
+    return path;
+}
+
+char *picker_read_default_session(void)
+{
+    char *path = picker_default_session_path();
+    if (!path) return NULL;
+    size_t len = 0;
+    char *data = read_text_file(path, &len);
+    free(path);
+    (void)len;
+    if (!data) return NULL;
+    char *s = data;
+    while (*s && isspace((unsigned char)*s)) s++;
+    char *end = s + strlen(s);
+    while (end > s && isspace((unsigned char)end[-1])) end--;
+    *end = '\0';
+    char *out = *s ? dup_str(s) : NULL;
+    free(data);
+    return out;
+}
+
+bool picker_write_default_session(const char *session_id,
+                                  char *err, size_t err_size)
+{
+    if (err && err_size) err[0] = '\0';
+    if (!valid_config_value(session_id)) {
+        if (err && err_size) snprintf(err, err_size, "invalid session id");
+        return false;
+    }
+    char *path = picker_default_session_path();
+    if (!path) return false;
+    char content[256];
+    int n = snprintf(content, sizeof(content), "%s\n", session_id);
+    bool ok = n > 0 && (size_t)n < sizeof(content) &&
+              atomic_write_text(path, content, err, err_size);
+    free(path);
+    return ok;
 }
 
 static bool valid_config_value(const char *value)

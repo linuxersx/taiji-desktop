@@ -62,9 +62,26 @@ void picker_user_list_free(UserList *list);
  * written to <dir>/sddm.conf.d/10-taiji-autologin.conf. Returns malloc'd. */
 char *picker_config_dir(void);
 
-/* Atomically replace the Taiji autologin drop-in. Other SDDM drop-ins are
+/* Auto-start timeout in seconds: TAIJI_PICKER_TIMEOUT, then Timeout= in
+ * /etc/armdeck-picker.conf (legacy /etc/taiji/session-picker.conf), then 5.
+ * 0 disables the countdown. */
+int picker_config_timeout(void);
+
+/* Path used for Timeout= persistence: <config-dir>/armdeck-picker.conf. */
+char *picker_timeout_config_path(void);
+/* Atomically update Timeout= while preserving other config lines. */
+bool picker_save_timeout(int seconds, char *err, size_t err_size);
+
+/* Atomically replace the SDDM autologin drop-in. Other SDDM drop-ins are
  * untouched. On failure returns false and fills err. */
 bool picker_write_autologin(const char *session_id, const char *user,
                             char *err, size_t err_size);
+
+/* Persistent picker default, stored as one desktop id without ".desktop" in
+ * <config-dir>/armdeck-picker/default-session. */
+char *picker_default_session_path(void);
+char *picker_read_default_session(void);
+bool picker_write_default_session(const char *session_id,
+                                  char *err, size_t err_size);
 
 #endif

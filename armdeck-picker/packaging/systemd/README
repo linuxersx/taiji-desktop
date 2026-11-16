@@ -57,10 +57,32 @@ SDDM logs in as:
 Controls
 --------
 
-* Arrow keys / W,S / J,K: move selection
-* Enter, Space, gamepad A or Start: start the selected session
-* Esc, B, gamepad B or Back: use the default session (first Wayland session,
-  or the first X11 session when no Wayland session is installed)
+* Arrow keys / W,S / J,K or D-pad/left stick: move selection
+* L1/R1 or Left/Right/Tab: switch Wayland/X11 tabs
+* Enter/Space, or the physical east face button (Switch A / Xbox B / PS ○):
+  start the highlighted session
+* Physical south face button (Switch B / Xbox A / PS ×): save the highlighted
+  session as the persistent default in
+  `/etc/armdeck-picker/default-session`, write autologin, and start it
+* Physical west face button (Switch Y / Xbox X / PS □): open the login-user
+  dropdown (session focus never enters it)
+* Physical north face button (Switch X / Xbox Y / PS △): cycle the auto-start
+  timeout 5s → 10s → 30s → off → 5s. The value is saved as `Timeout=` in
+  `/etc/armdeck-picker.conf` so it survives restarts.
+* Esc, keyboard B or gamepad Back: use the saved default, or the first Wayland
+  session when no saved default exists (first X11 if no Wayland is installed)
+
+A 5-second auto-start countdown is shown above the footer and starts after the
+400 ms startup guard and the first presented frame. Any real keyboard,
+controller, mouse-motion, mouse-button, or touch input cancels it permanently
+for that run (the north config button re-arms it). Configure it with
+`Timeout=<seconds>` in `/etc/armdeck-picker.conf` or `TAIJI_PICKER_TIMEOUT`
+(0 disables). With no input it writes autologin for the saved default session
+(or the first Wayland/X11 session) and exits 0.
+
+On the next start the saved default session is preselected and scrolled into
+view. Setting `SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS=0` keeps SDL face
+buttons in physical positions (bottom=A, right=B, left=X, top=Y).
 
 Configuration path override (testing)
 -------------------------------------
