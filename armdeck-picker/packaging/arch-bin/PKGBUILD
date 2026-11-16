@@ -14,7 +14,7 @@ optdepends=(
 )
 install=armdeck-picker.install
 source=("$pkgname-$pkgver-$CARCH.tar.gz")
-sha256sums=('8216fcbea7dee26122912d1c0ee936b39dd9fd73a5c43d049495a0ab7634c036')
+sha256sums=('e22bca606cbf8054c33a26c13a80c6ae5aeb64be5754237388189122e6c429b1')
 
 build() {
   cd "$srcdir/$pkgname-$pkgver"

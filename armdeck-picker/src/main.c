@@ -927,6 +927,8 @@ static void build_user_menu(void)
                             (void *)(intptr_t)i);
         lv_obj_t *name = lv_label_create(row);
         lv_label_set_text(name, g_users.names[i]);
+        lv_obj_set_width(name, lv_pct(100));
+        lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_font(name, FONT_LG, 0);
         lv_obj_set_style_text_color(name, color_hex(COL_TEXT2), 0);
         g_user_menu_rows[g_user_menu_row_count++] = row;
@@ -1190,20 +1192,18 @@ static void create_session_row(int session_index, int row_h)
     lv_obj_set_style_pad_hor(row, scaled(22), 0);
     lv_obj_set_style_pad_ver(row, scaled(10), 0);
     lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(row, row_clicked_cb, LV_EVENT_CLICKED,
                         (void *)(intptr_t)session_index);
 
     lv_obj_t *left = lv_obj_create(row);
     lv_obj_remove_style_all(left);
-    lv_obj_set_width(left, lv_pct(76));
+    lv_obj_set_width(left, lv_pct(70));
     lv_obj_set_height(left, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(left, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START,
-                          LV_FLEX_ALIGN_START);
+    lv_obj_set_flex_align(left, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_align(left, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_style_pad_row(left, scaled(3), 0);
     lv_obj_remove_flag(left, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(left, LV_OBJ_FLAG_CLICKABLE);
@@ -1212,6 +1212,7 @@ static void create_session_row(int session_index, int row_h)
     lv_label_set_text(name, s->name);
     lv_obj_set_width(name, lv_pct(100));
     lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(name, FONT_XL, 0);
     lv_obj_set_style_text_color(name, color_hex(COL_TEXT), 0);
 
@@ -1221,12 +1222,14 @@ static void create_session_row(int session_index, int row_h)
         lv_label_set_text(comment, s->comment);
         lv_obj_set_width(comment, lv_pct(100));
         lv_label_set_long_mode(comment, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_style_text_align(comment, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_font(comment, FONT_SM, 0);
         lv_obj_set_style_text_color(comment, color_hex(COL_TEXT3), 0);
     }
 
     lv_obj_t *badge = lv_label_create(row);
     lv_label_set_text(badge, session_type_name(s->type));
+    lv_obj_align(badge, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_obj_set_style_text_font(badge, FONT_SM, 0);
     lv_obj_set_style_text_color(badge,
         color_hex(s->type == SESSION_TYPE_WAYLAND ? COL_ACCENT2 : COL_WARNING), 0);
@@ -1339,8 +1342,10 @@ static void layout_picker_ui(void)
 
     int header_h = title_h + scaled(10) + scaled(5) + scaled(20) +
                    user_h + scaled(16) + tab_h + scaled(7) + scaled(22);
-    int bottom_reserved = safe_bottom + footer_h + countdown_h + scaled(10);
-    int available = g_h - safe_top - bottom_reserved;
+    int footer_top = g_h - safe_bottom - footer_h;
+    int countdown_top = footer_top - countdown_h - scaled(4);
+    int block_limit = countdown_top - scaled(8);
+    int available = block_limit - safe_top;
     if (available < scaled(120)) available = scaled(120);
 
     int max_list_h = available - header_h;
@@ -1359,25 +1364,47 @@ static void layout_picker_ui(void)
     if (list_h < scaled(90)) list_h = scaled(90);
 
     int block_h = header_h + list_h;
-    int top_y = safe_top;
-    if (block_h < available) top_y += (available - block_h) / 2;
+    /* Centre between the top safe margin and the footer, with equal visual
+     * margins. If the block would collide with the countdown line, cap it. */
+    int top_y = safe_top + (footer_top - safe_top - block_h) / 2;
+    if (top_y + block_h > block_limit) top_y = block_limit - block_h;
+    if (top_y < safe_top) top_y = safe_top;
 
     int y = top_y;
-    if (g_title) lv_obj_set_pos(g_title, content_x, y);
+    if (g_title) {
+        lv_obj_set_pos(g_title, content_x, y);
+        lv_obj_set_width(g_title, col);
+        lv_obj_set_style_text_align(g_title, LV_TEXT_ALIGN_CENTER, 0);
+    }
     y += title_h;
-    if (g_underline) lv_obj_set_pos(g_underline, content_x, y + scaled(10));
+    if (g_underline) {
+        int ul_w = scaled(92);
+        lv_obj_set_pos(g_underline, content_x + (col - ul_w) / 2, y + scaled(10));
+    }
     y += scaled(10) + scaled(5) + scaled(20);
 
     int user_y = y;
-    if (g_user_row) lv_obj_set_pos(g_user_row, content_x, user_y);
+    if (g_user_row) {
+        lv_obj_set_pos(g_user_row, content_x, user_y);
+        lv_obj_set_width(g_user_row, col);
+    }
     y += user_h;
 
     int tab_y = y + scaled(16);
+    int group_w = tab_w * TAB_COUNT;
+    int group_x = content_x + (col - group_w) / 2;
     for (int i = 0; i < TAB_COUNT; i++) {
-        if (g_tab_label[i]) lv_obj_set_pos(g_tab_label[i], content_x + i * tab_w, tab_y);
-        if (g_tab_underline[i])
-            lv_obj_set_pos(g_tab_underline[i], content_x + i * tab_w,
+        if (g_tab_label[i]) {
+            lv_obj_set_pos(g_tab_label[i], group_x + i * tab_w, tab_y);
+            lv_obj_set_width(g_tab_label[i], tab_w);
+            lv_obj_set_style_text_align(g_tab_label[i], LV_TEXT_ALIGN_CENTER, 0);
+        }
+        if (g_tab_underline[i]) {
+            int ul_w = scaled(86);
+            lv_obj_set_pos(g_tab_underline[i],
+                           group_x + i * tab_w + (tab_w - ul_w) / 2,
                            tab_y + tab_h + scaled(3));
+        }
     }
     y = tab_y + tab_h + scaled(7) + scaled(22);
 
@@ -1389,9 +1416,9 @@ static void layout_picker_ui(void)
             scrolls ? LV_SCROLLBAR_MODE_ON : LV_SCROLLBAR_MODE_OFF);
     }
 
-    g_user_menu_x = content_x;
     g_user_menu_y = user_y + user_h + scaled(8);
     g_user_menu_width = col < scaled(360) ? col : scaled(360);
+    g_user_menu_x = content_x + (col - g_user_menu_width) / 2;
 
     int safe_margin = g_w * 4 / 100;
     int min_margin = scaled(16);
@@ -1465,6 +1492,8 @@ static void build_picker_ui(void)
     lv_obj_add_event_cb(g_user_row, user_row_cb, LV_EVENT_CLICKED, NULL);
 
     g_user_label = lv_label_create(g_user_row);
+    lv_obj_set_width(g_user_label, lv_pct(100));
+    lv_obj_set_style_text_align(g_user_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(g_user_label, FONT_LG, 0);
     lv_obj_set_style_text_color(g_user_label, color_hex(COL_TEXT2), 0);
     update_user_label();
