@@ -63,6 +63,17 @@ void main() {
 }
 )GLSL";
 
+const char* kFSDim = R"GLSL(
+#version 330 core
+
+in vec2 v_uv;
+uniform float u_dim;
+out vec4 o_color;
+void main() {
+    o_color = vec4(vec3(u_dim), 1.0);
+}
+)GLSL";
+
 const char* kFS = R"GLSL(
 #version 330 core
 in vec3 v_world;
@@ -220,7 +231,8 @@ vec3 aces(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 void main() {
-    vec3 c = texture(u_scene, v_uv).rgb + texture(u_bloom, v_uv).rgb * u_bloom_amount;
+    vec3 c = texture(u_scene, v_uv).rgb;
+    c += texture(u_bloom, v_uv).rgb * u_bloom_amount;
     c *= u_exposure;
     c = aces(c);
     /* The scene is lit in linear space; encode to sRGB before it reaches the
@@ -601,6 +613,10 @@ public:
         ++draws_;
     }
 
+
+
+    void set_side_dim(float amount) override { side_dim_ = amount; }
+
     void end_frame() override
     {
         glDepthMask(GL_TRUE);
@@ -615,6 +631,30 @@ public:
         }
 
         /* Bloom: bright pass into half-res, two blur passes. */
+        /* Menu backdrop: darken the right part of the resolved scene before
+         * bloom and the UI composite. */
+        if (side_dim_ > 0.001f) {
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+            glViewport(0, 0, w_, h_);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor((GLint)((float)w_ * 0.25f), 0,
+                      (GLsizei)((float)w_ * 0.75f), h_);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ZERO, GL_SRC_COLOR);
+            glBlendEquation(GL_FUNC_ADD);
+            /* Per-channel multiply by a grey value darkens the slice. */
+            static GLuint dim_prog = 0;
+            if (!dim_prog) {
+                std::string derr;
+                dim_prog = link(kVSFullscreen, kFSDim, &derr);
+            }
+            glUseProgram(dim_prog);
+            glUniform1f(glGetUniformLocation(dim_prog, "u_dim"), 1.0f - 0.62f * side_dim_);
+            blit_fullscreen();
+            glDisable(GL_SCISSOR_TEST);
+            glDisable(GL_BLEND);
+        }
+
         glBindFramebuffer(GL_FRAMEBUFFER, bloom_fbo_);
         glViewport(0, 0, bw_, bh_);
         glUseProgram(bright_prog_);
@@ -665,18 +705,30 @@ public:
         SDL_GL_SwapWindow(win_);
 
         static int frames = 0;
-        /* One-shot readback of the composited frame (proves the visible pixels,
-         * not just "no GL error"). */
-        if (frames == 20 && std::getenv("PM_DUMP_FRAME")) {
-            const int rw = w_, rh = h_;
-            std::vector<unsigned char> px((size_t)rw * rh * 4);
+        /* Periodic readback of the composited frame (proves the visible pixels,
+         * not just "no GL error").  Render the same composite pass into an RGBA8
+         * target instead of reading the window backbuffer: the offscreen/EGL
+         * surfaceless drivers used by the headless checks have no such buffer. */
+        const char* dump_path = std::getenv("PM_DUMP_FRAME");
+        static Uint32 last_dump_ms = 0;
+        const Uint32 now_ms = SDL_GetTicks();
+        if (dump_path && *dump_path && dump_fbo_ && now_ms - last_dump_ms >= 500) {
+            last_dump_ms = now_ms;
+            glBindFramebuffer(GL_FRAMEBUFFER, dump_fbo_);
+            glViewport(0, 0, w_, h_);
+            blit_fullscreen();
+            std::vector<unsigned char> px((size_t)w_ * (size_t)h_ * 4);
+            glReadPixels(0, 0, w_, h_, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            glReadPixels(0, 0, rw, rh, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-            if (FILE* f = std::fopen(std::getenv("PM_DUMP_FRAME"), "wb")) {
+            /* Write then rename: the test harness copies the frame while the
+             * app is still running, so it must never observe a half-written
+             * file. */
+            const std::string tmp_path = std::string(dump_path) + ".tmp";
+            if (FILE* f = std::fopen(tmp_path.c_str(), "wb")) {
                 std::fwrite(px.data(), 1, px.size(), f);
                 std::fclose(f);
-                std::fprintf(stderr, "[gl] dumped frame %dx%d to %s\n", rw, rh,
-                             std::getenv("PM_DUMP_FRAME"));
+                std::rename(tmp_path.c_str(), dump_path);
+                std::fprintf(stderr, "[gl] dumped frame %dx%d to %s\n", w_, h_, dump_path);
             }
         }
         if (frames == 2) {
@@ -809,6 +861,20 @@ private:
         make(&bloom_fbo_, &bloom_tex_, bw_, bh_);
         make(&blur_fbo_, &blur_tex_, bw_, bh_);
         make(&blur2_fbo_, &blur2_tex_, bw_, bh_);
+        /* Debug only: RGBA8 target for PM_DUMP_FRAME readback. */
+        if (std::getenv("PM_DUMP_FRAME")) {
+            make(&dump_fbo_, &dump_tex_, w_, h_);
+            glBindFramebuffer(GL_FRAMEBUFFER, dump_fbo_);
+            glBindTexture(GL_TEXTURE_2D, dump_tex_);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w_, h_, 0, GL_RGBA,
+                         GL_UNSIGNED_BYTE, nullptr);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                   dump_tex_, 0);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                err_ = "dump framebuffer incomplete";
+                return false;
+            }
+        }
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         GLenum e = glGetError();
         if (e != GL_NO_ERROR) {
@@ -836,8 +902,12 @@ private:
         if (bloom_fbo_) glDeleteFramebuffers(1, &bloom_fbo_);
         if (blur_fbo_) glDeleteFramebuffers(1, &blur_fbo_);
         if (blur2_fbo_) glDeleteFramebuffers(1, &blur2_fbo_);
+        if (dump_fbo_) glDeleteFramebuffers(1, &dump_fbo_);
+        if (dump_tex_) glDeleteTextures(1, &dump_tex_);
         scene_tex_ = bloom_tex_ = blur_tex_ = blur2_tex_ = 0;
         fbo_ = bloom_fbo_ = blur_fbo_ = blur2_fbo_ = 0;
+        dump_fbo_ = 0;
+        dump_tex_ = 0;
         depth_rb_ = 0;
     }
 
@@ -852,10 +922,12 @@ private:
     GLuint ms_fbo_ = 0, ms_color_rb_ = 0, ms_depth_rb_ = 0;
     int samples_ = 0;
     GLuint scene_tex_ = 0, bloom_tex_ = 0, blur_tex_ = 0, blur2_tex_ = 0, depth_rb_ = 0;
+    GLuint dump_fbo_ = 0, dump_tex_ = 0;
     GLuint fs_vao_ = 0;
     GLuint ui_tex_ = 0;
     GLuint white_tex_ = 0;
     float fade_ = 1.0f;
+    float side_dim_ = 0.0f;
     int ui_w_ = 0, ui_h_ = 0;
     std::vector<uint32_t> upload_scratch_;
     bool probed_ = false;

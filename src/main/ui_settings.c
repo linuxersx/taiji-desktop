@@ -80,7 +80,7 @@ static const char *settings_license_text(void)
         "/usr/share/licenses/taiji/LICENSE\n\n"
         "第三方组件\n"
         "--------------------------------\n"
-        "LVGL 9.3：MIT\n"
+        "LVGL 9.6：MIT\n"
         "librime：BSD-3-Clause（运行时动态加载）\n"
         "SDL2：zlib\n"
         "libpng：libpng/zlib\n"
@@ -95,6 +95,31 @@ static const char *settings_license_text(void)
         "本项目与任何主机厂商无关联，也未获得其背书或赞助。\n\n"
         "uMTP-Responder 的完整对应源码随本项目提供，位于：\n"
         "third_party/umtp-responder\n";
+}
+
+static const char *settings_credits_text(void)
+{
+    return
+        "3D 模型与数据来源\n"
+        "--------------------------------\n"
+        "3D 展厅与平台模型移植自 AYAMUM / Pocket Museum\n"
+        "（github.com/NOirBRight/pocket-museum-oss）。\n\n"
+        "GBA 卡带模型：DiniertoDesigns，原作为 Gameboy Advance Cartridge\n"
+        "（thingiverse.com/thing:6569544），CC BY-SA（原页面未标版本）。\n"
+        "本项目改动：底部插槽加入电路板与 32 个触点、拆分材质、增加标签\n"
+        "贴纸面与 UV、减面、移除背面铭牌字侧壁——已修改，改后模型按同一\n"
+        "许可（CC BY-SA）分享。\n\n"
+        "主机模型（GB / GBC / GBA 等）由 Pocket Museum 项目自建 CAD / Blender；\n"
+        "其中部分印字、条码与配色参考了 GBHWDB（gekkio 及贡献者）、\n"
+        "Evan-Amos（公有领域）、curbsideaudio、Perigeee 等资料，参考部分\n"
+        "按 CC BY-SA 4.0 署名。模型几何体在原项目中未公开作者与许可，\n"
+        "太极仅在其授权范围内使用。Nintendo 等产品外观与商标归各自权利人，\n"
+        "本项目与任何厂商无关联。\n\n"
+        "目录与媒体包（盒绘、标签、截图）版权属于各游戏开发商与发行商，\n"
+        "以 CC BY-NC-SA 4.0 发布，仅覆盖我们有权许可的部分。媒体来源包括\n"
+        "ScreenScraper、libretro-thumbnails、LaunchBox Games Database 等。\n\n"
+        "完整署名、许可原文与来源清单见安装目录：\n"
+        "/usr/share/taiji/taiji-mum/models/credits/\n";
 }
 
 static void settings_sysinfo_text(App *app, char *out, size_t out_size)
@@ -182,7 +207,7 @@ static void settings_sysinfo_text(App *app, char *out, size_t out_size)
     snprintf(out, out_size,
              "太极 / Taiji " TAIJI_VERSION "\n"
              "许可证：GPL-3.0-or-later\n"
-             "LVGL 9.3 + SDL2\n\n"
+             "LVGL 9.6 + SDL2\n\n"
              "系统：%s\n"
              "机型：%s\n"
              "设备：%s\n"
@@ -297,6 +322,7 @@ void ui_build_settings(App *app)
     app->settings_page = 0;
     app->ui.settings_row_count = 0;
     app->ui.settings_license_body = NULL;
+    app->ui.settings_about_body = NULL;
     if (app->settings_license) {
         int body_y = L->settings_header_h;
         int body_h = L->settings_panel_h - body_y - 12;
@@ -322,16 +348,34 @@ void ui_build_settings(App *app)
                                          L->settings_panel_w < 480 ? 1 : 3, 0);
         app->ui.settings_license_body = body;
     } else if (app->settings_about) {
-        char text[2048];
+        char text[4096];
         settings_sysinfo_text(app, text, sizeof(text));
-        lv_obj_t *body = ui_label(panel, text,
-                                  L->settings_panel_w < 480 ? FONT_XS : FONT_SM,
-                                  PAL.text2, inner, L->settings_header_h,
-                                  L->settings_panel_w - inner * 2,
-                                  L->settings_panel_h - L->settings_header_h - 12);
-        lv_obj_set_style_text_line_space(body,
+        size_t used = strlen(text);
+        snprintf(text + used, sizeof(text) - used, "\n\n%s",
+                 settings_credits_text());
+        int body_y = L->settings_header_h;
+        int body_h = L->settings_panel_h - body_y - 12;
+        if (body_h < 40) body_h = 40;
+        lv_obj_t *body = lv_obj_create(panel);
+        lv_obj_remove_style_all(body);
+        lv_obj_set_pos(body, ui_scale_x(inner), ui_scale_y(body_y));
+        lv_obj_set_size(body, ui_scale_x(L->settings_panel_w - inner * 2),
+                        ui_scale_y(body_h));
+        lv_obj_set_style_pad_all(body, 0, 0);
+        lv_obj_set_style_bg_opa(body, LV_OPA_TRANSP, 0);
+        lv_obj_set_scroll_dir(body, LV_DIR_VER);
+        ui_scrollbar_style(body);
+        lv_obj_add_flag(body, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(body, scroll_settled, LV_EVENT_SCROLL, NULL);
+        lv_obj_add_event_cb(body, scroll_settled, LV_EVENT_SCROLL_END, NULL);
+        lv_obj_t *label = ui_label(body, text,
+                                   L->settings_panel_w < 480 ? FONT_XS : FONT_SM,
+                                   PAL.text2, 0, 0,
+                                   L->settings_panel_w - inner * 2, 2400);
+        lv_obj_set_style_text_line_space(label,
                                          L->settings_panel_w < 480 ? 1 : 3, 0);
-        lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+        app->ui.settings_about_body = body;
     } else {
         int list_y = header_used;
         int list_h = L->settings_panel_h - list_y - 8;

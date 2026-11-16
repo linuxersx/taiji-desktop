@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define _GNU_SOURCE
 #include "app.h"
+#include "museum_media.h"
 #include "smb_share.h"
 #include "external_osk.h"
 #include "editor.h"
@@ -155,6 +156,7 @@ bool app_files_pick_supported(App *app)
 {
     if (!app_files_available()) return false;
     return app->text_purpose == TEXT_ROOT || app->text_purpose == TEXT_APP_ICON ||
+           app->text_purpose == TEXT_MEDIA_ZIP ||
            app->text_purpose == TEXT_EXTRACT_DIR ||
            app->text_purpose == TEXT_SMB_SHARE_PATH ||
            app->text_purpose == TEXT_OOBE_ROM;
@@ -163,7 +165,8 @@ bool app_files_pick_supported(App *app)
 void app_files_pick_start(App *app)
 {
     if (!app_files_pick_supported(app)) return;
-    bool pick_file = app->text_purpose == TEXT_APP_ICON;
+    bool pick_file = app->text_purpose == TEXT_APP_ICON ||
+                     app->text_purpose == TEXT_MEDIA_ZIP;
     char start[PATH_MAX];
     char *expanded = app->input_buf[0] ? path_absolute(app->input_buf) : NULL;
     if (expanded && fs_is_dir(expanded)) {
@@ -193,11 +196,12 @@ static void files_pick_restore_text(App *app)
 {
     Screen screen = app->files_pick_return;
     bool extract = app->text_purpose == TEXT_EXTRACT_DIR;
+    bool media = app->text_purpose == TEXT_MEDIA_ZIP;
     app->files_pick = FILES_PICK_NONE;
     app->screen = extract ? SCREEN_FILES : screen;
     app->status_on_bar = false;
     app->nav_on_bar = false;
-    if (extract) {
+    if (extract || media) {
         app->modal = MODAL_NONE;
         ui_set_input_active(false);
         app_rebuild(app);
@@ -211,6 +215,15 @@ static void files_pick_restore_text(App *app)
 static void files_pick_accept(App *app, const char *path)
 {
     if (!path || !*path) return;
+    if (app->text_purpose == TEXT_MEDIA_ZIP) {
+        app->files_pick = FILES_PICK_NONE;
+        app->screen = SCREEN_SETTINGS;
+        app->status_on_bar = false;
+        app->nav_on_bar = false;
+        museum_media_import_start(app, path);
+        app_rebuild(app);
+        return;
+    }
     if (app->text_purpose == TEXT_EXTRACT_DIR) {
         app->files_pick = FILES_PICK_NONE;
         app->modal = MODAL_NONE;

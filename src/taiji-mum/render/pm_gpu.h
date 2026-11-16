@@ -122,6 +122,10 @@ public:
     virtual void draw(const GpuMesh& mesh, const Mat4& model, const GpuMaterial& mat) = 0;
     virtual void end_frame() = 0;
 
+    /* Darken the right-hand part of the scene (0..1). Used so the menu column
+     * sits on the live 3D backdrop with the other side left untouched. */
+    virtual void set_side_dim(float amount) = 0;
+
     /* Timing of the last frame (ms), for the in-app readout. */
     virtual double last_cpu_ms() const = 0;
 

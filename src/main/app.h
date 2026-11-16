@@ -31,6 +31,11 @@ typedef enum {
     SCREEN_GAMES,
     SCREEN_FAVORITES,
     SCREEN_RECENT,
+    SCREEN_MUSEUM_HALL,
+    SCREEN_MUSEUM_SHELF,
+    SCREEN_MUSEUM_MENU,
+    SCREEN_MUSEUM_SETTINGS,
+    SCREEN_MUSEUM_SYNC,
     SCREEN_APPS,
     SCREEN_STORE,
     SCREEN_FILES,
@@ -38,6 +43,22 @@ typedef enum {
     SCREEN_OVERVIEW,
     SCREEN_EDITOR,
 } Screen;
+
+typedef enum {
+    MUSEUM_HELP_NONE = 0,
+    MUSEUM_HELP_SAVES,
+} MuseumHelpTopic;
+
+/* Catalog game id -> library game id, resolved by normalised title.  Entries
+ * store the library game count so a rescan invalidates the whole cache. */
+typedef struct {
+    int64_t catalog_id;
+    char game_id[64];
+    int matched;
+    int library_count;
+} MuseumRomCacheEntry;
+
+#define MUSEUM_ROM_CACHE_MAX 96
 
 typedef enum {
     FILES_PICK_NONE = 0,
@@ -127,6 +148,7 @@ typedef enum {
     TEXT_SMB_AUTH_USER,
     TEXT_SMB_AUTH_PASS,
     TEXT_OOBE_ROM,
+    TEXT_MEDIA_ZIP,
 } TextPurpose;
 
 typedef enum {
@@ -142,6 +164,7 @@ typedef enum {
     CHOICE_OPEN_WITH,
     CHOICE_EXTRACT_TARGET,
     CHOICE_CORE,
+    CHOICE_MUSEUM_FILTER,
 } ChoicePurpose;
 
 typedef enum {
@@ -365,6 +388,40 @@ typedef struct App {
     bool dirty;
 
     int home_focus;
+    int museum_platform;
+    int museum_game;
+    int museum_layout;
+    int museum_last_game;
+    int museum_menu_focus;
+    Screen museum_menu_return; /* screen the Start menu was opened from */
+    int museum_settings_focus;
+    MuseumHelpTopic museum_help_topic;
+    /* Detail overlay inside SCREEN_MUSEUM_SHELF / SCREEN_MUSEUM_HALL. */
+    int museum_detail;
+    /* Media viewer inside the detail overlay: page 0..2 (screenshot/label/box). */
+    int museum_media;
+    int museum_media_page;
+    /* Selected game_version index of the exhibit (0-based). */
+    int museum_version;
+    /* Per-catalog-game ROM resolution cache (see MuseumRomCacheEntry). */
+    MuseumRomCacheEntry museum_rom_cache[MUSEUM_ROM_CACHE_MAX];
+    int museum_rom_cache_count;
+    /* Shelf tabs: 0 系列, 1 类型, 2 厂商, 3 全部, 4 收藏, 5 最近.
+     * One remembered facet value per series/genre/publisher tab. */
+    int museum_shelf_tab;
+    /* What the current shelf overlay was built from, so ui_build_museum_shelf
+     * can tell a tab switch / an empty<->exhibit jump from a plain rebuild. */
+    int museum_shelf_seen_tab;     /* -1 until the overlay is first built */
+    int museum_shelf_seen_empty;   /* 1 = 收藏/最近 empty state on screen */
+    int museum_shelf_trans_dir;    /* +1 forward, -1 back, 0 none */
+    int museum_shelf_pending_tab;  /* tab waiting for the overlay out phase, -1 none */
+    bool museum_shelf_out_playing; /* the overlay is currently sliding out */
+    uint32_t museum_shelf_out_at;  /* lv_tick() when SWAP_OUT started */
+    int museum_shelf_trans_kind;   /* TAIJI_SHELF_TRANS_* */
+    char museum_shelf_seen_value[96];
+    char museum_shelf_series[96];
+    char museum_shelf_genre[96];
+    char museum_shelf_publisher[96];
     int home_page;
 
     char collection_id[80];
@@ -410,6 +467,7 @@ typedef struct App {
     bool settings_on_rail;
     bool settings_about;
     bool settings_license;
+    bool settings_from_museum; /* B on the rail returns to the museum page */
     int settings_page;
 
     int menu_focus;
@@ -510,6 +568,13 @@ typedef struct App {
     int files_clip_count;
     bool files_clip_cut;
     bool files_op_running;
+    bool media_import_running;
+    bool media_import_done;
+    bool media_import_ok;
+    int media_import_files;
+    int media_files;
+    char media_import_msg[192];
+    char media_import_root[PATH_MAX];
     volatile bool files_op_done;
     volatile int files_op_result;
     pid_t files_op_pid;
@@ -593,6 +658,15 @@ void app_free(App *app);
 
 void app_input(App *app, InputAction action, const char *text);
 void app_rebuild(App *app);
+/* Start the museum shelf's SWAP_OUT on the overlay that is still on screen and
+ * hand the rebuild to the frame loop (~140 ms later).  Returns true when the
+ * caller must not rebuild now. */
+bool app_museum_shelf_begin_out(App *app);
+/* Per-frame: finishes a deferred shelf tab switch once its SWAP_OUT ran. */
+void app_museum_shelf_poll(App *app);
+void app_museum_shelf_cancel_out(App *app);
+bool ui_museum_shelf_out_start(App *app, int dir);
+void ui_museum_shelf_out_end(App *app);
 void app_refresh(App *app);
 void app_rescan(App *app);
 
@@ -657,8 +731,31 @@ void app_do_choice(App *app, int index, int value);
 void app_settings_rows(App *app, int *count);
 bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                            char *value, size_t value_size, int *kind);
+/* Short "core / command" summary for one platform, used by the museum
+ * settings page so its rows show real values instead of placeholders. */
+void app_platform_core_summary(App *app, const char *platform_id,
+                               char *buf, size_t size);
 int app_settings_page_size(int cat);
 void app_settings_activate(App *app, int row);
+void app_museum_menu_activate(App *app);
+void app_museum_settings_activate(App *app);
+/* Shelf tabs: 0 系列, 1 类型, 2 厂商, 3 全部, 4 收藏, 5 最近. */
+/* Shelf transition kinds, consumed once by ui_build_museum_shelf(). */
+enum {
+    TAIJI_SHELF_TRANS_NONE = 0,  /* plain rebuild: nothing moved */
+    TAIJI_SHELF_TRANS_TAB,       /* LB/RB or tab tap: whole overlay changes */
+    TAIJI_SHELF_TRANS_ROW,       /* left/right within a tab: stage + captions */
+    TAIJI_SHELF_TRANS_EMPTY      /* empty state <-> exhibit */
+};
+
+int app_museum_shelf_mode(const App *app);
+const char *app_museum_shelf_value(const App *app);
+void app_museum_shelf_set_value(App *app, const char *value);
+void app_museum_shelf_select_tab(App *app, int tab);
+/* Detail-page ROM resolution for the A key / footer:
+ * 0 = no matching library game, 1 = match (A 开始), 2 = match with play
+ * history (A 继续). */
+int app_museum_detail_rom_state(App *app);
 void app_settings_adjust(App *app, int row, int dir);
 const char *app_settings_category_name(int cat, const char **subtitle);
 int app_settings_category_count(void);
@@ -670,6 +767,9 @@ void app_menu_labels(App *app, const char **labels, MenuAction *actions, int *co
 void app_run_menu_action(App *app, MenuAction action);
 void app_apply_gamepad_config(App *app);
 void app_save_settings(App *app);
+/* Applied on the UI thread after the sync worker finishes. */
+void app_sync_apply_settings(App *app);
+void app_sync_apply_favorites(App *app, const char *ids);
 void app_goto_screen(App *app, Screen screen);
 void app_files_enter(App *app);
 void app_files_reload(App *app);

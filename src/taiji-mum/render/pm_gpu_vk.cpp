@@ -105,6 +105,9 @@ public:
     void set_fade(float f) override { fade_ = f; }
     void set_exposure(float e) override { exposure_ = e; }
     void draw(const GpuMesh& mesh, const Mat4& model, const GpuMaterial& mat) override;
+    
+    void set_side_dim(float) override {}
+
     void end_frame() override;
     double last_cpu_ms() const override { return cpu_ms_; }
     const std::string& error() const override { return err_; }

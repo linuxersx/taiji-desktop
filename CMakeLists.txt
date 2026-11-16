@@ -30,6 +30,8 @@ find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL2 REQUIRED sdl2)
 pkg_check_modules(PNG REQUIRED libpng)
+pkg_check_modules(SQLITE3 REQUIRED sqlite3)
+pkg_check_modules(WEBP REQUIRED libwebp)
 if(UNIX AND NOT APPLE)
   pkg_check_modules(GIO_MOUNT REQUIRED gio-2.0 glib-2.0)
 endif()
@@ -108,6 +110,9 @@ add_executable(taiji
   src/main/ui_editor.c
   src/main/oobe.c
   src/main/ui_oobe.c
+  src/main/ui_museum.c
+  src/main/museum_media.c
+  src/main/museum_sync.c
 )
 
 target_include_directories(taiji PRIVATE
@@ -142,6 +147,7 @@ add_custom_command(TARGET taiji POST_BUILD
 
 install(TARGETS taiji RUNTIME DESTINATION bin)
 install(DIRECTORY assets DESTINATION share/taiji)
+install(DIRECTORY taiji-mum_assets/ DESTINATION share/taiji/taiji-mum)
 install(FILES packaging/taiji.desktop DESTINATION share/applications)
 install(FILES assets/images/app_icon.png
         DESTINATION share/icons/hicolor/256x256/apps RENAME taiji.png)
@@ -235,7 +241,7 @@ if(UNIX AND NOT APPLE)
     "${CMAKE_CURRENT_SOURCE_DIR}/src/common"
     ${SDL2_INCLUDE_DIRS}
   )
-  target_link_libraries(taiji-files PRIVATE lvgl ${SDL2_LIBRARIES} m Threads::Threads)
+  target_link_libraries(taiji-files PRIVATE lvgl taiji-mum ${SDL2_LIBRARIES} m Threads::Threads)
   target_compile_definitions(taiji-files PRIVATE
     TAIJI_BUILD_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
     TAIJI_VERSION="${TAIJI_VERSION}"
@@ -266,7 +272,7 @@ if(UNIX AND NOT APPLE)
     "${CMAKE_CURRENT_SOURCE_DIR}/src/common"
     ${SDL2_INCLUDE_DIRS}
   )
-  target_link_libraries(taiji-store PRIVATE lvgl ${SDL2_LIBRARIES} m Threads::Threads)
+  target_link_libraries(taiji-store PRIVATE lvgl taiji-mum ${SDL2_LIBRARIES} m Threads::Threads)
   target_compile_definitions(taiji-store PRIVATE
     TAIJI_BUILD_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
     TAIJI_VERSION="${TAIJI_VERSION}"
@@ -338,6 +344,8 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(taiji-mum STATIC
   src/taiji-mum/taiji_mum.cpp
+  src/taiji-mum/data/pm_catalog.cpp
+  src/taiji-mum/media/pm_media.cpp
   src/taiji-mum/render/pm_gpu_factory.cpp
   src/taiji-mum/render/pm_gpu_gl.cpp
   src/taiji-mum/render/pm_gpu_gles.cpp
@@ -349,10 +357,13 @@ add_library(taiji-mum STATIC
   src/taiji-mum/render/generated/pm_console_decal.cpp
 )
 target_include_directories(taiji-mum PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/common"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/taiji-mum"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/taiji-mum/render"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/taiji-mum/platform"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/taiji-mum/ui"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/taiji-mum/data"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/taiji-mum/media"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lvgl"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lvgl/include"
   ${SDL2_INCLUDE_DIRS}
@@ -373,6 +384,7 @@ else()
   target_link_libraries(taiji-mum PUBLIC
     OpenGL::GL ${EGL_LIBRARIES} ${GLES2_LIBRARIES})
 endif()
-target_link_libraries(taiji-mum PUBLIC ${SDL2_LIBRARIES} m Threads::Threads)
+target_link_libraries(taiji-mum PUBLIC ${SDL2_LIBRARIES} ${SQLITE3_LIBRARIES}
+  ${WEBP_LIBRARIES} m Threads::Threads)
 
 target_link_libraries(taiji PRIVATE taiji-mum)

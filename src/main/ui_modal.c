@@ -386,7 +386,7 @@ static void choice_default_cb(lv_event_t *e)
 
 void ui_build_modal_choice(App *app)
 {
-    const char *opts[64];
+    const char *opts[512];
     int n = 0;
     app->core_scrolled = false;
     if (app->choice_purpose == CHOICE_CORE) {
@@ -447,6 +447,24 @@ void ui_build_modal_choice(App *app)
                      (double)vals[i] / 100.0, vals[i]);
             opts[i] = labels[i];
         }
+    } else if (app->choice_purpose == CHOICE_MUSEUM_FILTER) {
+        /* Shelf tab value picker. Index 0 clears the filter; the rest mirror
+         * the catalog's facet list (most common first). */
+        static char labels[512][128];
+        int mode = app_museum_shelf_mode(app);
+        n = 1 + backend_museum_filter_value_count(&app->backend, mode);
+        if (n > 512) n = 512;
+        if (n < 1) n = 1;
+        opts[0] = "全部（不筛选）";
+        for (int i = 1; i < n; i++) {
+            char value[96] = "";
+            int count = 0;
+            if (!backend_museum_filter_value_at(&app->backend, mode, i - 1,
+                                                value, sizeof(value), &count))
+                value[0] = '\0';
+            snprintf(labels[i], sizeof(labels[i]), "%s   %d", value, count);
+            opts[i] = labels[i];
+        }
     } else {
         n = 4;
         const char *o[] = {"全部游戏", "仅收藏", "未游玩", "多人游戏"};
@@ -480,7 +498,8 @@ void ui_build_modal_choice(App *app)
     lv_obj_t *list_parent = panel;
     lv_obj_t *scroll = NULL;
     int list_x = 30, list_y = 88;
-    if (app->choice_purpose == CHOICE_CORE) {
+    if (app->choice_purpose == CHOICE_CORE ||
+        app->choice_purpose == CHOICE_MUSEUM_FILTER) {
         scroll = lv_obj_create(panel);
         lv_obj_remove_style_all(scroll);
         lv_obj_set_pos(scroll, ui_scale_x(30), ui_scale_y(88));
@@ -818,6 +837,56 @@ void ui_build_modal_mapping(App *app)
 
 void ui_build_modal_help(App *app)
 {
+    if (app->museum_help_topic == MUSEUM_HELP_SAVES) {
+        ui_modal_panel(app, 840, 620);
+        lv_obj_t *saves = ui_rect(app->ui.modal_panel, 0, 0, 1, 1, 0, PAL.bg);
+        lv_obj_set_style_bg_opa(saves, 0, 0);
+        lv_obj_t *panel = app->ui.modal_panel;
+        ui_label(panel, "存档与数据", FONT_XL, PAL.text, 30, 26, 720, 34);
+        ui_label(panel, "掌上博物馆风格的数据说明", FONT_SM, PAL.text2, 30, 62,
+                 720, 24);
+        lv_obj_t *line = ui_rect(panel, 30, 96, 720, 1, 0, PAL.border);
+        lv_obj_set_style_bg_opa(line, 150, 0);
+        char body_text[1400];
+        snprintf(body_text, sizeof(body_text),
+                 "存档目录\n"
+                 "  %s/saves\n"
+                 "  按 ROM 文件名保存 .sav / .rtc 等文件。\n\n"
+                 "存档与 ROM 的关系\n"
+                 "  启动游戏时，太极把同名存档放到模拟器的工作目录；\n"
+                 "  退出后把改动过的存档复制回这里，原始模拟器目录不会被改写。\n\n"
+                 "本机使用情况\n"
+                 "  ROM 目录：%d 个\n"
+                 "  媒体包：%s\n"
+                 "  配置目录：%s\n\n"
+                 "说明\n"
+                 "  设备同步：Start → 设备同步，在同一 Wi-Fi 或热点下\n"
+                 "  与另一台掌机交换存档、收藏和常用设置。\n"
+                 "  目前没有云端同步，数据只在本机局域网内传输。",
+                 taiji_config_dir(), app->config.root_count,
+                 app->media_files > 0 ? "已导入" : "未导入",
+                 taiji_config_dir());
+        lv_obj_t *scroll = lv_obj_create(panel);
+        lv_obj_remove_style_all(scroll);
+        lv_obj_set_pos(scroll, ui_scale_x(36), ui_scale_y(112));
+        lv_obj_set_size(scroll, ui_scale_x(768), ui_scale_y(440));
+        lv_obj_set_style_pad_all(scroll, 0, 0);
+        lv_obj_set_style_bg_opa(scroll, LV_OPA_TRANSP, 0);
+        lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
+        ui_scrollbar_style(scroll);
+        lv_obj_add_flag(scroll, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *body = ui_label(scroll, body_text, FONT_MD, PAL.text2, 0, 0, 750, 600);
+        lv_obj_set_height(body, LV_SIZE_CONTENT);
+        lv_obj_set_style_text_line_space(body, 2, 0);
+        lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
+        app->ui.modal_scroll = scroll;
+        char close_hint[96];
+        ui_button_hint(app, close_hint, sizeof(close_hint),
+                       "上下 滚动 / {A} / {B} / Esc 关闭");
+        ui_label_center(app->ui.root, close_hint, FONT_XS, PAL.text3, 0,
+                        app->layout.h - 30, app->layout.w, 20);
+        return;
+    }
     lv_obj_t *panel = ui_modal_panel(app, 840, 620);
     ui_label(panel, "操作帮助", FONT_XL, PAL.text, 30, 26, 720, 34);
     lv_obj_t *line = ui_rect(panel, 30, 72, 720, 1, 0, PAL.border);

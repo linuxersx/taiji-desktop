@@ -7,12 +7,12 @@
 namespace pm {
 namespace palette {
 /* GBA / GBC / GB / cartridge-library accents. */
-constexpr uint32_t kPlatformAccent[4] = {0x7C5CFF, 0xB45CFF, 0x5CB8FF, 0x46E7FF};
+extern uint32_t g_platform_accent[4];
 constexpr int kPlatformAccentCount = 4;
 inline uint32_t platform_accent(int index)
 {
     const int n = kPlatformAccentCount;
-    return kPlatformAccent[((index % n) + n) % n];
+    return g_platform_accent[((index % n) + n) % n];
 }
 }  // namespace palette
 }  // namespace pm

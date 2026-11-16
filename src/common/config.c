@@ -54,6 +54,7 @@ void config_init(Config *c)
     if (low && *low) c->low_power = (low[0] == '1');
     c->last_platform = xstrdup("all");
     c->last_game = xstrdup("");
+    c->media_dir = xstrdup("");
 }
 
 static void free_commands(Config *c)
@@ -74,6 +75,8 @@ void config_free(Config *c)
     free_commands(c);
     free(c->last_platform);
     free(c->last_game);
+    free(c->media_dir);
+    c->media_dir = NULL;
     memset(c, 0, sizeof(*c));
 }
 
@@ -207,6 +210,10 @@ void config_load(Config *c)
         char *key = str_trim(line);
         char *val = str_trim(eq + 1);
         if (strcmp(key, "root") == 0) config_add_root(c, val);
+        else if (strcmp(key, "media_dir") == 0) {
+            free(c->media_dir);
+            c->media_dir = xstrdup(val);
+        }
         else if (strcmp(key, "last_platform") == 0) { free(c->last_platform); c->last_platform = xstrdup(val); }
         else if (strcmp(key, "last_game") == 0) { free(c->last_game); c->last_game = xstrdup(val); }
         else if (strcmp(key, "swap_ab") == 0) c->swap_ab = atoi(val) != 0;
@@ -321,6 +328,7 @@ void config_save(const Config *c)
     APPEND("store_pkg_type=%d\n", c->store_pkg_type);
     APPEND("store_pacman_source=%d\n", c->store_pacman_source);
     APPEND("store_flatpak_source=%d\n", c->store_flatpak_source);
+    if (c->media_dir && *c->media_dir) APPEND("media_dir=%s\n", c->media_dir);
     for (int i = 0; i < c->root_count; i++) APPEND("root=%s\n", c->roots[i]);
     for (int i = 0; i < c->command_count; i++) {
         char *esc = escape_field(c->commands[i].command);

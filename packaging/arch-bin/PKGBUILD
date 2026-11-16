@@ -10,6 +10,8 @@ provides=('taiji')
 conflicts=('taiji')
 depends=(
   'sdl2'
+  'sqlite'
+  'libwebp'
   'sddm'
   'pacman'
   'sway'

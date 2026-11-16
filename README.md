@@ -1,14 +1,17 @@
 # 太极 / Taiji
 
-面向手柄的复古游戏前端与微型 Linux 桌面：扫描 ROM、启动模拟器，也提供应用库、文件管理、文本编辑和完整的桌面会话。
+面向手柄的复古游戏前端与微型 Linux 桌面：3D 博物馆首页、模拟器启动、应用库、文件管理、文本编辑和完整的桌面会话。
 
 ## 功能
 
-- **游戏库**：多 ROM 根目录扫描，自动识别 60+ 平台，读取 Pegasus / gamelist 元数据与封面；收藏、最近游玩、游玩次数/时长、排序与筛选。
-- **模拟器**：自动发现 RetroArch / DuckStation / PPSSPP / Dolphin / PCSX2 / melonDS / Ryujinx / MAME 等；可按平台或单个游戏覆盖启动命令，支持 libretro 核心选择。
+- **3D 博物馆**：首页与展厅由进程内 GL/GLES 渲染（`taiji-mum` 静态库），SDL 只负责窗口、GL 上下文、输入与 Swap；平台选择、卡带/盒绘展品、主题色跟随太极 `PAL`。
+- **博物馆货架页**：展厅新增参考风格的货架页，R2 与经典展厅互相切换。六个分类页签（系列 / 类型 / 厂商 / 全部 / 收藏 / 最近）用 LB / RB 循环、页内左右切换；类型页为像素风体素徽章（动作·闪电、平台·阶梯、冒险·指南针等 15 种），厂商页为标签货架（无封面时显示暗色占位卡，前后厂商从两侧露出），收藏 / 最近在无数据时显示虚线框空状态。
+- **博物馆菜单与设备同步**：Start 菜单提供「设置 / 设备同步」；设置页 7 项显示真实数值并跳到对应太极设置；设备同步在同一 Wi-Fi 或热点下发现对端、显示配对码、对比后把较新的存档、收藏与常用设置复制过来（简化的最新覆盖策略，不是原版完整冲突选择流程）。
+- **媒体包导入**：设置 → 系统 → 「博物馆媒体包」选择用户提供的 zip，自动解压、校验 `<游戏ID>/<地区>/*.webp` 结构并切换媒体目录；内置 1750 款 GBA 目录与中英简介。
+- **模拟器**：自动发现 RetroArch / DuckStation / PPSSPP / Dolphin / PCSX2 / melonDS / Ryujinx / MAME 等；可按平台覆盖启动命令，支持 libretro 核心选择。
 - **初始设置（OOBE）**：首次启动依次设置欢迎、语言、时区、主题、网络、游戏目录、界面缩放/刷新率/渲染分辨率/最大暂停应用；完成后才写入配置。
 - **时区与时间**：时区页显示所选时区及北京/东京/伦敦/纽约时间；可直接修改日期和时间；设置里提供「日期与时间」和「自动时间同步（NTP）」开关。
-- **设置与重置**：重新运行初始设置；还原太极设置（清空配置、缓存、应用列表、文件收藏、共享书签和本地共享，游戏文件保留）。
+- **设置与重置**：重新运行初始设置；还原太极设置（清空配置、缓存、应用列表、文件收藏、共享书签和本地共享，游戏文件保留）；关于本机含 3D 模型署名与完整来源。
 - **应用与多任务**：导入 Linux `.desktop` 应用，前台独占、暂停/恢复；Guide/Home 返回太极；多任务概览。
 - **文件与编辑**：内嵌文件管理器（局域网 SMB 扫描、mDNS、手动连接、共享管理、压缩包解压）；内置文本编辑器与屏幕键盘。
 - **桌面会话**：SDDM + sway kiosk 会话，也可作为普通桌面程序运行；X11 / Wayland 兼容。
@@ -22,7 +25,7 @@
 
 ```text
 CMake >= 3.16, pkg-config, C11 编译器
-SDL2, libpng, glib2/gio
+SDL2, libpng, sqlite3, libwebp, glib2/gio
 Linux 会话：wayland-client / wayland-scanner, libX11, libXext
 ```
 
@@ -30,13 +33,13 @@ Debian / Ubuntu：
 
 ```bash
 sudo apt install build-essential cmake pkg-config libsdl2-dev libpng-dev \
-  libglib2.0-dev libwayland-dev libx11-dev libxext-dev
+  libsqlite3-dev libwebp-dev libglib2.0-dev libwayland-dev libx11-dev libxext-dev
 ```
 
 Arch：
 
 ```bash
-sudo pacman -S base-devel cmake pkgconf sdl2 libpng glib2 wayland libx11 libxext
+sudo pacman -S base-devel cmake pkgconf sdl2 libpng sqlite libwebp glib2 wayland libx11 libxext
 ```
 
 运行依赖（完整列表见 `packaging/arch-bin/PKGBUILD`）：
@@ -45,7 +48,7 @@ sudo pacman -S base-devel cmake pkgconf sdl2 libpng glib2 wayland libx11 libxext
 - NetworkManager、BlueZ、power-profiles-daemon
 - PipeWire + WirePlumber
 - polkit、udisks2、gvfs（含 SMB）、samba、avahi
-- grim、jq、7zip、librsvg、xdg-desktop-portal、desktop-file-utils、shared-mime-info
+- grim、jq、7zip、sqlite、libwebp、librsvg、xdg-desktop-portal、desktop-file-utils、shared-mime-info
 - Qt6（SDDM 主题）、hicolor / papirus 图标、flatpak、pacman
 
 LVGL 9.6 已内置在 `third_party/lvgl`（公共头文件 + 核心源码），无需联网下载；ARM 平台启用 NEON 软件渲染加速。
@@ -55,7 +58,7 @@ LVGL 9.6 已内置在 `third_party/lvgl`（公共头文件 + 核心源码），�
 macOS：
 
 ```bash
-brew install cmake sdl2
+brew install cmake sdl2 sqlite libwebp
 ./scripts/build-macos.sh
 open build/Taiji.app
 ```

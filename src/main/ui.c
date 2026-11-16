@@ -489,25 +489,118 @@ void ui_screen_background(App *app, const char *cover_path, uint32_t accent)
 static lv_obj_t *nav_item(App *app, lv_obj_t *parent, int x, const char *icon,
                           const char *label, Screen target);
 
-static int nav_item_width(const char *icon, const char *label)
+/* Expanded navigation: only the current page shows its label. Width and label
+ * fade are animated between the collapsed (icon-only) and expanded states. */
+typedef struct {
+    lv_obj_t *item;
+    lv_obj_t *name;
+    lv_obj_t *nav_scroll;
+    int from_w;
+    int to_w;
+    int slot;
+    int index;
+} NavAnim;
+
+static NavAnim *g_nav_anims[8];
+static int g_nav_w[8];
+static int g_nav_gap;
+static int g_nav_max_w;
+static int g_nav_build_index;
+static Screen g_nav_prev_screen = (Screen)-1;
+static Screen g_nav_from_screen = SCREEN_HOME;
+
+static bool nav_target_is(Screen screen, Screen target)
 {
-    lv_font_t *font = FONT_SM;
-    int need = ui_text_width(icon, (uint32_t)strlen(icon), font, 0) +
-               ui_text_width(" ", 1, font, 0) +
-               ui_text_width(label, (uint32_t)strlen(label), font, 0) +
-               ui_scale_x(12) + ui_scale_x(8);
-    int w = ui_unscale_x(need);
-    return w < 44 ? 44 : w;
+    if (target == SCREEN_HOME)
+        return screen == SCREEN_HOME || screen == SCREEN_GAMES ||
+               screen == SCREEN_RECENT || screen == SCREEN_MUSEUM_HALL ||
+               screen == SCREEN_MUSEUM_SHELF ||
+               screen == SCREEN_MUSEUM_MENU || screen == SCREEN_MUSEUM_SETTINGS ||
+               screen == SCREEN_MUSEUM_SYNC;
+    if (target == SCREEN_FILES) return screen == SCREEN_FILES || screen == SCREEN_EDITOR;
+    return screen == target;
 }
 
-static int nav_add(App *app, lv_obj_t *parent, int x, const char *icon,
-                   const char *label, Screen target)
+static void nav_widths(const char *icon, const char *label, int *collapsed, int *expanded)
 {
-    int i = app->ui.nav_count;
-    app->ui.nav_items[i] = nav_item(app, parent, x, icon, label, target);
-    app->ui.nav_screens[i] = target;
-    app->ui.nav_count = i + 1;
-    return nav_item_width(icon, label);
+    lv_font_t *font = FONT_SM;
+    int pad = 10, gap = 4;
+    int icon_w = ui_unscale_x(ui_text_width(icon, (uint32_t)strlen(icon), font, 0));
+    int name_w = ui_unscale_x(ui_text_width(label, (uint32_t)strlen(label), font, 0));
+    int cw = pad * 2 + icon_w;
+    int ew = pad * 2 + icon_w + gap + name_w + 4;
+    if (cw < 36) cw = 36;
+    if (ew < 46) ew = 46;
+    if (collapsed) *collapsed = cw;
+    if (expanded) *expanded = ew;
+}
+
+static void nav_fit_width(lv_obj_t *nav_scroll)
+{
+    if (!nav_scroll) return;
+    int n = (int)lv_obj_get_child_count(nav_scroll);
+    int total = 0;
+    for (int i = 0; i < n && i < 8; i++) total += g_nav_w[i];
+    if (n > 1) total += g_nav_gap * (n - 1);
+    total += 6; /* border + a little breathing room so the last icon is not clipped */
+    if (g_nav_max_w > 0 && total > g_nav_max_w) total = g_nav_max_w;
+    if (total < 40) total = 40;
+    lv_obj_set_width(nav_scroll, ui_scale_x(total));
+}
+
+static void nav_anim_exec(void *var, int32_t v)
+{
+    NavAnim *a = var;
+    if (!a || !a->item) return;
+    int w = a->from_w + (a->to_w - a->from_w) * v / 1000;
+    lv_obj_set_width(a->item, ui_scale_x(w));
+    if (a->index >= 0 && a->index < 8) g_nav_w[a->index] = w;
+    if (a->name) {
+        if (a->to_w > a->from_w) {
+            lv_obj_clear_flag(a->name, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_text_opa(a->name, (lv_opa_t)(255 * v / 1000), 0);
+        } else {
+            /* Collapsing: drop the text immediately instead of letting the
+             * clipped first glyph peek out beside the icon. */
+            lv_obj_set_style_text_opa(a->name, 0, 0);
+            lv_obj_add_flag(a->name, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    nav_fit_width(a->nav_scroll);
+    if (a->nav_scroll) lv_obj_update_layout(a->nav_scroll);
+    if (v >= 1000 && a->to_w > a->from_w && a->item)
+        lv_obj_scroll_to_view(a->item, LV_ANIM_OFF);
+}
+
+static void nav_anim_deleted(lv_anim_t *anim)
+{
+    NavAnim *a = anim ? (NavAnim *)anim->var : NULL;
+    if (!a) return;
+    if (a->slot >= 0 && a->slot < 8 && g_nav_anims[a->slot] == a)
+        g_nav_anims[a->slot] = NULL;
+    free(a);
+}
+
+static void nav_item_deleted(lv_event_t *e)
+{
+    lv_obj_t *item = lv_event_get_target(e);
+    for (int i = 0; i < 8; i++) {
+        NavAnim *a = g_nav_anims[i];
+        if (a && a->item == item) lv_anim_delete(a, nav_anim_exec);
+    }
+}
+
+static void nav_anim_start(NavAnim *a)
+{
+    lv_anim_t anim;
+    lv_anim_init(&anim);
+    lv_anim_set_var(&anim, a);
+    lv_anim_set_values(&anim, 0, 1000);
+    lv_anim_set_duration(&anim, 220);
+    lv_anim_set_exec_cb(&anim, nav_anim_exec);
+    lv_anim_set_path_cb(&anim, lv_anim_path_ease_out);
+    lv_anim_set_deleted_cb(&anim, nav_anim_deleted);
+    lv_anim_start(&anim);
 }
 
 typedef struct {
@@ -531,44 +624,59 @@ static void free_ctx_cb(lv_event_t *e)
     free(lv_event_get_user_data(e));
 }
 
+static int nav_item_width(const char *icon, const char *label);
+
 static lv_obj_t *nav_item(App *app, lv_obj_t *parent, int x, const char *icon,
                           const char *label, Screen target)
 {
     UiLayout *L = &app->layout;
+    (void)x;
     bool locked = app->files_pick != FILES_PICK_NONE && target != SCREEN_FILES;
-    bool selected = !locked &&
-                    (target == app->screen ||
-                     (target == SCREEN_HOME && (app->screen == SCREEN_GAMES ||
-                                                app->screen == SCREEN_RECENT)) ||
-                     (target == SCREEN_FAVORITES && app->screen == SCREEN_FAVORITES));
-    int w = nav_item_width(icon, label);
+    bool selected = !locked && nav_target_is(app->screen, target);
+    bool was_selected = !locked && nav_target_is(g_nav_from_screen, target);
+    int collapsed = 0, expanded = 0;
+    nav_widths(icon, label, &collapsed, &expanded);
+    int start_w = was_selected ? expanded : collapsed;
+    int end_w = selected ? expanded : collapsed;
     int h = L->top_h - 4;
-    lv_obj_t *item = ui_rect(parent, x, 2, w, h, h / 2, selected ? PAL.accent : PAL.surface);
-    lv_obj_set_style_bg_opa(item, locked ? 45 : (selected ? 48 : 120), 0);
-    lv_obj_set_style_border_width(item, 1, 0);
-    lv_obj_set_style_border_color(item, selected ? lv_color_hex(PAL.border_focus) : lv_color_hex(PAL.border), 0);
-    lv_obj_set_style_border_opa(item, locked ? 25 : (selected ? 150 : 90), 0);
+    lv_obj_t *item = ui_rect(parent, 0, 0, start_w, h, h / 2, PAL.surface);
+    lv_obj_set_style_bg_opa(item, 0, 0);
+    lv_obj_set_style_border_width(item, 0, 0);
+    lv_obj_set_style_shadow_width(item, 0, 0);
     if (!locked) lv_obj_add_flag(item, LV_OBJ_FLAG_CLICKABLE);
-    if (selected) {
-        lv_obj_set_style_shadow_width(item, 14, 0);
-        lv_obj_set_style_shadow_color(item, lv_color_hex(PAL.accent), 0);
-        lv_obj_set_style_shadow_opa(item, 40, 0);
-    }
+    if (g_nav_build_index >= 0 && g_nav_build_index < 8)
+        g_nav_w[g_nav_build_index] = start_w;
+
     lv_font_t *font = FONT_SM;
-    char text[128];
-    snprintf(text, sizeof(text), "%s %s", icon, label);
+    int pad = 10, gap = 4;
+    int icon_w = ui_unscale_x(ui_text_width(icon, (uint32_t)strlen(icon), font, 0));
+    int name_w = ui_unscale_x(ui_text_width(label, (uint32_t)strlen(label), font, 0));
     int line_h = lv_font_get_line_height(font);
     int line_v = ui_unscale_y(line_h);
     int ty = (h - line_v) / 2;
-    lv_obj_t *l = ui_label(item, text, font,
-                           locked ? PAL.text3 : (selected ? PAL.text : PAL.text2),
-                           2, ty, w - 4, line_v + 2);
-    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-    if (locked) lv_obj_set_style_text_opa(l, 120, 0);
-    (void)l;
+    uint32_t fg = locked ? PAL.text3 : (selected ? PAL.accent : PAL.text2);
+
+    lv_obj_t *ic = ui_label(item, icon, font, fg, pad, ty, icon_w + 2, line_v + 2);
+    lv_obj_set_style_text_align(ic, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_t *nm = ui_label(item, label, font, fg, pad + icon_w + gap, ty,
+                            name_w + 2, line_v + 2);
+    lv_obj_set_style_text_align(nm, LV_TEXT_ALIGN_LEFT, 0);
+    bool expanding = end_w > start_w;
+    if (expanding) {
+        lv_obj_set_style_text_opa(nm, 0, 0);
+        lv_obj_add_flag(nm, LV_OBJ_FLAG_HIDDEN);
+    } else if (was_selected) {
+        lv_obj_set_style_text_opa(nm, 255, 0);
+    } else {
+        lv_obj_set_style_text_opa(nm, 0, 0);
+        lv_obj_add_flag(nm, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (locked) lv_obj_set_style_text_opa(ic, 120, 0);
+
     if (target == SCREEN_APPS || target == SCREEN_STORE) {
         int dot = ui_clamp(h * 22 / 100, 6, 11);
-        lv_obj_t *badge = ui_rect(item, w - dot - 3, 3, dot, dot, dot / 2, PAL.danger);
+        int bx = pad + icon_w - dot + 2;
+        lv_obj_t *badge = ui_rect(item, bx, 3, dot, dot, dot / 2, PAL.danger);
         lv_obj_set_style_border_width(badge, 1, 0);
         lv_obj_set_style_border_color(badge, lv_color_hex(PAL.surface), 0);
         lv_obj_set_style_border_opa(badge, 220, 0);
@@ -579,7 +687,9 @@ static lv_obj_t *nav_item(App *app, lv_obj_t *parent, int x, const char *icon,
         if (target == SCREEN_APPS) app->ui.nav_app_badge = badge;
         else app->ui.nav_store_badge = badge;
     }
+
     lv_obj_set_user_data(item, (void *)(intptr_t)(target + 1));
+    lv_obj_add_event_cb(item, nav_item_deleted, LV_EVENT_DELETE, NULL);
     if (!locked) {
         NavCtx *ctx = xmalloc(sizeof(*ctx));
         ctx->app = app;
@@ -587,7 +697,41 @@ static lv_obj_t *nav_item(App *app, lv_obj_t *parent, int x, const char *icon,
         lv_obj_add_event_cb(item, nav_click_cb, LV_EVENT_CLICKED, ctx);
         lv_obj_add_event_cb(item, free_ctx_cb, LV_EVENT_DELETE, ctx);
     }
+
+    if (start_w != end_w) {
+        NavAnim *a = xmalloc(sizeof(*a));
+        memset(a, 0, sizeof(*a));
+        a->item = item;
+        a->name = nm;
+        a->nav_scroll = parent;
+        a->from_w = start_w;
+        a->to_w = end_w;
+        a->slot = -1;
+        a->index = g_nav_build_index;
+        for (int i = 0; i < 8; i++) {
+            if (!g_nav_anims[i]) { g_nav_anims[i] = a; a->slot = i; break; }
+        }
+        nav_anim_start(a);
+    }
     return item;
+}
+
+static int nav_item_width(const char *icon, const char *label)
+{
+    int expanded = 0;
+    nav_widths(icon, label, NULL, &expanded);
+    return expanded;
+}
+
+static int nav_add(App *app, lv_obj_t *parent, int x, const char *icon,
+                   const char *label, Screen target)
+{
+    int i = app->ui.nav_count;
+    g_nav_build_index = i;
+    app->ui.nav_items[i] = nav_item(app, parent, x, icon, label, target);
+    app->ui.nav_screens[i] = target;
+    app->ui.nav_count = i + 1;
+    return nav_item_width(icon, label);
 }
 
 typedef struct {
@@ -652,26 +796,38 @@ void ui_topbar(App *app)
 
     lv_obj_t *nav_scroll = lv_obj_create(bar);
     lv_obj_remove_style_all(nav_scroll);
-    lv_obj_set_pos(nav_scroll, 0, 0);
-    lv_obj_set_size(nav_scroll, ui_scale_x(L->top_w), ui_scale_y(L->top_h));
+    lv_obj_set_pos(nav_scroll, 0, 2);
+    lv_obj_set_size(nav_scroll, ui_scale_x(L->top_w), ui_scale_y(L->top_h - 4));
     lv_obj_set_style_pad_all(nav_scroll, 0, 0);
-    lv_obj_set_style_bg_opa(nav_scroll, LV_OPA_TRANSP, 0);
+    /* One glass bar for the whole navigation; items themselves are flat. */
+    lv_obj_set_style_bg_color(nav_scroll, lv_color_hex(PAL.surface), 0);
+    lv_obj_set_style_bg_opa(nav_scroll, PAL.is_light ? 140 : 150, 0);
+    lv_obj_set_style_radius(nav_scroll, ui_scale_y((L->top_h - 4) / 2), 0);
+    lv_obj_set_style_border_width(nav_scroll, 1, 0);
+    lv_obj_set_style_border_color(nav_scroll, lv_color_hex(PAL.border), 0);
+    lv_obj_set_style_border_opa(nav_scroll, PAL.is_light ? 140 : 90, 0);
     lv_obj_set_scroll_dir(nav_scroll, LV_DIR_HOR);
     lv_obj_set_scrollbar_mode(nav_scroll, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_flag(nav_scroll, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_flow(nav_scroll, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(nav_scroll, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(nav_scroll, ui_scale_x(L->nav_gap), 0);
     app->ui.nav_scroll = nav_scroll;
+    g_nav_from_screen = g_nav_prev_screen < 0 ? app->screen : g_nav_prev_screen;
 
     int x = 0;
     app->ui.nav_count = 0;
     app->ui.nav_app_badge = NULL;
     app->ui.nav_store_badge = NULL;
-    x += nav_add(app, nav_scroll, x, LV_SYMBOL_DIRECTORY, "游戏库", SCREEN_HOME) + L->nav_gap;
-    x += nav_add(app, nav_scroll, x, LV_SYMBOL_IMAGE, "收藏", SCREEN_FAVORITES) + L->nav_gap;
+    x += nav_add(app, nav_scroll, x, LV_SYMBOL_DIRECTORY, "博物馆", SCREEN_HOME) + L->nav_gap;
     x += nav_add(app, nav_scroll, x, LV_SYMBOL_LIST, "应用", SCREEN_APPS) + L->nav_gap;
     x += nav_add(app, nav_scroll, x, LV_SYMBOL_DOWNLOAD, "商店", SCREEN_STORE) + L->nav_gap;
     x += nav_add(app, nav_scroll, x, LV_SYMBOL_FILE, "文件", SCREEN_FILES) + L->nav_gap;
     x += nav_add(app, nav_scroll, x, LV_SYMBOL_SETTINGS, "设置", SCREEN_SETTINGS) + L->nav_gap;
     /* 六个导航项固定存在，不再按可用性增删，避免任何索引错位。 */
+    (void)x;
+    g_nav_prev_screen = app->screen;
 
     int sh = L->top_h - 4;
     int sh2 = sh;
@@ -733,7 +889,8 @@ void ui_topbar(App *app)
     if (pill_w > L->top_w) pill_w = L->top_w;
 
     lv_obj_t *status = ui_rect(bar, L->top_w - pill_w, 2, pill_w, sh2, sh2 / 2, PAL.surface);
-    lv_obj_set_style_bg_opa(status, 150, 0);
+    /* Glass pill: light themes need a lower alpha to stay visibly translucent. */
+    lv_obj_set_style_bg_opa(status, PAL.is_light ? 115 : 150, 0);
     lv_obj_set_style_border_width(status, 1, 0);
     lv_obj_set_style_border_color(status, lv_color_hex(PAL.border_focus), 0);
     lv_obj_set_style_border_opa(status, 120, 0);
@@ -852,9 +1009,10 @@ void ui_topbar(App *app)
         g_controller_icon = NULL;
     }
 
-    int nav_area = (L->top_w - pill_w) - L->nav_gap;
-    if (nav_area < 40) nav_area = 40;
-    lv_obj_set_width(nav_scroll, ui_scale_x(nav_area));
+    g_nav_gap = L->nav_gap;
+    g_nav_max_w = L->top_w - pill_w - L->nav_gap;
+    if (g_nav_max_w < 80) g_nav_max_w = 80;
+    nav_fit_width(nav_scroll);
     lv_obj_update_layout(nav_scroll);
 
     app->ui.topbar = bar;
@@ -991,10 +1149,10 @@ void ui_footer_pill(App *app, const char *title, int count,
     int fh = L->footer_h;
     lv_obj_t *pill = ui_rect(root, L->footer_x, L->footer_y, fw, fh, fh / 2,
                              PAL.is_light ? 0xFFFFFFFF : 0xFF05070C);
-    lv_obj_set_style_bg_opa(pill, PAL.is_light ? 230 : 175, 0);
+    lv_obj_set_style_bg_opa(pill, PAL.is_light ? 140 : 175, 0);
     lv_obj_set_style_border_width(pill, 1, 0);
     lv_obj_set_style_border_color(pill, lv_color_hex(PAL.is_light ? PAL.border : PAL.border_focus), 0);
-    lv_obj_set_style_border_opa(pill, PAL.is_light ? 180 : 55, 0);
+    lv_obj_set_style_border_opa(pill, PAL.is_light ? 140 : 55, 0);
     app->ui.footer = pill;
 
     lv_font_t *title_font = L->h < 520 ? FONT_XS : FONT_SM;
@@ -1006,30 +1164,33 @@ void ui_footer_pill(App *app, const char *title, int count,
                               PAL.text, 10, ty, title_w, title_h);
     lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
     app->ui.footer_title_label = name;
-    int chip_w = fw * 17 / 100;
-    if (chip_w < 56) chip_w = 56;
-    int count_h = ui_text_height(FONT_XS);
-    int chip_h = ui_clamp(fh * 36 / 100, count_h + 6, 40);
-    if (chip_h > fh - 4) chip_h = fh - 4;
-    if (chip_h < count_h) chip_h = count_h;
-    lv_obj_t *chip = ui_rect(pill, 10 + title_w, (fh - chip_h) / 2, chip_w, chip_h,
-                             chip_h / 2, PAL.accent);
-    lv_obj_set_style_bg_opa(chip, 35, 0);
-    char cbuf[32];
-    snprintf(cbuf, sizeof(cbuf), "%d %s", count,
-             app->screen == SCREEN_APPS ? "个应用" :
-             app->screen == SCREEN_OVERVIEW ? "个任务" :
-             app->screen == SCREEN_FILES &&
-             app->files_panel == FILES_PANEL_CONNECT ? "台服务器" :
-             app->screen == SCREEN_FILES &&
-             app->files_panel == FILES_PANEL_MANAGE ? "项共享" :
-             app->screen == SCREEN_FILES ? "个文件" :
-             app->screen == SCREEN_EDITOR ? "行" :
-             app->screen == SCREEN_STORE ? "个应用" : "个游戏");
-    lv_obj_t *cl = ui_label_center(chip, cbuf, FONT_XS,
-                                   PAL.is_light ? PAL.accent : PAL.accent2,
-                                   0, (chip_h - count_h) / 2, chip_w, count_h);
-    app->ui.footer_count_label = cl;
+    int chip_w = 0;
+    if (count >= 0) {
+        chip_w = fw * 17 / 100;
+        if (chip_w < 56) chip_w = 56;
+        int count_h = ui_text_height(FONT_XS);
+        int chip_h = ui_clamp(fh * 36 / 100, count_h + 6, 40);
+        if (chip_h > fh - 4) chip_h = fh - 4;
+        if (chip_h < count_h) chip_h = count_h;
+        lv_obj_t *chip = ui_rect(pill, 10 + title_w, (fh - chip_h) / 2,
+                                 chip_w, chip_h, chip_h / 2, PAL.accent);
+        lv_obj_set_style_bg_opa(chip, 35, 0);
+        char cbuf[32];
+        snprintf(cbuf, sizeof(cbuf), "%d %s", count,
+                 app->screen == SCREEN_APPS ? "个应用" :
+                 app->screen == SCREEN_OVERVIEW ? "个任务" :
+                 app->screen == SCREEN_FILES &&
+                 app->files_panel == FILES_PANEL_CONNECT ? "台服务器" :
+                 app->screen == SCREEN_FILES &&
+                 app->files_panel == FILES_PANEL_MANAGE ? "项共享" :
+                 app->screen == SCREEN_FILES ? "个文件" :
+                 app->screen == SCREEN_EDITOR ? "行" :
+                 app->screen == SCREEN_STORE ? "个应用" : "个游戏");
+        lv_obj_t *cl = ui_label_center(chip, cbuf, FONT_XS,
+                                       PAL.is_light ? PAL.accent : PAL.accent2,
+                                       0, (chip_h - count_h) / 2, chip_w, count_h);
+        app->ui.footer_count_label = cl;
+    }
 
     char hints[256] = "";
     const char *parts[4] = { a, b, x, y };
@@ -1043,10 +1204,13 @@ void ui_footer_pill(App *app, const char *title, int count,
     int hint_h = ui_text_height(FONT_XS);
     int hy = (fh - hint_h) / 2;
     if (hy < 0) hy = 0;
-    int hx = 10 + title_w + chip_w + 8;
-    lv_obj_t *h = ui_label(pill, hints, FONT_XS, PAL.text2, hx, hy,
-                           fw - hx - 12, hint_h);
-    lv_obj_set_style_text_align(h, LV_TEXT_ALIGN_RIGHT, 0);
+    /* A pill without a title/count is a pure hint bar: centre the group. */
+    const bool centre = (!title || !*title) && count < 0;
+    int hx = centre ? 8 : 10 + title_w + chip_w + 8;
+    int hw = centre ? fw - hx * 2 : fw - hx - 12;
+    lv_obj_t *h = ui_label(pill, hints, FONT_XS, PAL.text2, hx, hy, hw, hint_h);
+    lv_obj_set_style_text_align(h, centre ? LV_TEXT_ALIGN_CENTER
+                                          : LV_TEXT_ALIGN_RIGHT, 0);
 }
 
 
@@ -1167,13 +1331,28 @@ void ui_build(App *app)
         case SCREEN_OVERVIEW:
             ui_build_overview(app);
             break;
+        case SCREEN_MUSEUM_HALL:
+            ui_build_museum_hall(app);
+            break;
+        case SCREEN_MUSEUM_SHELF:
+            ui_build_museum_shelf(app);
+            break;
+        case SCREEN_MUSEUM_MENU:
+            ui_build_museum_menu(app);
+            break;
+        case SCREEN_MUSEUM_SETTINGS:
+            ui_build_museum_settings(app);
+            break;
+        case SCREEN_MUSEUM_SYNC:
+            ui_build_museum_sync(app);
+            break;
         case SCREEN_HOME:
         default:
-            ui_build_home(app);
+            ui_build_museum_home(app);
             break;
     }
 
-    ui_topbar(app);
+    if (app->screen != SCREEN_MUSEUM_SHELF) ui_topbar(app);
     if (app->modal != MODAL_NONE) ui_build_modal(app);
     if (app->toast_text[0] && app->toast_until > lv_tick_get()) {
         ui_toast(app, app->toast_text);
@@ -1404,11 +1583,6 @@ void ui_update_nav_focus(App *app)
                       app->ui.nav_screens[i] != SCREEN_FILES;
         if (locked) {
             lv_obj_clear_flag(item, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_set_style_bg_opa(item, 45, 0);
-            lv_obj_set_style_border_width(item, 1, 0);
-            lv_obj_set_style_border_color(item, lv_color_hex(PAL.border), 0);
-            lv_obj_set_style_border_opa(item, 25, 0);
-            lv_obj_set_style_shadow_width(item, 0, 0);
             lv_obj_t *l = lv_obj_get_child(item, 0);
             if (l) {
                 lv_obj_set_style_text_color(l, lv_color_hex(PAL.text3), 0);
@@ -1416,30 +1590,21 @@ void ui_update_nav_focus(App *app)
             }
             continue;
         }
-        bool selected = nav_is_selected(app, i);
         bool focused = app->nav_on_bar && i == app->nav_focus;
-        lv_obj_set_style_bg_opa(item, focused ? 80 : (selected ? 48 : 120), 0);
+        /* The bar itself is the only surface: items stay flat, focus adds a
+         * thin inset ring instead of turning the item into its own button. */
+        lv_obj_set_style_bg_opa(item, 0, 0);
+        lv_obj_set_style_border_width(item, 0, 0);
+        lv_obj_set_style_shadow_width(item, 0, 0);
         if (focused) {
             uint32_t ring = PAL.border_focus;
-            lv_obj_set_style_border_width(item, 1, 0);
-            lv_obj_set_style_border_color(item, lv_color_hex(ring), 0);
-            lv_obj_set_style_border_opa(item, 255, 0);
-            lv_obj_set_style_outline_width(item, 4, 0);
-            lv_obj_set_style_outline_pad(item, -4, 0);
+            lv_obj_set_style_outline_width(item, 1, 0);
+            lv_obj_set_style_outline_pad(item, -2, 0);
             lv_obj_set_style_outline_color(item, lv_color_hex(ring), 0);
-            lv_obj_set_style_outline_opa(item, 255, 0);
-            lv_obj_set_style_shadow_width(item, g_low_power ? 0 : 20, 0);
-            lv_obj_set_style_shadow_color(item, lv_color_hex(ring), 0);
-            lv_obj_set_style_shadow_opa(item, g_low_power ? 0 : 80, 0);
-            lv_obj_set_style_shadow_spread(item, g_low_power ? 0 : 2, 0);
+            lv_obj_set_style_outline_opa(item, 190, 0);
         } else {
-            lv_obj_set_style_border_width(item, 1, 0);
-            lv_obj_set_style_border_color(item,
-                lv_color_hex(selected ? PAL.border_focus : PAL.border), 0);
-            lv_obj_set_style_border_opa(item, selected ? 150 : 90, 0);
             lv_obj_set_style_outline_width(item, 0, 0);
             lv_obj_set_style_outline_opa(item, LV_OPA_TRANSP, 0);
-            lv_obj_set_style_shadow_width(item, 0, 0);
         }
     }
     int target = -1;

@@ -19,6 +19,9 @@ typedef struct {
     char *last_platform;
     char *last_game;
 
+    /* Unpacked Pocket Museum media pack root (empty = none). */
+    char *media_dir;
+
     bool swap_ab;
     bool swap_xy;
     bool swap_ps;

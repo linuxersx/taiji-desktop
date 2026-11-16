@@ -2,6 +2,10 @@
 #define _GNU_SOURCE
 #include <stdarg.h>
 #include "app.h"
+#include "museum_media.h"
+#include "museum_sync.h"
+#include "museum_genre_layout.h"
+#include "taiji_mum.h"
 #include "external_osk.h"
 #include "editor.h"
 #include "smb_share.h"
@@ -34,6 +38,9 @@
 
 static void modal_app_input(App *app, InputAction action);
 static void input_apps(App *app, InputAction action);
+static void input_museum_sync(App *app, InputAction action);
+static void input_museum_shelf(App *app, InputAction action);
+static void museum_shelf_step_tab(App *app, int dir);
 static void spawn_detached(const char *const argv[]);
 static int nav_index_for_screen(App *app);
 static Screen nav_screen_at(App *app, int index);
@@ -257,6 +264,11 @@ void app_init(App *app)
     app->pending_input_action = 0;
     app->pending_overview_focus = -1;
     app->pending_overview_activate = -1;
+    /* The shelf opens on 全部, matching the reference page. */
+    app->museum_shelf_tab = 3;
+    app->museum_shelf_seen_tab = -1;
+    app->museum_shelf_pending_tab = -1;
+    app->museum_menu_return = SCREEN_HOME;
     ui_set_external_osk_mode(external_osk_available());
     signal(SIGPIPE, SIG_IGN);
     struct sigaction sa;
@@ -361,10 +373,15 @@ void app_init(App *app)
 
 static void clamp_after_scan(App *app)
 {
-    Collection cols[128];
-    int n = app_collections(app, cols, 128);
-    if (app->home_focus >= n) app->home_focus = n > 0 ? n - 1 : 0;
-    if (app->home_focus < 0) app->home_focus = 0;
+    if (app->screen == SCREEN_HOME) {
+        if (app->home_focus < 0) app->home_focus = 0;
+        if (app->home_focus > 3) app->home_focus = 3;
+    } else {
+        Collection cols[128];
+        int n = app_collections(app, cols, 128);
+        if (app->home_focus >= n) app->home_focus = n > 0 ? n - 1 : 0;
+        if (app->home_focus < 0) app->home_focus = 0;
+    }
     int games = 0;
     GameList list = library_query(&app->library, screen_collection(app),
                                   (SortMode)app->sort_mode, (FilterMode)app->filter_mode, NULL);
@@ -374,10 +391,315 @@ static void clamp_after_scan(App *app)
     if (app->game_focus < 0) app->game_focus = 0;
 }
 
+int app_museum_shelf_mode(const App *app)
+{
+    if (!app) return TAIJI_MUM_FILTER_ALL;
+    switch (app->museum_shelf_tab) {
+        case 0: return TAIJI_MUM_FILTER_SERIES;
+        case 1: return TAIJI_MUM_FILTER_GENRE;
+        case 2: return TAIJI_MUM_FILTER_PUBLISHER;
+        case 4: return TAIJI_MUM_FILTER_FAVORITES;
+        case 5: return TAIJI_MUM_FILTER_RECENT;
+        default: return TAIJI_MUM_FILTER_ALL;
+    }
+}
+
+static char *museum_shelf_value_buf(App *app)
+{
+    switch (app->museum_shelf_tab) {
+        case 0: return app->museum_shelf_series;
+        case 1: return app->museum_shelf_genre;
+        case 2: return app->museum_shelf_publisher;
+        default: return NULL;
+    }
+}
+
+const char *app_museum_shelf_value(const App *app)
+{
+    if (!app) return "";
+    switch (app->museum_shelf_tab) {
+        case 0: return app->museum_shelf_series;
+        case 1: return app->museum_shelf_genre;
+        case 2: return app->museum_shelf_publisher;
+        default: return "";
+    }
+}
+
+void app_museum_shelf_set_value(App *app, const char *value)
+{
+    if (!app) return;
+    char *buf = museum_shelf_value_buf(app);
+    if (!buf) return;
+    snprintf(buf, 96, "%s", value ? value : "");
+    /* A new facet selection is a new set of cartridges: back to version 1. */
+    app->museum_version = 0;
+    backend_museum_set_version(&app->backend, 0);
+}
+
+/* Series / genre / publisher tabs always show one facet value: fall back to
+ * the most common one when the tab is entered for the first time or the
+ * picker's "all" entry is chosen. */
+static void museum_shelf_default_facet(App *app)
+{
+    if (!app) return;
+    if (app->museum_shelf_tab != 0 && app->museum_shelf_tab != 1 &&
+        app->museum_shelf_tab != 2)
+        return;
+    char *buf = museum_shelf_value_buf(app);
+    if (!buf) return;
+    /* An explicit choice (picker, left/right pager, test jump) is sticky:
+     * only an empty buffer falls back to the tab's default facet.  The genre
+     * branch below used to re-default unconditionally, so every 类型 rebuild
+     * snapped back to 动作 and no other genre hall was reachable. */
+    if (buf[0]) return;
+    char value[96] = "";
+    if (app->museum_shelf_tab == 1) {
+        /* The genre hall opens on 动作 (the first hall in the reference),
+         * not on the most common facet the picker lists first. */
+        const int total = backend_museum_filter_value_count(&app->backend,
+                                                            TAIJI_MUM_FILTER_GENRE);
+        int best_order = 100000;
+        char best[96] = "";
+        for (int i = 0; i < total; ++i) {
+            if (!backend_museum_filter_value_at(&app->backend, TAIJI_MUM_FILTER_GENRE,
+                                                i, value, sizeof(value), NULL))
+                continue;
+            const int order = museum_genre_order(value);
+            if (order < best_order) {
+                best_order = order;
+                snprintf(best, sizeof(best), "%s", value);
+            }
+        }
+        if (best[0]) app_museum_shelf_set_value(app, best);
+        return;
+    }
+    if (backend_museum_filter_value_at(&app->backend, app_museum_shelf_mode(app), 0,
+                                       value, sizeof(value), NULL))
+        app_museum_shelf_set_value(app, value);
+}
+
+/* Push the current tab's filter into the 3D core and clamp the selection to
+ * the filtered list. Called from app_rebuild before selecting the exhibit. */
+static void app_museum_shelf_sync(App *app)
+{
+    museum_shelf_default_facet(app);
+    int mode = app_museum_shelf_mode(app);
+    backend_museum_set_filter(&app->backend, mode, app_museum_shelf_value(app));
+    /* The core owns "which version is on the stand"; mirror it here so the
+     * shelf eyebrow and the detail page agree even after a filter change. */
+    app->museum_version = backend_museum_version(&app->backend);
+    int count = backend_museum_game_count(&app->backend);
+    if (count <= 0) {
+        app->museum_game = 0;
+        app->museum_detail = 0;
+        app->museum_media = 0;
+        app->museum_media_page = 0;
+        return;
+    }
+    if (app->museum_game < 0) app->museum_game = 0;
+    if (app->museum_game >= count) app->museum_game = count - 1;
+    app->museum_last_game = app->museum_game;
+}
+
+/* Apply a tab immediately: no out phase, no rebuild deferral.  Used both by
+ * select_tab() (when no overlay can slide) and by the frame loop once the out
+ * phase has finished. */
+static void app_museum_shelf_commit_tab(App *app, int tab)
+{
+    if (!app) return;
+    if (tab < 0) tab += 6;
+    if (tab >= 6) tab -= 6;
+    if (app->museum_shelf_tab == tab) return;
+    /* Tabs are ordered in reading order, so the sign of the step is the
+     * direction the new hall should sweep in from. */
+    int step = tab - app->museum_shelf_tab;
+    if (step > 3) step -= 6;
+    if (step < -3) step += 6;
+    app->museum_shelf_trans_dir = step >= 0 ? 1 : -1;
+    app->museum_shelf_trans_kind = TAIJI_SHELF_TRANS_TAB;
+    app->museum_shelf_tab = tab;
+    app->museum_game = 0;
+    app->museum_last_game = 0;
+    app->museum_detail = 0;
+    app->museum_media = 0;
+    app->museum_media_page = 0;
+    app->museum_version = 0;
+    backend_museum_set_version(&app->backend, 0);
+    museum_shelf_default_facet(app);
+    app_rebuild(app);
+}
+
+void app_museum_shelf_select_tab(App *app, int tab)
+{
+    if (!app) return;
+    if (tab < 0) tab += 6;
+    if (tab >= 6) tab -= 6;
+    if (app_museum_shelf_begin_out(app)) {
+        /* The overlay is playing its out phase: remember where to go.  The
+         * frame loop rebuilds once SWAP_OUT (0.14 s) has run.  A screen that
+         * is already on its way out only takes the tab once. */
+        if (app->museum_shelf_pending_tab < 0) app->museum_shelf_pending_tab = tab;
+        return;
+    }
+    app_museum_shelf_commit_tab(app, tab);
+}
+
+/* LB / RB on the shelf: walk the six category tabs only.  Routed here from both
+ * the real shoulder buttons (on_backend_input -> app_input) and the
+ * TAIJI_TEST_CMDS lb/rb tokens (app_test_tokens -> app_input), and reached a
+ * second time from input_museum_shelf() so neither path can fall through to
+ * switch_tab(). */
+static void museum_shelf_step_tab(App *app, int dir)
+{
+    if (!app || app->screen != SCREEN_MUSEUM_SHELF) return;
+    if (dir == 0) dir = 1;
+    /* Chain off the tab that is already queued, so a burst walks exactly one
+     * tab per press however the presses fall across the out phase. */
+    const int base = app->museum_shelf_pending_tab >= 0
+                         ? app->museum_shelf_pending_tab
+                         : app->museum_shelf_tab;
+    int target = (base + dir) % 6;
+    if (target < 0) target += 6;
+    if (target == app->museum_shelf_tab) return;
+    if (app->museum_shelf_pending_tab < 0) {
+        /* First press of a burst: start the overlay's out phase and remember
+         * when it began.  Later presses keep that deadline.  Without an
+         * overlay to slide (or with Reduce Motion on) the switch lands now. */
+        if (app->config.reduce_motion || !ui_museum_shelf_out_start(app, 1)) {
+            app_museum_shelf_commit_tab(app, target);
+            return;
+        }
+        app->museum_shelf_out_at = lv_tick_get();
+        app->museum_shelf_out_playing = true;
+    }
+    app->museum_shelf_pending_tab = target;
+}
+
+void app_museum_shelf_cancel_out(App *app)
+{
+    if (!app) return;
+    ui_museum_shelf_out_end(app);
+    app->museum_shelf_out_playing = false;
+    app->museum_shelf_pending_tab = -1;
+}
+
+bool app_museum_shelf_begin_out(App *app)
+{
+    if (!app || app->screen != SCREEN_MUSEUM_SHELF) return false;
+    if (app->config.reduce_motion) return false;
+    /* Already leaving for another tab: the frame loop owns that switch, and a
+     * second press just retargets it (the current overlay keeps sliding). */
+    if (app->museum_shelf_pending_tab >= 0) return true;
+    /* A freshly committed tab has no overlay left to slide, but the very next
+     * press still needs its out phase so the following one can queue behind
+     * it; ui_museum_shelf_out_start() says whether there is anything to move. */
+    if (!ui_museum_shelf_out_start(app, 1)) return false;
+    app->museum_shelf_out_playing = true;
+    app->museum_shelf_out_at = lv_tick_get();
+    return true;
+}
+
+/* Called once per frame: finishes the swap when SWAP_OUT has run. */
+void app_museum_shelf_poll(App *app)
+{
+    if (!app) return;
+    if (app->screen != SCREEN_MUSEUM_SHELF) {
+        /* The screen changed under a queued switch: drop it with the overlay. */
+        if (app->museum_shelf_pending_tab >= 0 || app->museum_shelf_out_playing)
+            app_museum_shelf_cancel_out(app);
+        return;
+    }
+    if (app->museum_shelf_pending_tab < 0) return;
+    /* SWAP_OUT runs for 0.14 s on the overlay that was on screen.  A rebuild
+     * can clear the playing flag while the switch is still queued, so the
+     * deadline alone decides when the swap lands. */
+    if (lv_tick_elaps(app->museum_shelf_out_at) < 140u) return;
+    const int tab = app->museum_shelf_pending_tab;
+    app->museum_shelf_pending_tab = -1;
+    app->museum_shelf_out_playing = false;
+    /* Commit in place: select_tab() would start another out phase and queue a
+     * fresh pending tab, so the swap would never land. */
+    app_museum_shelf_commit_tab(app, tab);
+}
+
 void app_rebuild(App *app)
 {
     app_filter_apps(app);
     clamp_after_scan(app);
+    if (!app->oobe && (app->screen == SCREEN_HOME ||
+                       app->screen == SCREEN_MUSEUM_MENU ||
+                       app->screen == SCREEN_MUSEUM_SETTINGS ||
+                       app->screen == SCREEN_MUSEUM_SYNC))
+        backend_museum_set(&app->backend, 1, app->home_focus);
+    else if (!app->oobe && (app->screen == SCREEN_MUSEUM_HALL ||
+                            app->screen == SCREEN_MUSEUM_SHELF)) {
+        if (app->screen == SCREEN_MUSEUM_SHELF) app_museum_shelf_sync(app);
+        backend_museum_set(&app->backend, 2, app->museum_platform);
+        backend_museum_select(&app->backend, app->museum_game);
+        app->museum_version = backend_museum_version(&app->backend);
+        if (app->screen == SCREEN_MUSEUM_SHELF) {
+            /* 收藏 can now be non-empty when catalog favourites exist; 最近
+             * still has no play-history source.  Keep the room so the UI can
+             * draw the empty frame on the open floor, and give the favourite
+             * hall the reference's purple accent for its ring, glow and
+             * watermark. */
+            const int tab = app->museum_shelf_tab;
+            const bool shelf_empty =
+                tab >= 4 && backend_museum_game_count(&app->backend) <= 0;
+            backend_museum_set_shelf_empty(&app->backend, shelf_empty);
+            if (tab == 4)
+                backend_museum_set_accent(&app->backend, 0x8A6BFF, 0xB49BFF);
+            /* Reduce motion travels with every shelf rebuild: ui_build_museum_shelf
+             * also pushes it, this keeps the first frame after boot snapped. */
+            backend_museum_shelf_motion(&app->backend, !app->config.reduce_motion);
+        }
+    }
+    else
+        backend_museum_set(&app->backend, 0, 0);
+    backend_museum_set_settings_mode(&app->backend,
+                                     !app->oobe &&
+                                     (app->screen == SCREEN_MUSEUM_SETTINGS ||
+                                      app->screen == SCREEN_MUSEUM_SYNC ||
+                                      app->screen == SCREEN_MUSEUM_MENU));
+    backend_museum_set_side_dim(&app->backend,
+        (!app->oobe && (app->screen == SCREEN_MUSEUM_MENU ||
+                        app->screen == SCREEN_MUSEUM_SETTINGS ||
+                        app->screen == SCREEN_MUSEUM_SYNC)) ? 1.0f : 0.0f);
+    backend_museum_set_hide_satellites(&app->backend,
+        !app->oobe && (app->screen == SCREEN_MUSEUM_SYNC ||
+                       app->screen == SCREEN_MUSEUM_MENU));
+    backend_museum_set_shelf_mode(&app->backend,
+        !app->oobe && app->screen == SCREEN_MUSEUM_SHELF);
+    {
+        bool series = !app->oobe && app->screen == SCREEN_MUSEUM_SHELF &&
+                      app->museum_shelf_tab == 0;
+        backend_museum_set_series_row(&app->backend, series,
+                                      series ? backend_museum_game_count(&app->backend) : 0);
+    }
+    {
+        bool genre = !app->oobe && app->screen == SCREEN_MUSEUM_SHELF &&
+                     app->museum_shelf_tab == 1;
+        const char *emblem = genre ? museum_genre_emblem(app->museum_shelf_genre) : "";
+        char initial[2] = {'?', '\0'};
+        if (genre && emblem[0]) {
+            initial[0] = emblem[0];
+            if (initial[0] >= 'a' && initial[0] <= 'z')
+                initial[0] = (char)(initial[0] - 'a' + 'A');
+        }
+        backend_museum_set_genre_row(&app->backend, genre, emblem, initial,
+                                     genre ? backend_museum_game_count(&app->backend) : 0);
+    }
+    {
+        /* Publisher hall: the rack owns the whole scene while its tab is up;
+         * leaving the tab drops the three atlas textures. */
+        bool publisher = !app->oobe && app->screen == SCREEN_MUSEUM_SHELF &&
+                         app->museum_shelf_tab == 2;
+        int count = 0;
+        if (publisher)
+            count = backend_museum_publisher_count(&app->backend,
+                                                   app->museum_shelf_publisher);
+        backend_museum_set_publisher_row(&app->backend, publisher && count > 0, count);
+    }
     ui_build(app);
     app->dirty = false;
 }
@@ -390,6 +712,31 @@ static int app_theme_preset(const App *app)
     int preset = app->config.theme;
     if (preset < 0 || preset >= theme_preset_count()) preset = 0;
     return preset;
+}
+
+void app_sync_apply_settings(App *app)
+{
+    if (!app) return;
+    app->active_theme = app_theme_preset(app);
+    theme_set_preset(app->active_theme);
+    i18n_set_language(app->config.language);
+    app_save_settings(app);
+    app_rebuild(app);
+}
+
+void app_sync_apply_favorites(App *app, const char *ids)
+{
+    if (!app || !ids) return;
+    char *copy = xstrdup(ids);
+    if (!copy) return;
+    char *save = NULL;
+    for (char *line = strtok_r(copy, "\r\n", &save); line;
+         line = strtok_r(NULL, "\r\n", &save)) {
+        Game *g = library_find_game(&app->library, line);
+        if (g) g->favorite = true;
+    }
+    free(copy);
+    library_save_cache(&app->library);
 }
 
 static void app_apply_theme(App *app, bool rebuild)
@@ -408,11 +755,31 @@ void app_refresh(App *app)
 
 void app_goto_screen(App *app, Screen screen)
 {
+    /* Leaving the shelf while its overlay slides out: that overlay is about to
+     * be freed, so drop the deferred tab switch with it. */
+    if (app->screen == SCREEN_MUSEUM_SHELF && screen != SCREEN_MUSEUM_SHELF)
+        app_museum_shelf_cancel_out(app);
+    /* The detail overlay only exists over the shelf / classic hall.  Leaving
+     * either screen (or switching tabs) closes it; the version index is reset
+     * with it so the next cartridge starts at 1/N. */
+    if ((app->screen == SCREEN_MUSEUM_SHELF || app->screen == SCREEN_MUSEUM_HALL) &&
+        screen != SCREEN_MUSEUM_SHELF && screen != SCREEN_MUSEUM_HALL) {
+        app->museum_detail = 0;
+        app->museum_media = 0;
+        app->museum_media_page = 0;
+        app->museum_version = 0;
+    }
+    /* Leaving the shelf: the next visit builds a fresh overlay.  An explicit
+     * "shelf" request (or a tab pick before it) starts its own transition. */
+    if (app->screen == SCREEN_MUSEUM_SHELF && screen != SCREEN_MUSEUM_SHELF)
+        app->museum_shelf_seen_tab = -1;
     if (app->modal != MODAL_NONE) {
         app->modal = MODAL_NONE;
         ui_set_input_active(false);
         ui_close_modal_visual(app);
     }
+    if (app->screen == SCREEN_MUSEUM_SYNC && screen != SCREEN_MUSEUM_SYNC)
+        museum_sync_stop();
     app->screen = screen;
     app->status_on_bar = false;
     app->nav_on_bar = false;
@@ -427,11 +794,26 @@ void app_goto_screen(App *app, Screen screen)
         app->game_focus = 0;
         app->game_page = 0;
     } else if (screen == SCREEN_HOME) {
-        Collection cols[128];
-        int n = app_collections(app, cols, 128);
-        for (int i = 0; i < n; i++) {
-            if (strcmp(cols[i].id, app->collection_id) == 0) { app->home_focus = i; break; }
-        }
+        if (app->home_focus < 0) app->home_focus = 0;
+        if (app->home_focus > 3) app->home_focus = 3;
+    } else if (screen == SCREEN_MUSEUM_HALL) {
+        if (app->museum_platform < 0) app->museum_platform = 0;
+        if (app->museum_platform > 3) app->museum_platform = 3;
+        app->home_focus = app->museum_platform;
+        app->museum_game = 0;
+        app->museum_version = 0;
+        /* The classic hall always shows the whole library, even when the
+         * shelf was left with a category filter active. */
+        backend_museum_set_filter(&app->backend, TAIJI_MUM_FILTER_ALL, "");
+        backend_museum_set_version(&app->backend, 0);
+    } else if (screen == SCREEN_MUSEUM_MENU) {
+        if (app->museum_menu_focus < 0) app->museum_menu_focus = 0;
+        if (app->museum_menu_focus > 2) app->museum_menu_focus = 2;
+    } else if (screen == SCREEN_MUSEUM_SETTINGS) {
+        if (app->museum_settings_focus < 0) app->museum_settings_focus = 0;
+        if (app->museum_settings_focus > 6) app->museum_settings_focus = 6;
+    } else if (screen == SCREEN_MUSEUM_SYNC) {
+        museum_sync_start(app);
     } else if (screen == SCREEN_APPS) {
         app->app_badge = false;
         app->apps_refresh_pending = false;
@@ -462,6 +844,7 @@ void app_goto_screen(App *app, Screen screen)
         app->settings_on_rail = true;
         app->settings_about = false;
         app->settings_license = false;
+        app->settings_from_museum = false;
         app->settings_cat = 5;
         app->settings_row = 0;
         app->settings_page = 0;
@@ -2208,6 +2591,24 @@ void app_open_choice(App *app, ChoicePurpose purpose, const char *title)
         for (int i = 0; i < 6; i++) if (vals[i] == app->grid_columns) app->choice_focus = i;
     } else if (purpose == CHOICE_SORT) app->choice_focus = app->sort_mode;
     else if (purpose == CHOICE_FILTER) app->choice_focus = app->filter_mode;
+    else if (purpose == CHOICE_MUSEUM_FILTER) {
+        /* Preselect the facet value the hall is currently showing; index 0
+         * is the "all / no filter" row. */
+        const int mode = app_museum_shelf_mode(app);
+        const char *cur = app_museum_shelf_value(app);
+        const int total = backend_museum_filter_value_count(&app->backend, mode);
+        char value[96] = "";
+        app->choice_focus = 0;
+        for (int i = 0; i < total; ++i) {
+            if (!backend_museum_filter_value_at(&app->backend, mode, i, value,
+                                                sizeof(value), NULL))
+                continue;
+            if (cur && cur[0] && strcmp(value, cur) == 0) {
+                app->choice_focus = i + 1;
+                break;
+            }
+        }
+    }
     else if (purpose == CHOICE_LANGUAGE)
         app->choice_focus = app->config.language == 1 ? 1 : 0;
     else if (purpose == CHOICE_TIMEZONE) {
@@ -2354,6 +2755,23 @@ void app_do_choice(App *app, int index, int value)
         return;
     }
     (void)index;
+    if (app->choice_purpose == CHOICE_MUSEUM_FILTER) {
+        int mode = app_museum_shelf_mode(app);
+        if (index <= 0) {
+            app_museum_shelf_set_value(app, "");
+        } else {
+            char value[96] = "";
+            if (!backend_museum_filter_value_at(&app->backend, mode, index - 1,
+                                                value, sizeof(value), NULL))
+                return;
+            app_museum_shelf_set_value(app, value);
+        }
+        app->museum_game = 0;
+        app->museum_last_game = 0;
+        app_close_modal(app);
+        app_rebuild(app);
+        return;
+    }
     if (app->choice_purpose == CHOICE_THEME) {
         if (value >= theme_preset_count()) {
             app->config.theme_auto = true;
@@ -2463,7 +2881,7 @@ int app_settings_rail_index(int cat)
 
 const char *app_settings_category_name(int cat, const char **subtitle)
 {
-    static const char *names[] = {"游戏库", "模拟器", "显示", "手柄", "应用", "系统", "关于"};
+    static const char *names[] = {"游戏目录", "模拟器", "显示", "手柄", "应用", "系统", "关于"};
     static const char *subs[] = {
         "游戏目录与扫描工具", "每个平台的启动命令", "主题、网格与界面效果",
         "确认键、互换与手柄测试", "应用启动、返回与后台策略",
@@ -2491,7 +2909,7 @@ void app_settings_rows(App *app, int *count)
     else if (app->settings_cat == 2) *count = 14;
     else if (app->settings_cat == 3) *count = 6;
     else if (app->settings_cat == 4) *count = 9;
-    else if (app->settings_cat == 5) *count = 8;
+    else if (app->settings_cat == 5) *count = 9;
     else *count = 0;
 }
 
@@ -2571,6 +2989,14 @@ static const char *renderer_display_name(const char *raw)
     if (strstr(raw, "opengl") || strstr(raw, "OpenGL")) return "OpenGL";
     if (strstr(raw, "software") || strstr(raw, "Software")) return "软件";
     return raw;
+}
+
+void app_platform_core_summary(App *app, const char *platform_id,
+                               char *buf, size_t size)
+{
+    if (!app || !buf || size == 0) return;
+    if (!platform_id || !*platform_id) platform_id = "gba";
+    settings_core_status(app, platform_id, buf, size);
 }
 
 bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
@@ -2794,6 +3220,14 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 snprintf(value, value_size, "恢复默认设置并重走初始设置");
                 *kind = 1;
                 break;
+            case 8: {
+                snprintf(title, title_size, "博物馆媒体包");
+                int n = app->media_files;
+                if (n > 0) snprintf(value, value_size, "已导入 %d 个文件", n);
+                else snprintf(value, value_size, "未导入");
+                *kind = 1;
+                break;
+            }
             default: return false;
         }
         return true;
@@ -3098,6 +3532,10 @@ void app_reset_settings(App *app)
     app->game_focus = 0;
     app->game_page = 0;
     app->home_focus = 0;
+    app->museum_layout = 1;
+    app->museum_last_game = -1;
+    app->museum_menu_focus = 0;
+    app->museum_settings_focus = 0;
     app->app_focus = 0;
     app->app_page = 0;
     app->app_cat_focus = 0;
@@ -3242,6 +3680,15 @@ void app_settings_activate(App *app, int row)
         } else if (row == 6) {
             app_open_confirm(app, CONFIRM_RERUN_OOBE, 0, "重新运行初始设置？",
                              "会重新走一遍语言、时区、主题和目录设置，完成后保存。");
+        } else if (row == 8) {
+            app->text_purpose = TEXT_MEDIA_ZIP;
+            app->files_pick_return = SCREEN_SETTINGS;
+            app->files_pick = FILES_PICK_FILE;
+            snprintf(app->files_cwd, sizeof(app->files_cwd), "%s", fs_home());
+            app->files_focus = 0;
+            app->files_message[0] = '\0';
+            app_goto_screen(app, SCREEN_FILES);
+            return;
         } else if (row == 7) {
             app_open_confirm(app, CONFIRM_RESET_TAIJI, 0, "还原太极设置？",
                              "所有设置会恢复默认，应用列表、文件收藏、共享书签和本地共享都会清空，游戏文件不会被删除。");
@@ -4124,7 +4571,7 @@ static void modal_input(App *app, InputAction action, const char *text)
         return;
     }
     if (app->modal == MODAL_CHOICE) {
-        int values[64], n = 0;
+        int values[512], n = 0;
         if (app->choice_purpose == CHOICE_THEME) {
             n = theme_preset_count() + 1;
             for (int i = 0; i < n; i++) values[i] = i;
@@ -4164,6 +4611,12 @@ static void modal_input(App *app, InputAction action, const char *text)
             n = app->core_item_count;
             if (n < 1) n = 1;
             if (n > 64) n = 64;
+            for (int i = 0; i < n; i++) values[i] = i;
+        } else if (app->choice_purpose == CHOICE_MUSEUM_FILTER) {
+            int mode = app_museum_shelf_mode(app);
+            n = 1 + backend_museum_filter_value_count(&app->backend, mode);
+            if (n > 512) n = 512;
+            if (n < 1) n = 1;
             for (int i = 0; i < n; i++) values[i] = i;
         } else {
             n = 4;
@@ -4240,6 +4693,8 @@ static void modal_input(App *app, InputAction action, const char *text)
         return;
     }
     if (app->modal == MODAL_HELP) {
+        if (action == IN_CANCEL || action == IN_CONFIRM)
+            app->museum_help_topic = MUSEUM_HELP_NONE;
         if (action == IN_UP && app->ui.modal_scroll)
             lv_obj_scroll_by(app->ui.modal_scroll, 0, 40, LV_ANIM_OFF);
         else if (action == IN_DOWN && app->ui.modal_scroll)
@@ -4421,56 +4876,846 @@ static void input_overview(App *app, InputAction action)
     }
 }
 
+static void museum_open_start_menu(App *app)
+{
+    app->museum_menu_return = app->screen;
+    app->museum_menu_focus = 0;
+    app_goto_screen(app, SCREEN_MUSEUM_MENU);
+    audio_play(SND_ENTER);
+}
+
 static void input_home(App *app, InputAction action){
-    int n = app_total_collections(app);
-    int per_page = app->layout.home_page > 0 ? app->layout.home_page : 8;
-    if (n <= 0 && (action == IN_CONFIRM || action == IN_A)) {
-        audio_play(SND_ENTER);
-        app_open_text(app, TEXT_ROOT, 0, "添加游戏目录", "",
-                      "输入 ROM 根目录路径，例如 ~/ROMs 或 /Volumes/Games");
+    if (action == IN_LEFT || action == IN_RIGHT) {
+        int dir = action == IN_LEFT ? -1 : 1;
+        app->home_focus = (app->home_focus + dir + 4) % 4;
+        audio_play(SND_NAV);
+        app_rebuild(app);
         return;
     }
-    if (n > 0) {
-        int cols = app->layout.home_cols > 0 ? app->layout.home_cols : 4;
-        int target = app->home_focus;
-        if (action == IN_LEFT && target % cols > 0) target--;
-        else if (action == IN_RIGHT && (target % cols) < cols - 1 && target + 1 < n) target++;
-        else if (action == IN_UP && target >= cols) target -= cols;
-        else if (action == IN_DOWN) {
-            if (target + cols < n) target += cols;
-            else if (target < n - 1) target = n - 1;
-        } else if (action == IN_LT) target -= per_page;
-        else if (action == IN_RT) target += per_page;
-        if (target < 0) target = 0;
-        if (target >= n) target = n - 1;
-        if (target != app->home_focus) {
-            app->home_focus = target;
-            audio_play(SND_NAV);
-            ui_update_home(app);
+    if (action == IN_CONFIRM || action == IN_A) {
+        if (app->home_focus == 1 || app->home_focus == 2) {
+            ui_toast(app, "这个平台暂未收录");
+            audio_play(SND_BACK);
             return;
         }
+        app->museum_platform = app->home_focus;
+        app->museum_game = app->museum_last_game >= 0 ? app->museum_last_game : 0;
+        app->museum_last_game = app->museum_game;
+        backend_museum_reset_view(&app->backend);
+        /* A enters the new reference-style shelf hall.  The classic hall is
+         * still available from Start -> 旧展厅. */
+        app->museum_shelf_tab = 3; /* 全部 */
+        backend_museum_set_filter(&app->backend, TAIJI_MUM_FILTER_ALL, "");
+        app_goto_screen(app, SCREEN_MUSEUM_SHELF);
+        audio_play(SND_ENTER);
+        return;
     }
-    if (action == IN_CONFIRM || action == IN_A) {
-        Collection cols[128];
-        int n2 = app_collections(app, cols, 128);
-        if (app->home_focus >= 0 && app->home_focus < n2) {
-            app_enter_collection(app, cols[app->home_focus].id);
+    if (action == IN_CANCEL || action == IN_B) {
+        audio_play(SND_BACK);
+        return;
+    }
+    if (action == IN_X) {
+        /* 继续: continue the last played/selected cartridge in the classic
+         * hall.  The hall always shows the whole catalog, so validate the
+         * remembered index against that list. */
+        backend_museum_set_filter(&app->backend, TAIJI_MUM_FILTER_ALL, "");
+        const int count = backend_museum_game_count(&app->backend);
+        if (app->museum_last_game >= 0 && app->museum_last_game < count) {
+            int platform = app->home_focus;
+            if (platform < 0 || platform > 3 || platform == 1 || platform == 2)
+                platform = 0;
+            app->museum_platform = platform;
+            const int wanted = app->museum_last_game;
+            backend_museum_reset_view(&app->backend);
+            app_goto_screen(app, SCREEN_MUSEUM_HALL);
+            /* app_goto_screen() resets a hall visit to the first game; 继续
+             * must land on the remembered cartridge instead. */
+            app->museum_game = wanted;
+            app->museum_last_game = wanted;
+            backend_museum_select(&app->backend, wanted);
+            app_rebuild(app);
             audio_play(SND_ENTER);
+        } else {
+            audio_play(SND_BACK);
         }
-    } else if (action == IN_X) {
-        app->modal = MODAL_SEARCH;
-        app->search_buf[0] = '\0';
-        app->search_focus = 0;
-        ui_set_input_active(true);
-        ui_build_modal(app);
-    } else if (action == IN_Y || action == IN_START) {
-        app->modal = MODAL_MENU;
-        app->menu_focus = 0;
-        ui_build_modal(app);
-    } else if (action == IN_SELECT) {
+        return;
+    }
+    if (action == IN_Y) {
+        app->museum_layout = (app->museum_layout + 1) % 3;
+        backend_museum_set_layout(&app->backend, app->museum_layout);
+        audio_play(SND_NAV);
+        app_rebuild(app);
+        return;
+    }
+    if (action == IN_LB) switch_tab(app, -1);
+    else if (action == IN_RB) switch_tab(app, 1);
+    else if (action == IN_SELECT) {
         app->modal = MODAL_HELP;
         ui_build_modal(app);
-    } else if (action == IN_LB) switch_tab(app, -1);
+    } else if (action == IN_START) {
+        museum_open_start_menu(app);
+    }
+}
+
+static void input_museum_detail(App *app, InputAction action);
+
+/* ── Museum detail overlay + version cycling ──────────────────────────────
+ * The detail page is a flag inside the shelf/hall screens, not a screen of
+ * its own: it shares the live 3D stage and the same museum_game/version
+ * state. */
+
+/* Media viewer pages, in order: screenshot, cart label, box front.  The mask
+ * comes from the pack index (MUSEUM_MEDIA_*). */
+static int museum_media_page_count(int mask)
+{
+    return ((mask & MUSEUM_MEDIA_SCREENSHOT) ? 1 : 0) +
+           ((mask & MUSEUM_MEDIA_LABEL) ? 1 : 0) +
+           ((mask & MUSEUM_MEDIA_BOX_FRONT) ? 1 : 0);
+}
+
+static void museum_media_close(App *app)
+{
+    if (!app || !app->museum_media) return;
+    app->museum_media = 0;
+    app->museum_media_page = 0;
+    audio_play(SND_BACK);
+    app_rebuild(app);
+}
+
+static void museum_media_open(App *app)
+{
+    const int mask = backend_museum_game_media_mask(&app->backend, app->museum_game);
+    if (!(mask & MUSEUM_MEDIA_SCREENSHOT)) {
+        /* No screenshots: Y is not advertised and does nothing. */
+        audio_play(SND_BACK);
+        return;
+    }
+    app->museum_media = 1;
+    app->museum_media_page = 0;
+    audio_play(SND_ENTER);
+    app_rebuild(app);
+}
+
+static void input_museum_media(App *app, InputAction action)
+{
+    if (action == IN_CANCEL || action == IN_B) {
+        museum_media_close(app);
+        return;
+    }
+    int dir = 0;
+    if (action == IN_LB || action == IN_LEFT) dir = -1;
+    else if (action == IN_RB || action == IN_RIGHT) dir = 1;
+    if (!dir) return;
+    const int mask = backend_museum_game_media_mask(&app->backend, app->museum_game);
+    const int pages = museum_media_page_count(mask);
+    if (pages <= 1) {
+        audio_play(SND_BACK);
+        return;
+    }
+    int next = (app->museum_media_page + dir) % pages;
+    if (next < 0) next += pages;
+    app->museum_media_page = next;
+    audio_play(SND_NAV);
+    app_rebuild(app);
+}
+
+/* ── Catalog ↔ library mapping for the A key ─────────────────────────────
+ * Normalise both sides to lower-case ASCII alphanumerics plus raw UTF-8
+ * bytes, dropping punctuation/spaces, then compare the catalog's zh/en/
+ * original titles with the library display name, pretty ROM name and ROM
+ * basename.  Matches (and misses) are cached per catalog id until the
+ * library size changes. */
+static void museum_match_key(const char *s, char *out, size_t cap)
+{
+    if (!out || cap == 0) return;
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; ++p) {
+        if (o + 1 >= cap) break;
+        const unsigned char c = *p;
+        if (c >= 0x80) {
+            out[o++] = (char)c;
+        } else if (c >= 'a' && c <= 'z') {
+            out[o++] = (char)c;
+        } else if (c >= 'A' && c <= 'Z') {
+            out[o++] = (char)(c - 'A' + 'a');
+        } else if (c >= '0' && c <= '9') {
+            out[o++] = (char)c;
+        }
+    }
+    out[o] = '\0';
+}
+
+static bool museum_match_eq(const char *a, const char *b)
+{
+    return a && b && a[0] && b[0] && strcmp(a, b) == 0;
+}
+
+static Game *museum_rom_lookup(App *app, const MuseumGameDetail *d)
+{
+    if (!app || !d) return NULL;
+    const int lib_count = app->library.game_count;
+    int slot = -1;
+    for (int i = 0; i < app->museum_rom_cache_count; ++i) {
+        if (app->museum_rom_cache[i].catalog_id == d->id) { slot = i; break; }
+    }
+    if (slot >= 0 && app->museum_rom_cache[slot].library_count == lib_count) {
+        if (!app->museum_rom_cache[slot].matched) return NULL;
+        Game *cached = library_find_game(&app->library,
+                                         app->museum_rom_cache[slot].game_id);
+        if (cached) return cached;
+        /* The cached id vanished: fall through and recompute. */
+    }
+
+    char catalog_keys[3][512];
+    int catalog_count = 0;
+    const char *src[3] = {d->title, d->title_en, d->original_name};
+    for (int i = 0; i < 3; ++i) {
+        if (!src[i] || !src[i][0]) continue;
+        museum_match_key(src[i], catalog_keys[catalog_count], sizeof(catalog_keys[0]));
+        if (catalog_keys[catalog_count][0]) catalog_count++;
+    }
+
+    Game *match = NULL;
+    if (catalog_count > 0) {
+        for (int gi = 0; gi < lib_count && !match; ++gi) {
+            Game *g = &app->library.games[gi];
+            if (!g->name && !g->rom_path) continue;
+            char lib_keys[3][512];
+            int lib_n = 0;
+            museum_match_key(g->name, lib_keys[lib_n], sizeof(lib_keys[0]));
+            if (lib_keys[lib_n][0]) lib_n++;
+            if (g->rom_path && g->rom_path[0]) {
+                museum_match_key(path_basename(g->rom_path), lib_keys[lib_n],
+                                 sizeof(lib_keys[0]));
+                if (lib_keys[lib_n][0]) lib_n++;
+                char *pretty = pretty_rom_name(g->rom_path);
+                museum_match_key(pretty, lib_keys[lib_n], sizeof(lib_keys[0]));
+                free(pretty);
+                if (lib_keys[lib_n][0]) lib_n++;
+            }
+            for (int ci = 0; ci < catalog_count && !match; ++ci) {
+                for (int li = 0; li < lib_n; ++li) {
+                    if (museum_match_eq(catalog_keys[ci], lib_keys[li])) {
+                        match = g;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if (slot < 0) {
+        if (app->museum_rom_cache_count < MUSEUM_ROM_CACHE_MAX)
+            slot = app->museum_rom_cache_count++;
+        else
+            slot = (int)(d->id % MUSEUM_ROM_CACHE_MAX);
+    }
+    MuseumRomCacheEntry *e = &app->museum_rom_cache[slot];
+    e->catalog_id = d->id;
+    e->matched = match ? 1 : 0;
+    e->library_count = lib_count;
+    e->game_id[0] = '\0';
+    if (match) snprintf(e->game_id, sizeof(e->game_id), "%s", match->id ? match->id : "");
+    return match;
+}
+
+int app_museum_detail_rom_state(App *app)
+{
+    if (!app || !app->museum_detail) return 0;
+    MuseumGameDetail d;
+    if (!backend_museum_game_detail(&app->backend, app->museum_game, &d)) return 0;
+    Game *g = museum_rom_lookup(app, &d);
+    if (!g) return 0;
+    const bool played = g->play_seconds > 0 || g->play_count > 0 || g->last_played > 0;
+    return played ? 2 : 1;
+}
+
+static void museum_detail_launch(App *app)
+{
+    MuseumGameDetail d;
+    if (!backend_museum_game_detail(&app->backend, app->museum_game, &d)) {
+        audio_play(SND_BACK);
+        return;
+    }
+    Game *g = museum_rom_lookup(app, &d);
+    if (!g) {
+        ui_toast(app, "未找到对应的 ROM");
+        audio_play(SND_BACK);
+        return;
+    }
+    /* Close the overlay first so the launcher / core picker lands on the
+     * shelf exactly like a normal library launch. */
+    app->museum_detail = 0;
+    app->museum_media = 0;
+    app->museum_media_page = 0;
+    app_rebuild(app);
+    app_launch_game(app, g);
+}
+
+static void museum_detail_toggle_favorite(App *app)
+{
+    const int count = backend_museum_game_count(&app->backend);
+    if (count <= 0) {
+        audio_play(SND_BACK);
+        return;
+    }
+    const int added = backend_museum_game_toggle_favorite(&app->backend,
+                                                          app->museum_game);
+    if (added < 0) {
+        audio_play(SND_BACK);
+        return;
+    }
+    ui_toast(app, added ? "已加入收藏" : "已取消收藏");
+    audio_play(added ? SND_ENTER : SND_NAV);
+    app_rebuild(app);
+}
+
+/* LB/RB in the detail overlay: walk the current display list (全部/收藏/最近
+ * on the shelf, the whole library in the classic hall) with wrap-around. */
+static void museum_detail_page(App *app, int dir)
+{
+    const int count = backend_museum_game_count(&app->backend);
+    if (count <= 1) {
+        audio_play(SND_BACK);
+        return;
+    }
+    int next = (app->museum_game + dir) % count;
+    if (next < 0) next += count;
+    app->museum_game = next;
+    app->museum_last_game = next;
+    app->museum_media = 0;
+    app->museum_media_page = 0;
+    app->museum_version = 0;
+    backend_museum_select(&app->backend, next);
+    backend_museum_set_version(&app->backend, 0);
+    audio_play(SND_NAV);
+    app_rebuild(app);
+}
+
+static void museum_detail_open(App *app)
+{
+    if (!app || app->museum_detail) return;
+    if (backend_museum_game_count(&app->backend) <= 0) {
+        audio_play(SND_BACK);
+        return;
+    }
+    app->museum_detail = 1;
+    app->museum_media = 0;
+    app->museum_media_page = 0;
+    audio_play(SND_ENTER);
+    app_rebuild(app);
+}
+
+static void museum_detail_close(App *app)
+{
+    if (!app || !app->museum_detail) return;
+    app->museum_detail = 0;
+    app->museum_media = 0;
+    app->museum_media_page = 0;
+    audio_play(SND_BACK);
+    app_rebuild(app);
+}
+
+/* LT/RT: cycle the selected game's versions.  A single-version game (or a
+ * non-cartridge tab) denies without rebuilding. */
+static void museum_cycle_version(App *app, int dir)
+{
+    const int count = backend_museum_game_count(&app->backend);
+    if (count <= 0) {
+        audio_play(SND_BACK);
+        return;
+    }
+    const int n = backend_museum_version_count(&app->backend, app->museum_game);
+    if (n < 2) {
+        audio_play(SND_BACK);
+        return;
+    }
+    const int next = backend_museum_cycle_version(&app->backend, app->museum_game, dir);
+    app->museum_version = next < 0 ? 0 : next;
+    audio_play(SND_NAV);
+    app_rebuild(app);
+}
+
+static void input_museum_detail(App *app, InputAction action)
+{
+    if (app->museum_media) {
+        input_museum_media(app, action);
+        return;
+    }
+    if (action == IN_CANCEL || action == IN_B) {
+        museum_detail_close(app);
+        return;
+    }
+    if (action == IN_START) {
+        museum_open_start_menu(app);
+        return;
+    }
+    if (action == IN_LT) {
+        museum_cycle_version(app, -1);
+        return;
+    }
+    if (action == IN_RT) {
+        museum_cycle_version(app, 1);
+        return;
+    }
+    if (action == IN_LB) {
+        museum_detail_page(app, -1);
+        return;
+    }
+    if (action == IN_RB) {
+        museum_detail_page(app, 1);
+        return;
+    }
+    if (action == IN_Y) {
+        museum_media_open(app);
+        return;
+    }
+    if (action == IN_CONFIRM || action == IN_A) {
+        museum_detail_launch(app);
+        return;
+    }
+    if (action == IN_X) {
+        museum_detail_toggle_favorite(app);
+        return;
+    }
+    /* No other key is drawn in the detail footer; swallow them rather than
+     * letting others leak into the shelf behind the overlay. */
+}
+
+static void input_museum_hall(App *app, InputAction action)
+{
+    if (app->museum_detail) {
+        input_museum_detail(app, action);
+        return;
+    }
+    if (action == IN_CANCEL || action == IN_B) {
+        app_goto_screen(app, SCREEN_HOME);
+        audio_play(SND_BACK);
+        return;
+    }
+    if (action == IN_UP || action == IN_DOWN ||
+        action == IN_LEFT || action == IN_RIGHT) {
+        int count = backend_museum_game_count(&app->backend);
+        if (count > 0) {
+            /* Reference: left/right step one cart, up/down jump ten. */
+            int step = (action == IN_UP || action == IN_DOWN) ? 10 : 1;
+            int dir = (action == IN_LEFT || action == IN_UP) ? -1 : 1;
+            int next = app->museum_game + dir * step;
+            while (next < 0) next += count;
+            while (next >= count) next -= count;
+            app->museum_game = next;
+            app->museum_last_game = next;
+            backend_museum_select(&app->backend, app->museum_game);
+            audio_play(SND_NAV);
+            app_rebuild(app);
+        }
+        return;
+    }
+    if (action == IN_CONFIRM || action == IN_A) {
+        museum_detail_open(app);
+        return;
+    }
+    if (action == IN_START) {
+        museum_open_start_menu(app);
+        return;
+    }
+    if (action == IN_Y) {
+        app->museum_layout = (app->museum_layout + 1) % 3;
+        backend_museum_set_layout(&app->backend, app->museum_layout);
+        audio_play(SND_NAV);
+        app_rebuild(app);
+        return;
+    }
+    if (action == IN_LT) {
+        museum_cycle_version(app, -1);
+        return;
+    }
+    if (action == IN_RT) {
+        museum_cycle_version(app, 1);
+        return;
+    }
+    if (action == IN_LB) switch_tab(app, -1);
+    else if (action == IN_RB) switch_tab(app, 1);
+}
+
+static void museum_switch_series(App *app, int dir)
+{
+    Backend *b = &app->backend;
+    int total = backend_museum_filter_value_count(b, TAIJI_MUM_FILTER_SERIES);
+    if (total <= 0) return;
+    int cur = -1;
+    char value[96] = "";
+    for (int i = 0; i < total; ++i) {
+        if (!backend_museum_filter_value_at(b, TAIJI_MUM_FILTER_SERIES, i, value,
+                                            sizeof(value), NULL))
+            continue;
+        if (strcmp(value, app->museum_shelf_series) == 0) {
+            cur = i;
+            break;
+        }
+    }
+    if (cur < 0) cur = 0;
+    int next = (cur + dir) % total;
+    if (next < 0) next += total;
+    if (!backend_museum_filter_value_at(b, TAIJI_MUM_FILTER_SERIES, next, value,
+                                        sizeof(value), NULL))
+        return;
+    app_museum_shelf_set_value(app, value);
+    app->museum_game = 0;
+    app->museum_last_game = 0;
+    app->museum_shelf_trans_dir = dir >= 0 ? 1 : -1;
+    app->museum_shelf_trans_kind = TAIJI_SHELF_TRANS_ROW;
+    app_rebuild(app);
+    audio_play(SND_NAV);
+}
+
+static int museum_genre_value_cmp(const void *a, const void *b)
+{
+    const char *sa = (const char *)a;
+    const char *sb = (const char *)b;
+    if (museum_genre_before(sa, sb)) return -1;
+    if (museum_genre_before(sb, sa)) return 1;
+    return 0;
+}
+
+/* Genre hall pager: unlike the facet picker (most common first), walk the
+ * genre list in the reference's order: 动作, 平台, 冒险, ... */
+static void museum_switch_genre(App *app, int dir)
+{
+    Backend *b = &app->backend;
+    int total = backend_museum_filter_value_count(b, TAIJI_MUM_FILTER_GENRE);
+    if (total <= 0) return;
+    if (total > 64) total = 64;
+    char values[64][96];
+    for (int i = 0; i < total; ++i)
+        backend_museum_filter_value_at(b, TAIJI_MUM_FILTER_GENRE, i, values[i],
+                                       sizeof(values[i]), NULL);
+    qsort(values, (size_t)total, sizeof(values[0]), museum_genre_value_cmp);
+    int cur = 0;
+    for (int i = 0; i < total; ++i) {
+        if (strcmp(values[i], app->museum_shelf_genre) == 0) {
+            cur = i;
+            break;
+        }
+    }
+    int next = (cur + dir) % total;
+    if (next < 0) next += total;
+    app_museum_shelf_set_value(app, values[next]);
+    app->museum_game = 0;
+    app->museum_last_game = 0;
+    app->museum_shelf_trans_dir = dir >= 0 ? 1 : -1;
+    app->museum_shelf_trans_kind = TAIJI_SHELF_TRANS_ROW;
+    app_rebuild(app);
+    audio_play(SND_NAV);
+}
+
+/* Publisher hall pager: walk the facet list (most common first), which is the
+ * same order the picker and the 厂商展馆 N/M counter use. */
+static void museum_switch_publisher(App *app, int dir)
+{
+    Backend *b = &app->backend;
+    int total = backend_museum_filter_value_count(b, TAIJI_MUM_FILTER_PUBLISHER);
+    if (total <= 0) return;
+    int cur = -1;
+    char value[96] = "";
+    for (int i = 0; i < total; ++i) {
+        if (!backend_museum_filter_value_at(b, TAIJI_MUM_FILTER_PUBLISHER, i, value,
+                                            sizeof(value), NULL))
+            continue;
+        if (strcmp(value, app->museum_shelf_publisher) == 0) {
+            cur = i;
+            break;
+        }
+    }
+    if (cur < 0) cur = 0;
+    int next = (cur + dir) % total;
+    if (next < 0) next += total;
+    if (!backend_museum_filter_value_at(b, TAIJI_MUM_FILTER_PUBLISHER, next, value,
+                                        sizeof(value), NULL))
+        return;
+    app_museum_shelf_set_value(app, value);
+    app->museum_game = 0;
+    app->museum_last_game = 0;
+    app->museum_shelf_trans_dir = dir >= 0 ? 1 : -1;
+    app->museum_shelf_trans_kind = TAIJI_SHELF_TRANS_ROW;
+    app_rebuild(app);
+    audio_play(SND_NAV);
+}
+
+/* LB / RB on the shelf: walk the six category tabs only.  Routed here from both
+ * the real shoulder buttons (on_backend_input -> app_input) and the
+ * TAIJI_TEST_CMDS lb/rb tokens (app_test_tokens -> app_input), and reached a
+ * second time from input_museum_shelf() so neither path can fall through to
+ * switch_tab(). */
+static void input_museum_shelf(App *app, InputAction action)
+{
+    if (app->museum_detail) {
+        input_museum_detail(app, action);
+        return;
+    }
+    if (action == IN_CANCEL || action == IN_B) {
+        app_goto_screen(app, SCREEN_HOME);
+        audio_play(SND_BACK);
+        return;
+    }
+    if (action == IN_LB || action == IN_RB) {
+        museum_shelf_step_tab(app, action == IN_RB ? 1 : -1);
+        audio_play(SND_NAV);
+        return;
+    }
+    if (action == IN_LEFT || action == IN_RIGHT) {
+        int dir = action == IN_LEFT ? -1 : 1;
+        if (app->museum_shelf_tab == 0) {
+            museum_switch_series(app, dir);
+            return;
+        }
+        if (app->museum_shelf_tab == 1) {
+            museum_switch_genre(app, dir);
+            return;
+        }
+        if (app->museum_shelf_tab == 2) {
+            museum_switch_publisher(app, dir);
+            return;
+        }
+        int count = backend_museum_game_count(&app->backend);
+        if (count > 0) {
+            int next = app->museum_game + dir;
+            while (next < 0) next += count;
+            while (next >= count) next -= count;
+            app->museum_game = next;
+            app->museum_last_game = next;
+            backend_museum_select(&app->backend, next);
+            app->museum_shelf_trans_dir = dir;
+            app->museum_shelf_trans_kind = TAIJI_SHELF_TRANS_ROW;
+            audio_play(SND_NAV);
+            app_rebuild(app);
+        }
+        return;
+    }
+    if (action == IN_CONFIRM || action == IN_A) {
+        /* Series / genre / publisher tabs open a value picker; the cartridge
+         * tabs (全部 / 收藏 / 最近) open the detail page. */
+        int tab = app->museum_shelf_tab;
+        if (tab >= 0 && tab <= 2) {
+            const char *title = tab == 0 ? "选择系列"
+                              : tab == 1 ? "选择类型"
+                                         : "选择厂商";
+            app_open_choice(app, CHOICE_MUSEUM_FILTER, title);
+            audio_play(SND_ENTER);
+            return;
+        }
+        museum_detail_open(app);
+        return;
+    }
+    if (action == IN_X) {
+        /* X toggles a catalog favourite on 全部, and removes one on 收藏.
+         * The set lives in the 3D core's catalogue store and is persisted to
+         * the config directory, so it survives a restart. */
+        const int tab = app->museum_shelf_tab;
+        if (tab == 3 || tab == 4) {
+            const int count = backend_museum_game_count(&app->backend);
+            if (count > 0) {
+                const int added = backend_museum_game_toggle_favorite(&app->backend,
+                                                                      app->museum_game);
+                if (added >= 0) {
+                    ui_toast(app, added ? "已加入收藏" : "已取消收藏");
+                    audio_play(added ? SND_ENTER : SND_NAV);
+                    app_rebuild(app);
+                }
+            } else {
+                audio_play(SND_BACK);
+            }
+        }
+        return;
+    }
+    if (action == IN_START) {
+        museum_open_start_menu(app);
+        return;
+    }
+    if (action == IN_LT || action == IN_RT) {
+        /* Category halls are not cartridges: version cycling denies there. */
+        if (app->museum_shelf_tab <= 2) {
+            audio_play(SND_BACK);
+            return;
+        }
+        museum_cycle_version(app, action == IN_LT ? -1 : 1);
+        return;
+    }
+    /* LB / RB belong to the shelf's category tabs, not the global nav. */
+}
+
+void app_museum_menu_activate(App *app)
+{
+    if (!app) return;
+    if (app->museum_menu_focus == 0) {
+        app->museum_settings_focus = 0;
+        app_goto_screen(app, SCREEN_MUSEUM_SETTINGS);
+        audio_play(SND_ENTER);
+    } else if (app->museum_menu_focus == 1) {
+        app_goto_screen(app, SCREEN_MUSEUM_SYNC);
+        audio_play(SND_ENTER);
+    } else {
+        /* Port-only row: open the classic exhibit hall, which used to hide
+         * behind R2.  The hall always shows the whole library, so drop any
+         * shelf category filter first. */
+        backend_museum_set_filter(&app->backend, TAIJI_MUM_FILTER_ALL, "");
+        app_goto_screen(app, SCREEN_MUSEUM_HALL);
+        audio_play(SND_ENTER);
+    }
+}
+
+void app_museum_settings_activate(App *app)
+{
+    if (!app) return;
+    int cat = 5, row = 0;
+    switch (app->museum_settings_focus) {
+        case 0: cat = 1; break;          /* emulator */
+        case 1: cat = 2; row = 1; break; /* appearance -> theme */
+        case 2: cat = 5; row = 3; break; /* interface -> language */
+        case 3: cat = 0; break;          /* rom folders */
+        case 4: cat = 5; row = 8; break; /* media pack */
+        case 5:                          /* saves & data */
+            app->modal = MODAL_HELP;
+            app->museum_help_topic = MUSEUM_HELP_SAVES;
+            ui_build_modal(app);
+            return;
+        case 6: cat = 5; row = 4; break; /* about & licences */
+    }
+    app->museum_help_topic = MUSEUM_HELP_NONE;
+    app->settings_cat = cat;
+    app->settings_row = row;
+    app->settings_page = 0;
+    app->settings_on_rail = false;
+    app->settings_about = false;
+    app->settings_license = false;
+    app_goto_screen(app, SCREEN_SETTINGS);
+    app->settings_from_museum = true;
+    /* app_goto_screen() puts the rail in focus; land on the row instead. */
+    app->settings_on_rail = false;
+    app->settings_row = row;
+    app_rebuild(app);
+    audio_play(SND_ENTER);
+}
+
+static void input_museum_sync(App *app, InputAction action)
+{
+    MuseumSyncSnapshot s;
+    museum_sync_snapshot(&s);
+    if (action == IN_LB) { switch_tab(app, -1); return; }
+    if (action == IN_RB) { switch_tab(app, 1); return; }
+    if (action == IN_START) {
+        app_goto_screen(app, SCREEN_MUSEUM_MENU);
+        audio_play(SND_BACK);
+        return;
+    }
+    switch (s.phase) {
+        case MUSEUM_SYNC_SEARCHING:
+            if (action == IN_UP || action == IN_DOWN) {
+                if (s.peer_count > 0) {
+                    museum_sync_select(action == IN_DOWN ? 1 : -1);
+                    audio_play(SND_NAV);
+                }
+                return;
+            }
+            if (action == IN_CONFIRM || action == IN_A) {
+                if (s.peer_count > 0) museum_sync_connect();
+                else audio_play(SND_BACK);
+                return;
+            }
+            if (action == IN_Y) {
+                museum_sync_stop();
+                museum_sync_start(app);
+                audio_play(SND_NAV);
+                return;
+            }
+            if (action == IN_CANCEL || action == IN_B) {
+                app_goto_screen(app, SCREEN_MUSEUM_MENU);
+                audio_play(SND_BACK);
+            }
+            return;
+        case MUSEUM_SYNC_PAIRING:
+            if (action == IN_CONFIRM || action == IN_A) museum_sync_confirm();
+            else if (action == IN_CANCEL || action == IN_B) {
+                app_goto_screen(app, SCREEN_MUSEUM_MENU);
+                audio_play(SND_BACK);
+            }
+            return;
+        case MUSEUM_SYNC_REVIEW:
+            if (action == IN_CONFIRM || action == IN_A) museum_sync_begin();
+            else if (action == IN_CANCEL || action == IN_B) {
+                app_goto_screen(app, SCREEN_MUSEUM_MENU);
+                audio_play(SND_BACK);
+            }
+            return;
+        case MUSEUM_SYNC_TRANSFER:
+            if (action == IN_CANCEL || action == IN_B) {
+                app_goto_screen(app, SCREEN_MUSEUM_MENU);
+                audio_play(SND_BACK);
+            }
+            return;
+        case MUSEUM_SYNC_DONE:
+        case MUSEUM_SYNC_ERROR:
+        case MUSEUM_SYNC_IDLE:
+        default:
+            if (action == IN_CONFIRM || action == IN_A ||
+                action == IN_CANCEL || action == IN_B) {
+                app_goto_screen(app, SCREEN_MUSEUM_MENU);
+                audio_play(SND_BACK);
+            }
+            return;
+    }
+}
+
+static void input_museum_menu(App *app, InputAction action)
+{
+    if (action == IN_UP || action == IN_DOWN) {
+        app->museum_menu_focus =
+            (app->museum_menu_focus + (action == IN_DOWN ? 1 : 2)) % 3;
+        audio_play(SND_NAV);
+        ui_update_museum_selection(app);
+        return;
+    }
+    if (action == IN_CANCEL || action == IN_B) {
+        Screen back = app->museum_menu_return;
+        if (back != SCREEN_HOME && back != SCREEN_MUSEUM_HALL &&
+            back != SCREEN_MUSEUM_SHELF)
+            back = SCREEN_HOME;
+        app_goto_screen(app, back);
+        audio_play(SND_BACK);
+        return;
+    }
+    if (action == IN_CONFIRM || action == IN_A) {
+        app_museum_menu_activate(app);
+        return;
+    }
+    if (action == IN_LB) switch_tab(app, -1);
+    else if (action == IN_RB) switch_tab(app, 1);
+}
+
+static void input_museum_settings(App *app, InputAction action)
+{
+    if (action == IN_UP || action == IN_DOWN) {
+        app->museum_settings_focus =
+            (app->museum_settings_focus + (action == IN_DOWN ? 1 : 6)) % 7;
+        audio_play(SND_NAV);
+        ui_update_museum_selection(app);
+        return;
+    }
+    if (action == IN_CANCEL || action == IN_B) {
+        app_goto_screen(app, SCREEN_MUSEUM_MENU);
+        audio_play(SND_BACK);
+        return;
+    }
+    if (action == IN_START) {
+        app_goto_screen(app, SCREEN_HOME);
+        audio_play(SND_BACK);
+        return;
+    }
+    if (action == IN_CONFIRM || action == IN_A) {
+        app_museum_settings_activate(app);
+        return;
+    }
+    if (action == IN_LB) switch_tab(app, -1);
     else if (action == IN_RB) switch_tab(app, 1);
 }
 
@@ -4749,6 +5994,7 @@ static void modal_app_input(App *app, InputAction action)
 static void input_settings(App *app, InputAction action)
 {
     if (app->settings_license) {
+        lv_obj_t *body = app->ui.settings_license_body;
         if (action == IN_CANCEL || action == IN_B) {
             app->settings_license = false;
             app->settings_on_rail = false;
@@ -4756,26 +6002,31 @@ static void input_settings(App *app, InputAction action)
             app_rebuild(app);
             audio_play(SND_BACK);
         } else if (action == IN_UP) {
-            if (app->ui.settings_license_body)
-                lv_obj_scroll_by(app->ui.settings_license_body, 0, -48, LV_ANIM_ON);
+            if (body) lv_obj_scroll_by(body, 0, -48, LV_ANIM_ON);
         } else if (action == IN_DOWN) {
-            if (app->ui.settings_license_body)
-                lv_obj_scroll_by(app->ui.settings_license_body, 0, 48, LV_ANIM_ON);
+            if (body) lv_obj_scroll_by(body, 0, 48, LV_ANIM_ON);
         } else if (action == IN_LEFT) {
-            if (app->ui.settings_license_body)
-                lv_obj_scroll_by(app->ui.settings_license_body, 0, -180, LV_ANIM_ON);
+            if (body) lv_obj_scroll_by(body, 0, -180, LV_ANIM_ON);
         } else if (action == IN_RIGHT) {
-            if (app->ui.settings_license_body)
-                lv_obj_scroll_by(app->ui.settings_license_body, 0, 180, LV_ANIM_ON);
+            if (body) lv_obj_scroll_by(body, 0, 180, LV_ANIM_ON);
         }
         return;
     }
     if (app->settings_about) {
+        lv_obj_t *body = app->ui.settings_about_body;
         if (action == IN_CANCEL || action == IN_B) {
             app->settings_about = false;
             app->settings_on_rail = false;
             app_rebuild(app);
             audio_play(SND_BACK);
+        } else if (action == IN_UP) {
+            if (body) lv_obj_scroll_by(body, 0, -48, LV_ANIM_ON);
+        } else if (action == IN_DOWN) {
+            if (body) lv_obj_scroll_by(body, 0, 48, LV_ANIM_ON);
+        } else if (action == IN_LEFT) {
+            if (body) lv_obj_scroll_by(body, 0, -180, LV_ANIM_ON);
+        } else if (action == IN_RIGHT) {
+            if (body) lv_obj_scroll_by(body, 0, 180, LV_ANIM_ON);
         }
         return;
     }
@@ -4796,7 +6047,13 @@ static void input_settings(App *app, InputAction action)
         else if (action == IN_CONFIRM || action == IN_A || action == IN_RIGHT) {
             if (total > 0) { app->settings_on_rail = false; app->settings_row = 0; ui_update_settings(app); audio_play(SND_NAV_STRONG); }
         } else if (action == IN_CANCEL || action == IN_B) {
-            audio_play(SND_BACK);
+            if (app->settings_from_museum) {
+                app->settings_from_museum = false;
+                app_goto_screen(app, SCREEN_MUSEUM_SETTINGS);
+                audio_play(SND_BACK);
+            } else {
+                audio_play(SND_BACK);
+            }
         } else if (action == IN_Y || action == IN_START) {
             app->modal = MODAL_MENU;
             app->menu_focus = 0;
@@ -5177,8 +6434,28 @@ void app_input(App *app, InputAction action, const char *text)
         return;
     }
     /* Shoulder buttons switch the top-level tabs on every screen, including
-     * the embedded file manager and the overview. */
+     * the embedded file manager and the overview.  The museum shelf owns them
+     * for its category tabs instead, and a shelf that is already sliding out
+     * for another tab swallows them: the nav must not take over mid-transition. */
     if (action == IN_LB || action == IN_RB) {
+        /* The detail overlay owns LB/RB for game paging (and the media viewer
+         * for asset paging), even on the shelf where they normally switch
+         * tabs. */
+        if (app->museum_detail &&
+            (app->screen == SCREEN_MUSEUM_SHELF ||
+             app->screen == SCREEN_MUSEUM_HALL)) {
+            input_museum_detail(app, action);
+            return;
+        }
+        if (app->screen == SCREEN_MUSEUM_SHELF) {
+            museum_shelf_step_tab(app, action == IN_LB ? -1 : 1);
+            audio_play(SND_NAV);
+            return;
+        }
+        if (app->museum_shelf_pending_tab >= 0 || app->museum_shelf_out_playing) {
+            app_museum_shelf_cancel_out(app);
+            return;
+        }
         int dir = action == IN_LB ? -1 : 1;
         taiji_debug_log("shoulder %s", dir < 0 ? "L" : "R");
         switch_tab(app, dir);
@@ -5203,6 +6480,11 @@ void app_input(App *app, InputAction action, const char *text)
     if (app->screen == SCREEN_FILES) { input_files(app, action); return; }
     if (app->screen == SCREEN_EDITOR) { editor_input(app, action, text); return; }
     if (app->screen == SCREEN_HOME) input_home(app, action);
+    else if (app->screen == SCREEN_MUSEUM_HALL) input_museum_hall(app, action);
+    else if (app->screen == SCREEN_MUSEUM_SHELF) input_museum_shelf(app, action);
+    else if (app->screen == SCREEN_MUSEUM_MENU) input_museum_menu(app, action);
+    else if (app->screen == SCREEN_MUSEUM_SETTINGS) input_museum_settings(app, action);
+    else if (app->screen == SCREEN_MUSEUM_SYNC) input_museum_sync(app, action);
     else if (app->screen == SCREEN_GAMES || app->screen == SCREEN_FAVORITES || app->screen == SCREEN_RECENT) input_games(app, action);
     else if (app->screen == SCREEN_APPS) input_apps(app, action);
     else input_settings(app, action);
@@ -5235,6 +6517,25 @@ static void app_test_tokens(App *app, const char *tokens)
             else if (strcmp(tok, "select") == 0) app_input(app, IN_SELECT, NULL);
             else if (strcmp(tok, "help") == 0) { app->modal = MODAL_HELP; ui_build_modal(app); }
             else if (strcmp(tok, "detail") == 0) { app->modal = MODAL_DETAIL; ui_build_modal(app); }
+            else if (strcmp(tok, "detailopen") == 0) museum_detail_open(app);
+            else if (strcmp(tok, "detailclose") == 0) museum_detail_close(app);
+            else if (strncmp(tok, "game:", 5) == 0) {
+                /* Deterministic capture hook: select a display-list index. */
+                int idx = atoi(tok + 5);
+                int count = backend_museum_game_count(&app->backend);
+                if (idx < 0) idx = 0;
+                if (count > 0 && idx >= count) idx = count - 1;
+                app->museum_game = idx;
+                app->museum_last_game = idx;
+                backend_museum_select(&app->backend, idx);
+                app->museum_version = backend_museum_version(&app->backend);
+                app_rebuild(app);
+            } else if (strncmp(tok, "version:", 8) == 0) {
+                int v = atoi(tok + 8);
+                backend_museum_set_version(&app->backend, v);
+                app->museum_version = backend_museum_version(&app->backend);
+                app_rebuild(app);
+            }
             else if (strcmp(tok, "control") == 0) app_open_control_center(app);
             else if (strcmp(tok, "power") == 0) app_open_power_menu(app);
             else if (strcmp(tok, "gamepad") == 0) { app->modal = MODAL_GAMEPAD; ui_build_modal(app); }
@@ -5268,6 +6569,82 @@ static void app_test_tokens(App *app, const char *tokens)
             }
             else if (strcmp(tok, "settings") == 0) app_goto_screen(app, SCREEN_SETTINGS);
             else if (strcmp(tok, "favorites") == 0) app_goto_screen(app, SCREEN_FAVORITES);
+            else if (strcmp(tok, "shelf") == 0) {
+                app->museum_platform = 0;
+                app->museum_game = 0;
+                app->museum_last_game = 0;
+                app->museum_detail = 0;
+                app->museum_media = 0;
+                app->museum_media_page = 0;
+                app->museum_version = 0;
+                backend_museum_set_version(&app->backend, 0);
+                app->museum_shelf_trans_kind =
+                    app->museum_shelf_tab != 3 ? TAIJI_SHELF_TRANS_TAB
+                                               : TAIJI_SHELF_TRANS_NONE;
+                app->museum_shelf_trans_dir = 1;
+                app_goto_screen(app, SCREEN_MUSEUM_SHELF);
+            } else if (strcmp(tok, "shelfall") == 0) {
+                /* Deterministic capture base: 全部, first game, no motion.
+                 * A queued tab switch from an earlier press would otherwise
+                 * commit after this reset and land on the wrong hall. */
+                app_museum_shelf_cancel_out(app);
+                app->museum_shelf_tab = 3;
+                app->museum_game = 0;
+                app->museum_last_game = 0;
+                app->museum_detail = 0;
+                app->museum_media = 0;
+                app->museum_media_page = 0;
+                app->museum_version = 0;
+                backend_museum_set_version(&app->backend, 0);
+                app->museum_shelf_series[0] = '\0';
+                app->museum_shelf_genre[0] = '\0';
+                app->museum_shelf_publisher[0] = '\0';
+                app->museum_shelf_trans_kind = TAIJI_SHELF_TRANS_NONE;
+                app->museum_shelf_trans_dir = 1;
+                if (app->screen == SCREEN_MUSEUM_SHELF) app_rebuild(app);
+                else app_goto_screen(app, SCREEN_MUSEUM_SHELF);
+            } else if (strncmp(tok, "series:", 7) == 0 || strncmp(tok, "genre:", 6) == 0 ||
+                       strncmp(tok, "publisher:", 10) == 0) {
+                const bool series = strncmp(tok, "series:", 7) == 0;
+                const bool genre = strncmp(tok, "genre:", 6) == 0;
+                const char *value = tok + (series ? 7 : genre ? 6 : 10);
+                const int want = series ? 0 : genre ? 1 : 2;
+                const bool show = app->screen == SCREEN_MUSEUM_SHELF;
+                if (show && app->museum_shelf_pending_tab < 0) {
+                    if (want == app->museum_shelf_tab) {
+                        /* Same tab, new facet: an ordinary list move. */
+                        app_museum_shelf_set_value(app, value);
+                        app->museum_game = 0;
+                        app->museum_last_game = 0;
+                        app->museum_shelf_trans_dir = 1;
+                        app->museum_shelf_trans_kind = TAIJI_SHELF_TRANS_ROW;
+                        app_rebuild(app);
+                    } else {
+                        /* A jump to another tab resolves like a tab switch,
+                         * out phase first.  select_tab() may defer the switch
+                         * until its overlay has slid out, so resolve the target
+                         * facet buffer from `want` and write it before the
+                         * switch: app_museum_shelf_set_value() keys off
+                         * museum_shelf_tab, which is still the old tab here. */
+                        char *dest = want == 0 ? app->museum_shelf_series
+                                    : want == 1 ? app->museum_shelf_genre
+                                                : app->museum_shelf_publisher;
+                        snprintf(dest, 96, "%s", value ? value : "");
+                        app_museum_shelf_select_tab(app, want);
+                        app->museum_game = 0;
+                        app->museum_last_game = 0;
+                    }
+                } else {
+                    app->museum_shelf_tab = want;
+                    app_museum_shelf_set_value(app, value);
+                    app->museum_game = 0;
+                    app->museum_last_game = 0;
+                    app->museum_shelf_trans_dir = 1;
+                    app->museum_shelf_trans_kind =
+                        show ? TAIJI_SHELF_TRANS_TAB : TAIJI_SHELF_TRANS_NONE;
+                    app_rebuild(app);
+                }
+            }
         }
         free(copy);
     }
@@ -5293,6 +6670,7 @@ void app_run(App *app)
         }
     }
 
+    museum_media_apply(app);
     system_status_poll(&app->sys);
     system_volume_poll(&app->sysvol);
     perf_poll(&app->perf);
@@ -5419,10 +6797,30 @@ void app_run(App *app)
                         ssize_t got = read(cfd, cb, want);
                         if (got > 0) {
                             cb[got] = 0;
+                            /* A read can split a line; keep the tail for the
+                             * next pass instead of acting on half a token. */
+                            size_t keep = 0;
+                            for (size_t k = 0; k < (size_t)got; ++k)
+                                if (cb[k] == '\n') keep = k + 1;
+                            static char linebuf[512];
+                            static size_t line_len;
+                            memcpy(linebuf + line_len, cb, keep);
+                            line_len += keep;
+                            cb[keep] = 0;
                             char *save2 = NULL;
-                            for (char *ln = strtok_r(cb, "\n", &save2); ln;
+                            char partial[512];
+                            size_t partial_len = (size_t)got - keep;
+                            if (partial_len >= sizeof(partial)) partial_len = 0;
+                            if (partial_len) memcpy(partial, cb + keep, partial_len);
+                            line_len = 0;
+                            for (char *ln = strtok_r(linebuf, "\n", &save2); ln;
                                  ln = strtok_r(NULL, "\n", &save2))
                                 app_test_tokens(app, ln);
+                            /* Keep the unterminated tail for the next read. */
+                            if (partial_len) {
+                                memcpy(linebuf, partial, partial_len);
+                                line_len = partial_len;
+                            }
                             cmd_off += got;
                         }
                     }
@@ -5430,6 +6828,9 @@ void app_run(App *app)
                 }
             }
         }
+        app_museum_shelf_poll(app);
+        museum_sync_poll(app);
+        if (app->screen == SCREEN_MUSEUM_SYNC) ui_update_museum_sync(app);
         app_scan_poll(app);
         app_desktop_scan_poll(app);
         sig_atomic_t volume_sig = g_volume_signal;
@@ -5444,6 +6845,7 @@ void app_run(App *app)
             if (app->oobe) ui_oobe_tick(app);
             app_refresh_runtime(app);
             app_files_poll(app);
+            museum_media_poll(app);
             if (app->screen == SCREEN_STORE) {
                 app_store_poll(app);
                 if (app->store_task_running) app_rebuild(app);

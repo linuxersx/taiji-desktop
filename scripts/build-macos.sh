@@ -2,11 +2,15 @@
 set -eu
 cd "$(dirname "$0")/.."
 if ! command -v cmake >/dev/null 2>&1; then
-  echo "缺少 cmake，请先执行：brew install cmake sdl2"
+  echo "缺少 cmake，请先执行：brew install cmake sdl2 sqlite libwebp"
   exit 1
 fi
 if ! pkg-config --exists sdl2; then
   echo "缺少 SDL2，请先执行：brew install sdl2"
+  exit 1
+fi
+if ! pkg-config --exists sqlite3 || ! pkg-config --exists libwebp; then
+  echo "缺少 sqlite/libwebp，请先执行：brew install sqlite libwebp"
   exit 1
 fi
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -17,6 +21,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp build/taiji "$APP/Contents/MacOS/taiji"
 cp -R build/assets "$APP/Contents/MacOS/assets"
+cp -R taiji-mum_assets "$APP/Contents/MacOS/taiji-mum"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -7,6 +7,8 @@
 #include <SDL.h>
 #include <lvgl.h>
 
+#include "museum_game_detail.h"
+
 typedef enum {
     IN_NONE = 0,
     IN_UP, IN_DOWN, IN_LEFT, IN_RIGHT,
@@ -64,6 +66,8 @@ struct Backend {
     void *input_userdata;
 
     uint32_t last_frame_ms;
+    int museum_mode;
+    int museum_index;
 };
 
 bool backend_init(Backend *b, int width, int height, BackendInputCb cb, void *userdata);
@@ -100,6 +104,97 @@ const char *backend_start_label(Backend *b);
 const char *backend_back_label(Backend *b);
 const char *backend_guide_label(Backend *b);
 const char *backend_layout_name(Backend *b);
+
+/* 0 = off, 1 = platform picker, 2 = exhibition hall. */
+void backend_museum_set(Backend *b, int mode, int index);
+
+int backend_museum_game_count(Backend *b);
+bool backend_museum_game_info(Backend *b, int index, char *title, size_t title_size,
+                              int *year, char *genre, size_t genre_size);
+void backend_museum_select(Backend *b, int index);
+void backend_museum_spin(Backend *b, float radians);
+void backend_museum_reset_view(Backend *b);
+void backend_museum_set_layout(Backend *b, int mode);
+void backend_museum_set_settings_mode(Backend *b, bool on);
+/* 0..1 dimming of the right-hand part of the scene behind the menu column. */
+void backend_museum_set_side_dim(Backend *b, float amount);
+void backend_museum_set_hide_satellites(Backend *b, bool on);
+void backend_museum_set_shelf_mode(Backend *b, bool on);
+/* Empty 收藏 / 最近 hall: keep the room and floor ring, hide the exhibit. */
+void backend_museum_set_shelf_empty(Backend *b, bool on);
+/* Override the scene accent for one page (收藏 uses the reference purple). */
+void backend_museum_set_accent(Backend *b, uint32_t accent, uint32_t accent2);
+void backend_museum_set_shelf_slot(Backend *b, int slot, const unsigned char *rgba,
+                                   int w, int h);
+void backend_museum_set_series_row(Backend *b, bool on, int count);
+void backend_museum_set_series_slot(Backend *b, int slot, const unsigned char *rgba,
+                                    int w, int h);
+void backend_museum_set_genre_row(Backend *b, bool on, const char *emblem,
+                                  const char *initial, int count);
+void backend_museum_set_genre_slot(Backend *b, int slot, const unsigned char *rgba,
+                                   int w, int h);
+void backend_museum_set_publisher_row(Backend *b, bool on, int count);
+void backend_museum_set_publisher_rack(Backend *b, int slot, const unsigned char *rgba,
+                                       int w, int h);
+bool backend_museum_game_meta(Backend *b, int index, char *publisher, size_t publisher_size,
+                              char *series, size_t series_size);
+/* Full detail-page payload for one display-list index. */
+bool backend_museum_game_detail(Backend *b, int index, MuseumGameDetail *out);
+/* Version list of the game at `index`: count, per-version info and the
+ * exhibit's current version.  cycle wraps and returns the new 0-based index. */
+int backend_museum_version_count(Backend *b, int index);
+bool backend_museum_version_info(Backend *b, int index, int version,
+                                 char *region, size_t region_size, int *rev,
+                                 char *note, size_t note_size,
+                                 char *filename, size_t filename_size);
+int backend_museum_version(Backend *b);
+void backend_museum_set_version(Backend *b, int version);
+int backend_museum_cycle_version(Backend *b, int index, int dir);
+void backend_museum_game_title_latin(Backend *b, int index, char *out, size_t out_size);
+bool backend_museum_series_meta(Backend *b, const char *series_zh, int lang,
+                                char *name, size_t name_size,
+                                char *summary, size_t summary_size);
+void backend_museum_set_favorites_file(Backend *b, const char *path);
+bool backend_museum_game_is_favorite(Backend *b, int index);
+int backend_museum_game_toggle_favorite(Backend *b, int index);
+void backend_museum_game_stats(Backend *b, int *games, int *genres, int *publishers);
+unsigned char *backend_museum_game_thumb(Backend *b, int index, int bw, int bh,
+                                         int *out_w, int *out_h);
+/* Decode one media kind for the detail page's media viewer.  `kind` is a
+ * TAIJI_MUM_ART_* value; returns RGB888, caller frees. */
+unsigned char *backend_museum_game_art(Backend *b, int index, int kind, int bw, int bh,
+                                       int *out_w, int *out_h);
+int backend_museum_game_media_mask(Backend *b, int index);
+/* Frame-edge peeks for the series shelf: direct catalog lookup by series name. */
+int backend_museum_series_count(Backend *b, const char *series);
+bool backend_museum_series_info(Backend *b, const char *series, int index, char *title,
+                                size_t title_size, int *year, char *genre,
+                                size_t genre_size);
+unsigned char *backend_museum_series_thumb(Backend *b, const char *series, int index,
+                                           int bw, int bh, int *out_w, int *out_h);
+/* Publisher racks: direct catalog lookup by publisher name. */
+int backend_museum_publisher_count(Backend *b, const char *publisher);
+unsigned char *backend_museum_publisher_thumb(Backend *b, const char *publisher, int index,
+                                              int bw, int bh, int *out_w, int *out_h);
+void backend_museum_publisher_latin(Backend *b, const char *publisher, char *out,
+                                    size_t out_size);
+void backend_museum_set_media(Backend *b, const char *dir);
+
+/* Shelf tab filter: TAIJI_MUM_FILTER_ALL / GENRE / PUBLISHER / SERIES /
+ * FAVORITES / RECENT (see taiji_mum.h). */
+void backend_museum_set_filter(Backend *b, int mode, const char *value);
+int backend_museum_filter_mode(Backend *b);
+const char *backend_museum_filter_value(Backend *b);
+int backend_museum_filter_value_count(Backend *b, int mode);
+bool backend_museum_filter_value_at(Backend *b, int mode, int index,
+                                    char *value, size_t value_size, int *count);
+
+/* Shelf page transitions (see taiji_mum.h).  dir: +1 forward, -1 back, 0
+ * snap.  `on` is reduce_motion's inverse. */
+void backend_museum_shelf_swap(Backend *b, int dir);
+void backend_museum_shelf_bring_on(Backend *b);
+void backend_museum_shelf_move(Backend *b, int dir);
+void backend_museum_shelf_motion(Backend *b, bool on);
 
 #endif
 

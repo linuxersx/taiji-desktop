@@ -44,6 +44,9 @@ typedef struct {
     lv_obj_t *topbar;
     lv_obj_t *footer;
     lv_obj_t *toast;
+    /* The museum shelf draws into its own layer so the tab swap can slide just
+     * the overlay, never the scene background / topbar / footer. */
+    lv_obj_t *shelf_layer;
 
     lv_obj_t *home_cards[64];
     int home_card_count;
@@ -137,6 +140,7 @@ typedef struct {
     lv_obj_t *settings_title;
     lv_obj_t *settings_subtitle;
     lv_obj_t *settings_license_body;
+    lv_obj_t *settings_about_body;
 
     lv_obj_t *modal;
     lv_obj_t *overview_stage;
@@ -228,6 +232,23 @@ void ui_draw_spinner_overlay(struct App *app, const char *title, const char *det
 
 /* screen builders */
 void ui_build_home(struct App *app);
+void ui_build_museum_home(struct App *app);
+void ui_build_museum_hall(struct App *app);
+void ui_build_museum_shelf(struct App *app);
+/* Cartridge detail overlay: drawn inside the shelf / classic-hall screen when
+ * app->museum_detail is set. */
+void ui_build_museum_detail(struct App *app);
+/* Media viewer inside the detail overlay (screenshot / label / box front). */
+void ui_build_museum_media(struct App *app);
+/* SWAP_OUT of the overlay that is still on screen (called before a shelf tab
+ * switch rebuilds it).  Returns false when there is nothing to animate. */
+bool ui_museum_shelf_out_start(struct App *app, int dir);
+void ui_museum_shelf_out_end(struct App *app);
+void ui_build_museum_menu(struct App *app);
+void ui_build_museum_settings(struct App *app);
+void ui_build_museum_sync(struct App *app);
+void ui_update_museum_sync(struct App *app);
+void ui_update_museum_selection(struct App *app);
 void ui_build_overview(struct App *app);
 void ui_build_games(struct App *app, const char *collection_id);
 void ui_build_settings(struct App *app);

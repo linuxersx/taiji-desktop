@@ -56,6 +56,17 @@ void main() {
 }
 )GLSL";
 
+const char* kFSDim = R"GLSL(
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform float u_dim;
+out vec4 o_color;
+void main() {
+    o_color = vec4(vec3(u_dim), 1.0);
+}
+)GLSL";
+
 const char* kFS = R"GLSL(
 #version 300 es
 precision highp float;
@@ -194,7 +205,8 @@ vec3 aces(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 void main() {
-    vec3 c = texture(u_scene, v_uv).rgb + texture(u_bloom, v_uv).rgb * u_bloom_amount;
+    vec3 c = texture(u_scene, v_uv).rgb;
+    c += texture(u_bloom, v_uv).rgb * u_bloom_amount;
     c = aces(c);
     if (u_has_overlay > 0.5) {
         /* The overlay texture holds rows bottom-up relative to screen space. */
@@ -498,10 +510,38 @@ public:
         if (mat.additive) glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
 
+
+
+    void set_side_dim(float amount) override { side_dim_ = amount; }
+
     void end_frame() override
     {
         glDepthMask(GL_TRUE);
         glDisable(GL_DEPTH_TEST);
+
+        /* Menu backdrop: darken the right part of the resolved scene before
+         * bloom and the UI composite. */
+        if (side_dim_ > 0.001f) {
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+            glViewport(0, 0, w_, h_);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor((GLint)((float)w_ * 0.25f), 0,
+                      (GLsizei)((float)w_ * 0.75f), h_);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ZERO, GL_SRC_COLOR);
+            glBlendEquation(GL_FUNC_ADD);
+            /* Per-channel multiply by a grey value darkens the slice. */
+            static GLuint dim_prog = 0;
+            if (!dim_prog) {
+                std::string derr;
+                dim_prog = link(kVSFull, kFSDim, &derr);
+            }
+            glUseProgram(dim_prog);
+            glUniform1f(glGetUniformLocation(dim_prog, "u_dim"), 1.0f - 0.62f * side_dim_);
+            blit();
+            glDisable(GL_SCISSOR_TEST);
+            glDisable(GL_BLEND);
+        }
 
         glBindFramebuffer(GL_FRAMEBUFFER, bloom_fbo_);
         glViewport(0, 0, bw_, bh_);
@@ -641,6 +681,7 @@ private:
     Mat4 view_proj_ = Mat4::identity();
     Color3 clear_top_{}, clear_bottom_{};
     float bloom_ = 0.6f;
+    float side_dim_ = 0.0f;
     double last_ms_ = 0.0;
     Uint64 t0_ = 0;
     std::vector<std::pair<const char*, GLint>> locs_;

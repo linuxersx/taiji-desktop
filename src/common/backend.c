@@ -2,6 +2,7 @@
 #include "backend.h"
 #include "util.h"
 #include "taiji_mum.h"
+#include "theme.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -487,10 +488,12 @@ static void process_gamepad(Backend *b)
         float t = (g_stick_mag - 0.30f) / 0.70f;
         if (t < 0) t = 0;
         if (t > 1) t = 1;
-        uint32_t rep = (uint32_t)(110.0f - 55.0f * t);
-        nav_step(b, dir, now, fresh, 280, rep);
+        /* Capped repeat rate: fast sticks must not outrun the frame budget. */
+        uint32_t rep = (uint32_t)(150.0f - 40.0f * t);
+        if (rep < 110) rep = 110;
+        nav_step(b, dir, now, fresh, 320, rep);
     } else {
-        nav_step(b, dir, now, fresh, 300, 90);
+        nav_step(b, dir, now, fresh, 340, 130);
     }
     if (g_nav_present) {
         g_nav_present = false;
@@ -801,6 +804,9 @@ bool backend_init(Backend *b, int width, int height, BackendInputCb cb, void *us
     lv_display_set_buffers(b->display, b->framebuffer, NULL, fb_bytes, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(b->display, flush_cb);
     lv_display_set_default(b->display);
+    lv_obj_t *scr = lv_screen_active();
+    if (scr)
+        lv_obj_set_style_bg_opa(scr, LV_OPA_TRANSP, 0);
     {
         lv_timer_t *rt = lv_display_get_refr_timer(b->display);
         if (rt && g_refresh_effective > 0)
@@ -858,17 +864,352 @@ void backend_refresh_size(Backend *b)
     if (w > 0 && h > 0) backend_apply_size(b, w, h);
 }
 
+void backend_museum_set(Backend *b, int mode, int index)
+{
+    if (!b || !b->mum) return;
+    TaijiMum *m = (TaijiMum *)b->mum;
+    b->museum_mode = mode;
+    b->museum_index = index;
+    if (mode <= 0) {
+        taiji_mum_set_enabled(m, false);
+        return;
+    }
+    taiji_mum_set_theme_accent(m, PAL.accent, PAL.accent2, PAL.bg, PAL.bg_bottom);
+    taiji_mum_set_enabled(m, true);
+    taiji_mum_set_picker(m, mode == 1, index);
+    if (mode == 2) {
+        /* Hall: exhibit-only camera, the selected platform's first game. */
+        taiji_mum_set_hall(m, index);
+    }
+}
+
+int backend_museum_game_count(Backend *b)
+{
+    return b && b->mum ? taiji_mum_game_count((TaijiMum *)b->mum) : 0;
+}
+
+bool backend_museum_game_info(Backend *b, int index, char *title, size_t title_size,
+                              int *year, char *genre, size_t genre_size)
+{
+    return b && b->mum &&
+           taiji_mum_game_info((TaijiMum *)b->mum, index, title, title_size,
+                               year, genre, genre_size);
+}
+
+void backend_museum_select(Backend *b, int index)
+{
+    if (b && b->mum) taiji_mum_select_game((TaijiMum *)b->mum, index);
+}
+
+void backend_museum_spin(Backend *b, float radians)
+{
+    if (b && b->mum) taiji_mum_spin((TaijiMum *)b->mum, radians);
+}
+
+void backend_museum_reset_view(Backend *b)
+{
+    if (b && b->mum) taiji_mum_reset_view((TaijiMum *)b->mum);
+}
+
+void backend_museum_set_layout(Backend *b, int mode)
+{
+    if (b && b->mum) taiji_mum_set_layout((TaijiMum *)b->mum, mode);
+}
+
+bool backend_museum_game_meta(Backend *b, int index, char *publisher, size_t publisher_size,
+                              char *series, size_t series_size)
+{
+    return b && b->mum &&
+           taiji_mum_game_meta((TaijiMum *)b->mum, index, publisher, publisher_size,
+                               series, series_size);
+}
+
+void backend_museum_game_title_latin(Backend *b, int index, char *out, size_t out_size)
+{
+    if (out && out_size) out[0] = '\0';
+    if (b && b->mum)
+        taiji_mum_game_title_latin((TaijiMum *)b->mum, index, out, out_size);
+}
+
+bool backend_museum_game_detail(Backend *b, int index, MuseumGameDetail *out)
+{
+    if (out) memset(out, 0, sizeof(*out));
+    return b && b->mum && taiji_mum_game_detail((TaijiMum *)b->mum, index, out);
+}
+
+int backend_museum_version_count(Backend *b, int index)
+{
+    return b && b->mum ? taiji_mum_version_count((TaijiMum *)b->mum, index) : 0;
+}
+
+bool backend_museum_version_info(Backend *b, int index, int version,
+                                 char *region, size_t region_size, int *rev,
+                                 char *note, size_t note_size,
+                                 char *filename, size_t filename_size)
+{
+    return b && b->mum &&
+           taiji_mum_version_info((TaijiMum *)b->mum, index, version, region,
+                                  region_size, rev, note, note_size, filename,
+                                  filename_size);
+}
+
+int backend_museum_version(Backend *b)
+{
+    return b && b->mum ? taiji_mum_version((TaijiMum *)b->mum) : 0;
+}
+
+void backend_museum_set_version(Backend *b, int version)
+{
+    if (b && b->mum) taiji_mum_set_version((TaijiMum *)b->mum, version);
+}
+
+int backend_museum_cycle_version(Backend *b, int index, int dir)
+{
+    return b && b->mum
+               ? taiji_mum_cycle_version((TaijiMum *)b->mum, index, dir)
+               : 0;
+}
+
+bool backend_museum_series_meta(Backend *b, const char *series_zh, int lang,
+                                char *name, size_t name_size,
+                                char *summary, size_t summary_size)
+{
+    if (name && name_size) name[0] = '\0';
+    if (summary && summary_size) summary[0] = '\0';
+    return b && b->mum &&
+           taiji_mum_series_meta((TaijiMum *)b->mum, series_zh, lang, name, name_size,
+                                 summary, summary_size);
+}
+
+void backend_museum_set_favorites_file(Backend *b, const char *path)
+{
+    if (b && b->mum) taiji_mum_set_favorites_file((TaijiMum *)b->mum, path);
+}
+
+bool backend_museum_game_is_favorite(Backend *b, int index)
+{
+    return b && b->mum && taiji_mum_game_is_favorite((TaijiMum *)b->mum, index);
+}
+
+int backend_museum_game_toggle_favorite(Backend *b, int index)
+{
+    return b && b->mum ? taiji_mum_game_toggle_favorite((TaijiMum *)b->mum, index) : -1;
+}
+
+
+void backend_museum_game_stats(Backend *b, int *games, int *genres, int *publishers)
+{
+    if (b && b->mum) taiji_mum_game_stats((TaijiMum *)b->mum, games, genres, publishers);
+}
+
+unsigned char *backend_museum_game_thumb(Backend *b, int index, int bw, int bh,
+                                         int *out_w, int *out_h)
+{
+    return b && b->mum ? taiji_mum_game_thumb((TaijiMum *)b->mum, index, bw, bh,
+                                              out_w, out_h)
+                       : NULL;
+}
+
+unsigned char *backend_museum_game_art(Backend *b, int index, int kind, int bw, int bh,
+                                       int *out_w, int *out_h)
+{
+    return b && b->mum ? taiji_mum_game_art((TaijiMum *)b->mum, index, kind, bw, bh,
+                                            out_w, out_h)
+                       : NULL;
+}
+
+int backend_museum_game_media_mask(Backend *b, int index)
+{
+    return b && b->mum ? taiji_mum_game_media_mask((TaijiMum *)b->mum, index) : 0;
+}
+
+int backend_museum_series_count(Backend *b, const char *series)
+{
+    return b && b->mum ? taiji_mum_series_count((TaijiMum *)b->mum, series) : 0;
+}
+
+bool backend_museum_series_info(Backend *b, const char *series, int index, char *title,
+                                size_t title_size, int *year, char *genre,
+                                size_t genre_size)
+{
+    return b && b->mum ? taiji_mum_series_info((TaijiMum *)b->mum, series, index, title,
+                                               title_size, year, genre, genre_size)
+                       : false;
+}
+
+unsigned char *backend_museum_series_thumb(Backend *b, const char *series, int index,
+                                           int bw, int bh, int *out_w, int *out_h)
+{
+    return b && b->mum ? taiji_mum_series_thumb((TaijiMum *)b->mum, series, index,
+                                                bw, bh, out_w, out_h)
+                       : NULL;
+}
+
+int backend_museum_publisher_count(Backend *b, const char *publisher)
+{
+    return b && b->mum ? taiji_mum_publisher_count((TaijiMum *)b->mum, publisher) : 0;
+}
+
+unsigned char *backend_museum_publisher_thumb(Backend *b, const char *publisher, int index,
+                                              int bw, int bh, int *out_w, int *out_h)
+{
+    return b && b->mum ? taiji_mum_publisher_thumb((TaijiMum *)b->mum, publisher, index,
+                                                   bw, bh, out_w, out_h)
+                       : NULL;
+}
+
+void backend_museum_publisher_latin(Backend *b, const char *publisher, char *out,
+                                    size_t out_size)
+{
+    if (out && out_size) out[0] = '\0';
+    if (b && b->mum)
+        taiji_mum_publisher_latin((TaijiMum *)b->mum, publisher, out, out_size);
+}
+
+void backend_museum_set_filter(Backend *b, int mode, const char *value)
+{
+    if (b && b->mum) taiji_mum_set_filter((TaijiMum *)b->mum, mode, value);
+}
+
+int backend_museum_filter_mode(Backend *b)
+{
+    return b && b->mum ? taiji_mum_filter_mode((TaijiMum *)b->mum) : 0;
+}
+
+const char *backend_museum_filter_value(Backend *b)
+{
+    return b && b->mum ? taiji_mum_filter_value((TaijiMum *)b->mum) : "";
+}
+
+int backend_museum_filter_value_count(Backend *b, int mode)
+{
+    return b && b->mum ? taiji_mum_filter_value_count((TaijiMum *)b->mum, mode) : 0;
+}
+
+bool backend_museum_filter_value_at(Backend *b, int mode, int index,
+                                    char *value, size_t value_size, int *count)
+{
+    return b && b->mum && taiji_mum_filter_value_at((TaijiMum *)b->mum, mode, index,
+                                                    value, value_size, count);
+}
+
+void backend_museum_set_settings_mode(Backend *b, bool on)
+{
+    if (b && b->mum) taiji_mum_set_settings_mode((TaijiMum *)b->mum, on);
+}
+
+void backend_museum_set_side_dim(Backend *b, float amount)
+{
+    if (b && b->mum) taiji_mum_set_side_dim((TaijiMum *)b->mum, amount);
+}
+
+void backend_museum_set_hide_satellites(Backend *b, bool on)
+{
+    if (b && b->mum) taiji_mum_set_hide_satellites((TaijiMum *)b->mum, on);
+}
+
+void backend_museum_set_shelf_mode(Backend *b, bool on)
+{
+    if (b && b->mum) taiji_mum_set_shelf_mode((TaijiMum *)b->mum, on);
+}
+
+void backend_museum_set_shelf_empty(Backend *b, bool on)
+{
+    if (b && b->mum) taiji_mum_set_shelf_empty((TaijiMum *)b->mum, on);
+}
+
+void backend_museum_set_accent(Backend *b, uint32_t accent, uint32_t accent2)
+{
+    if (b && b->mum)
+        taiji_mum_set_theme_accent((TaijiMum *)b->mum, accent, accent2,
+                                   PAL.bg, PAL.bg_bottom);
+}
+
+void backend_museum_set_shelf_slot(Backend *b, int slot, const unsigned char *rgba,
+                                   int w, int h)
+{
+    if (b && b->mum) taiji_mum_set_shelf_slot((TaijiMum *)b->mum, slot, rgba, w, h);
+}
+
+void backend_museum_set_series_row(Backend *b, bool on, int count)
+{
+    if (b && b->mum) taiji_mum_set_series_row((TaijiMum *)b->mum, on, count);
+}
+
+void backend_museum_set_series_slot(Backend *b, int slot, const unsigned char *rgba,
+                                    int w, int h)
+{
+    if (b && b->mum) taiji_mum_set_series_slot((TaijiMum *)b->mum, slot, rgba, w, h);
+}
+
+void backend_museum_set_genre_row(Backend *b, bool on, const char *emblem,
+                                  const char *initial, int count)
+{
+    if (b && b->mum)
+        taiji_mum_set_genre_row((TaijiMum *)b->mum, on, emblem, initial, count);
+}
+
+void backend_museum_set_genre_slot(Backend *b, int slot, const unsigned char *rgba,
+                                   int w, int h)
+{
+    if (b && b->mum) taiji_mum_set_genre_slot((TaijiMum *)b->mum, slot, rgba, w, h);
+}
+
+void backend_museum_set_publisher_row(Backend *b, bool on, int count)
+{
+    if (b && b->mum) taiji_mum_set_publisher_row((TaijiMum *)b->mum, on, count);
+}
+
+void backend_museum_set_publisher_rack(Backend *b, int slot, const unsigned char *rgba,
+                                       int w, int h)
+{
+    if (b && b->mum)
+        taiji_mum_set_publisher_rack((TaijiMum *)b->mum, slot, rgba, w, h);
+}
+
+void backend_museum_set_media(Backend *b, const char *dir)
+{
+    if (b && b->mum) taiji_mum_set_media_root((TaijiMum *)b->mum, dir);
+}
+
+void backend_museum_shelf_swap(Backend *b, int dir)
+{
+    if (b && b->mum) taiji_mum_shelf_swap((TaijiMum *)b->mum, dir);
+}
+
+void backend_museum_shelf_bring_on(Backend *b)
+{
+    if (b && b->mum) taiji_mum_shelf_bring_on((TaijiMum *)b->mum);
+}
+
+void backend_museum_shelf_move(Backend *b, int dir)
+{
+    if (b && b->mum) taiji_mum_shelf_move((TaijiMum *)b->mum, dir);
+}
+
+void backend_museum_shelf_motion(Backend *b, bool on)
+{
+    if (b && b->mum) taiji_mum_shelf_motion((TaijiMum *)b->mum, on);
+}
+
 void backend_present(Backend *b)
 {
     /* Always submit a frame at the display refresh rate. Submitting only when
      * something changed made the 120 Hz compositor schedule sparse frames
      * badly, which looked like the focus jumping backwards. */
     b->needs_present = false;
-    if (b->mum)
+    if (b->mum) {
+        static uint32_t last_mum_ms;
+        uint32_t now = SDL_GetTicks();
+        double dt = last_mum_ms ? (double)(now - last_mum_ms) / 1000.0 : 0.016;
+        last_mum_ms = now;
+        if (dt > 0.1) dt = 0.1;
+        taiji_mum_update((TaijiMum *)b->mum, dt);
         taiji_mum_present((TaijiMum *)b->mum, b->framebuffer, b->width,
                           b->height, b->width);
-    else
+    } else {
         SDL_GL_SwapWindow(b->window);
+    }
 
     {
         const char *cap_env = getenv("TAJI_FPS_CAP");
