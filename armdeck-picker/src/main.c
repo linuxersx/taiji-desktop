@@ -8,7 +8,9 @@
  * exiting.
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -16,8 +18,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
+#include <png.h>
 #include <SDL.h>
 #include <lvgl.h>
 #include <lvgl/font/lv_tiny_ttf.h>
@@ -59,13 +63,20 @@ static SDL_Window *g_win;
 static SDL_Renderer *g_ren;
 static SDL_Texture *g_tex;
 static SDL_GameController *g_pad;
-static int g_w, g_h;
+static int g_phys_w, g_phys_h;     /* real framebuffer/window size */
+static int g_w, g_h;               /* logical LVGL/UI size after rotation */
+static int g_rotation;             /* 0/90/180/270 degrees */
 static int g_exit_code;
 static bool g_running = true;
 static bool g_windowed;
+static volatile sig_atomic_t g_signal_received;
 
 static lv_display_t *g_disp;
-static uint32_t *g_draw_buf;
+static uint32_t *g_draw_buf;       /* logical LVGL frame */
+static uint32_t *g_phys_buf;       /* rotated frame sent to the display */
+static bool g_ui_built;
+static char *g_shot_path;
+static bool g_shot_saved;
 static lv_indev_t *g_pointer;
 static lv_point_t g_pointer_pos;
 static bool g_pointer_pressed;   /* physical button/touch state */
@@ -85,6 +96,19 @@ static char *g_user;
 static bool g_axis_latched;
 static Uint32 g_last_nav_ms;
 
+/* Startup input guard: controllers and keyboards can emit stale events while
+ * the KMSDRM mode is being set up. Ignore everything for this long. */
+static Uint32 g_input_enable_at;
+static bool g_startup_input_logged;
+static int g_startup_ignored_count;
+
+static void log_startup_ignored(const char *what)
+{
+    if (g_startup_ignored_count++ >= 16) return;
+    fprintf(stderr, "[armdeck-picker] startup guard: ignored %s\n", what);
+    g_startup_input_logged = true;
+}
+
 /* ── logging / helpers ────────────────────────────────────────────────────── */
 static uint32_t sdl_ticks(void)
 {
@@ -93,9 +117,24 @@ static uint32_t sdl_ticks(void)
 
 static void on_signal(int sig)
 {
-    (void)sig;
+    g_signal_received = sig;
     g_running = false;
     g_exit_code = 3;
+}
+
+static bool input_ready(void)
+{
+    return (Sint32)(SDL_GetTicks() - g_input_enable_at) >= 0;
+}
+
+static unsigned input_guard_ms(void)
+{
+    const char *env = getenv("TAIJI_PICKER_INPUT_GUARD_MS");
+    if (env && *env) {
+        int value = atoi(env);
+        if (value >= 0 && value <= 10000) return (unsigned)value;
+    }
+    return 400;
 }
 
 static char *read_whole_file(const char *path, size_t *out_len)
@@ -152,17 +191,86 @@ static lv_font_t *make_font(int px)
     return f;
 }
 
+static bool font_extension_ok(const char *name)
+{
+    size_t n = strlen(name);
+    return (n > 4 && strcasecmp(name + n - 4, ".ttf") == 0) ||
+           (n > 4 && strcasecmp(name + n - 4, ".otf") == 0) ||
+           (n > 4 && strcasecmp(name + n - 4, ".ttc") == 0);
+}
+
+static int font_name_score(const char *name)
+{
+    if (!font_extension_ok(name)) return -1;
+    int score = 0;
+    if (strstr(name, "NotoSansCJK")) score += 100;
+    if (strstr(name, "NotoSansSC") || strstr(name, "NotoSansTC")) score += 90;
+    if (strcasestr(name, "cjk")) score += 40;
+    if (strstr(name, "Regular")) score += 25;
+    if (strstr(name, "Medium")) score += 10;
+    size_t n = strlen(name);
+    if (strcasecmp(name + n - 4, ".ttc") == 0) score += 5;
+    else if (strcasecmp(name + n - 4, ".otf") == 0) score += 3;
+    else score += 1;
+    return score;
+}
+
+/* Recursively find the best CJK-looking font below the usual font roots.
+ * Keeps the highest score; bounded depth avoids symlink loops. */
+static void scan_font_dir(const char *dir, int depth, char *best,
+                          size_t best_size, int *best_score)
+{
+    if (depth > 6) return;
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *entry;
+    while ((entry = readdir(d))) {
+        if (entry->d_name[0] == '.') continue;
+        char path[PATH_MAX];
+        int n = snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
+        if (n < 0 || (size_t)n >= sizeof(path)) continue;
+
+        struct stat st;
+        if (stat(path, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            scan_font_dir(path, depth + 1, best, best_size, best_score);
+            continue;
+        }
+        int score = font_name_score(entry->d_name);
+        if (score > *best_score) {
+            *best_score = score;
+            snprintf(best, best_size, "%s", path);
+        }
+    }
+    closedir(d);
+}
+
+static bool try_load_font(const char *path)
+{
+    if (!path || !*path) return false;
+    size_t len = 0;
+    char *data = read_whole_file(path, &len);
+    if (!data) return false;
+    g_font_data = data;
+    g_font_size = len;
+    fprintf(stderr, "[armdeck-picker] font: %s (%zu bytes)\n", path, len);
+    return true;
+}
+
 static bool load_font(void)
 {
     const char *env = getenv("TAIJI_PICKER_FONT");
+    if (env && *env && try_load_font(env)) return true;
     const char *paths[] = {
-        env,
+        "/usr/share/armdeck-picker/TaijiCJK.ttf",
         TAIJI_PICKER_BUILD_FONT,
         "/usr/share/taiji/assets/fonts/TaijiCJK.ttf",
-        "/usr/share/fonts/noto/NotoSansCJK-Regular.ttf",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttf",
-        "/usr/share/fonts/TTF/NotoSansCJK-Regular.ttf",
-        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttf",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto/NotoSansCJK-Regular.otf",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
@@ -170,15 +278,24 @@ static bool load_font(void)
     };
     for (int i = 0; paths[i]; i++) {
         if (!paths[i] || !*paths[i]) continue;
-        size_t len = 0;
-        char *data = read_whole_file(paths[i], &len);
-        if (data) {
-            g_font_data = data;
-            g_font_size = len;
-            fprintf(stderr, "[armdeck-picker] font: %s\n", paths[i]);
-            return true;
-        }
+        if (try_load_font(paths[i])) return true;
     }
+
+    /* The package installs TaijiCJK, but search all system font trees as a
+     * fallback so unpackaged/dev runs still get CJK glyphs. */
+    static const char *roots[] = {
+        "/usr/share/fonts",
+        "/usr/local/share/fonts",
+        "/usr/share/taiji/assets/fonts",
+        "/usr/share/armdeck-picker",
+        NULL,
+    };
+    char best[PATH_MAX] = "";
+    int best_score = -1;
+    for (int i = 0; roots[i]; i++)
+        scan_font_dir(roots[i], 0, best, sizeof(best), &best_score);
+    if (best_score > 0 && try_load_font(best)) return true;
+
     fprintf(stderr, "[armdeck-picker] warning: no CJK font found, using Latin fallback\n");
     return false;
 }
@@ -207,34 +324,145 @@ static int scaled(int px)
     return (int)((float)px * s + 0.5f);
 }
 
-/* ── SDL display flush ────────────────────────────────────────────────────── */
+/* ── SDL display flush / rotation / screenshot ───────────────────────────── */
+static void rotate_frame(const uint32_t *src, int sw, int sh,
+                         uint32_t *dst, int dw, int dh, int rotation)
+{
+    if (rotation == 0) {
+        memcpy(dst, src, (size_t)sw * (size_t)sh * sizeof(uint32_t));
+        return;
+    }
+    for (int y = 0; y < dh; y++) {
+        for (int x = 0; x < dw; x++) {
+            int sx, sy;
+            if (rotation == 90) {
+                sx = y;
+                sy = sh - 1 - x;
+            } else if (rotation == 270) {
+                sx = sw - 1 - y;
+                sy = x;
+            } else { /* 180 */
+                sx = sw - 1 - x;
+                sy = sh - 1 - y;
+            }
+            dst[(size_t)y * (size_t)dw + (size_t)x] =
+                src[(size_t)sy * (size_t)sw + (size_t)sx];
+        }
+    }
+}
+
+static bool save_png_rgb(const char *path, const uint32_t *pixels, int w, int h)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        fprintf(stderr, "[armdeck-picker] screenshot: cannot open %s: %s\n",
+                path, strerror(errno));
+        return false;
+    }
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    png_infop info = png ? png_create_info_struct(png) : NULL;
+    if (!png || !info) {
+        if (png) png_destroy_write_struct(&png, info ? &info : NULL);
+        fclose(f);
+        return false;
+    }
+    if (setjmp(png_jmpbuf(png))) {
+        png_destroy_write_struct(&png, &info);
+        fclose(f);
+        return false;
+    }
+    png_init_io(png, f);
+    png_set_IHDR(png, info, (png_uint_32)w, (png_uint_32)h, 8,
+                 PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE,
+                 PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    png_set_compression_level(png, 3);
+    png_write_info(png, info);
+
+    uint8_t *row = malloc((size_t)w * 3u);
+    if (!row) {
+        png_destroy_write_struct(&png, &info);
+        fclose(f);
+        return false;
+    }
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            uint32_t c = pixels[(size_t)y * (size_t)w + (size_t)x];
+            row[x * 3 + 0] = (uint8_t)((c >> 16) & 0xFF);
+            row[x * 3 + 1] = (uint8_t)((c >> 8) & 0xFF);
+            row[x * 3 + 2] = (uint8_t)(c & 0xFF);
+        }
+        png_write_row(png, row);
+    }
+    free(row);
+    png_write_end(png, NULL);
+    png_destroy_write_struct(&png, &info);
+    fclose(f);
+    fprintf(stderr, "[armdeck-picker] screenshot: %s (%dx%d rotation=%d)\n",
+            path, w, h, g_rotation);
+    return true;
+}
+
+static const char *orientation_name(SDL_DisplayOrientation o)
+{
+    switch (o) {
+    case SDL_ORIENTATION_LANDSCAPE: return "LANDSCAPE";
+    case SDL_ORIENTATION_LANDSCAPE_FLIPPED: return "LANDSCAPE_FLIPPED";
+    case SDL_ORIENTATION_PORTRAIT: return "PORTRAIT";
+    case SDL_ORIENTATION_PORTRAIT_FLIPPED: return "PORTRAIT_FLIPPED";
+    default: return "UNKNOWN";
+    }
+}
+
+static int detect_rotation(int phys_w, int phys_h)
+{
+    SDL_DisplayOrientation orientation = SDL_GetDisplayOrientation(0);
+    fprintf(stderr,
+            "[armdeck-picker] kernel/display orientation=%d (%s) mode=%dx%d\n",
+            (int)orientation, orientation_name(orientation), phys_w, phys_h);
+
+    const char *env = getenv("TAIJI_PICKER_ROTATE");
+    if (env && *env) {
+        int value = atoi(env);
+        if (value == 0 || value == 90 || value == 180 || value == 270) {
+            fprintf(stderr, "[armdeck-picker] rotation override from env: %d\n", value);
+            return value;
+        }
+        fprintf(stderr, "[armdeck-picker] ignoring invalid TAIJI_PICKER_ROTATE=%s\n", env);
+    }
+
+    int rotation = 0;
+    if (orientation == SDL_ORIENTATION_PORTRAIT) rotation = 90;
+    else if (orientation == SDL_ORIENTATION_PORTRAIT_FLIPPED) rotation = 270;
+    else if (orientation == SDL_ORIENTATION_LANDSCAPE_FLIPPED) rotation = 180;
+    else if (phys_w < phys_h) rotation = 90; /* KMSDRM: portrait mode on a landscape panel */
+
+    fprintf(stderr, "[armdeck-picker] rotation=%d (logical %dx%d)\n",
+            rotation, (rotation == 90 || rotation == 270) ? phys_h : phys_w,
+            (rotation == 90 || rotation == 270) ? phys_w : phys_h);
+    return rotation;
+}
+
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
 {
+    (void)area;
     (void)px; /* direct mode renders into g_draw_buf at absolute coordinates */
-    if (!g_ren || !g_tex) {
+    if (!g_ren || !g_tex || !g_phys_buf) {
         lv_display_flush_ready(disp);
         return;
     }
 
-    SDL_Rect rect;
-    rect.x = area->x1;
-    rect.y = area->y1;
-    rect.w = area->x2 - area->x1 + 1;
-    rect.h = area->y2 - area->y1 + 1;
-    if (rect.x < 0) rect.x = 0;
-    if (rect.y < 0) rect.y = 0;
-    if (rect.x + rect.w > g_w) rect.w = g_w - rect.x;
-    if (rect.y + rect.h > g_h) rect.h = g_h - rect.y;
-    if (rect.w > 0 && rect.h > 0) {
-        const uint8_t *src = (const uint8_t *)g_draw_buf +
-                             ((size_t)rect.y * (size_t)g_w + (size_t)rect.x) * 4u;
-        SDL_UpdateTexture(g_tex, &rect, src, g_w * 4);
-    }
+    rotate_frame(g_draw_buf, g_w, g_h, g_phys_buf, g_phys_w, g_phys_h, g_rotation);
+    SDL_UpdateTexture(g_tex, NULL, g_phys_buf, g_phys_w * 4);
 
     SDL_SetRenderDrawColor(g_ren, 0x0A, 0x0C, 0x12, 0xFF);
     SDL_RenderClear(g_ren);
     SDL_RenderCopy(g_ren, g_tex, NULL, NULL);
     SDL_RenderPresent(g_ren);
+
+    if (g_shot_path && g_ui_built && !g_shot_saved &&
+        lv_display_flush_is_last(disp)) {
+        g_shot_saved = save_png_rgb(g_shot_path, g_phys_buf, g_phys_w, g_phys_h);
+    }
     lv_display_flush_ready(disp);
 }
 
@@ -257,29 +485,40 @@ static bool create_display_backend(SDL_Window *win)
         SDL_GetWindowSize(win, &out_w, &out_h);
     }
     if (out_w <= 0 || out_h <= 0) {
-        out_w = g_w;
-        out_h = g_h;
+        out_w = 1280;
+        out_h = 720;
     }
-    g_w = out_w;
-    g_h = out_h;
+    g_phys_w = out_w;
+    g_phys_h = out_h;
+    g_rotation = detect_rotation(g_phys_w, g_phys_h);
+
+    if (g_rotation == 90 || g_rotation == 270) {
+        g_w = g_phys_h;
+        g_h = g_phys_w;
+    } else {
+        g_w = g_phys_w;
+        g_h = g_phys_h;
+    }
 
     g_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888,
-                              SDL_TEXTUREACCESS_STREAMING, g_w, g_h);
+                              SDL_TEXTUREACCESS_STREAMING, g_phys_w, g_phys_h);
     if (!g_tex) {
         fprintf(stderr, "[armdeck-picker] SDL_CreateTexture: %s\n", SDL_GetError());
         return false;
     }
     SDL_SetTextureBlendMode(g_tex, SDL_BLENDMODE_NONE);
 
-    size_t buffer_size = (size_t)g_w * (size_t)g_h * sizeof(uint32_t);
-    g_draw_buf = calloc(1, buffer_size);
-    if (!g_draw_buf) return false;
+    size_t draw_size = (size_t)g_w * (size_t)g_h * sizeof(uint32_t);
+    size_t phys_size = (size_t)g_phys_w * (size_t)g_phys_h * sizeof(uint32_t);
+    g_draw_buf = calloc(1, draw_size);
+    g_phys_buf = calloc(1, phys_size);
+    if (!g_draw_buf || !g_phys_buf) return false;
 
     lv_init();
     lv_tick_set_cb(sdl_ticks);
     g_disp = lv_display_create(g_w, g_h);
     lv_display_set_color_format(g_disp, LV_COLOR_FORMAT_ARGB8888);
-    lv_display_set_buffers(g_disp, g_draw_buf, NULL, (uint32_t)buffer_size,
+    lv_display_set_buffers(g_disp, g_draw_buf, NULL, (uint32_t)draw_size,
                            LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(g_disp, flush_cb);
     lv_display_set_default(g_disp);
@@ -305,12 +544,35 @@ static void pointer_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 
 static void set_pointer(int x, int y, bool pressed)
 {
+    /* SDL reports physical window coordinates. Map them back to the logical
+     * (rotated) LVGL coordinate system used by the UI. */
     if (x < 0) x = 0;
     if (y < 0) y = 0;
-    if (x >= g_w) x = g_w - 1;
-    if (y >= g_h) y = g_h - 1;
-    g_pointer_pos.x = x;
-    g_pointer_pos.y = y;
+    if (x >= g_phys_w) x = g_phys_w - 1;
+    if (y >= g_phys_h) y = g_phys_h - 1;
+    int ux = x, uy = y;
+    switch (g_rotation) {
+    case 90:
+        ux = y;
+        uy = g_h - 1 - x;
+        break;
+    case 270:
+        ux = g_w - 1 - y;
+        uy = x;
+        break;
+    case 180:
+        ux = g_w - 1 - x;
+        uy = g_h - 1 - y;
+        break;
+    default:
+        break;
+    }
+    if (ux < 0) ux = 0;
+    if (uy < 0) uy = 0;
+    if (ux >= g_w) ux = g_w - 1;
+    if (uy >= g_h) uy = g_h - 1;
+    g_pointer_pos.x = ux;
+    g_pointer_pos.y = uy;
     if (pressed && !g_pointer_pressed) g_pointer_latched = true;
     g_pointer_pressed = pressed;
     g_pointer_valid = true;
@@ -374,7 +636,7 @@ static void select_index(int index, bool animate)
             g_sessions.items[index].id);
 }
 
-static void finish_with_session(int index)
+static void finish_with_session(int index, const char *trigger)
 {
     if (index < 0 || index >= g_sessions.count) {
         g_exit_code = 2;
@@ -382,6 +644,8 @@ static void finish_with_session(int index)
         return;
     }
     Session *s = &g_sessions.items[index];
+    fprintf(stderr, "[armdeck-picker] confirm trigger=%s index=%d id=%s\n",
+            trigger ? trigger : "unknown", index, s->id);
     char err[512];
     if (picker_write_autologin(s->id, g_user, err, sizeof(err))) {
         char *conf_dir = picker_config_dir();
@@ -398,13 +662,23 @@ static void finish_with_session(int index)
     g_running = false;
 }
 
-static void launch_selected(void)
+static void launch_selected(const char *trigger)
 {
-    finish_with_session(g_selected);
+    if (!input_ready()) {
+        fprintf(stderr, "[armdeck-picker] ignoring confirm during startup guard (%s)\n",
+                trigger ? trigger : "unknown");
+        return;
+    }
+    finish_with_session(g_selected, trigger);
 }
 
-static void choose_default(void)
+static void choose_default(const char *trigger)
 {
+    if (!input_ready()) {
+        fprintf(stderr, "[armdeck-picker] ignoring default during startup guard (%s)\n",
+                trigger ? trigger : "unknown");
+        return;
+    }
     int idx = session_list_default_index(&g_sessions);
     if (idx < 0) {
         g_exit_code = 2;
@@ -412,7 +686,7 @@ static void choose_default(void)
         return;
     }
     select_index(idx, true);
-    finish_with_session(idx);
+    finish_with_session(idx, trigger);
 }
 
 static void nav_step(int delta)
@@ -428,11 +702,13 @@ static void row_clicked_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
-    if (idx == g_selected) {
-        launch_selected();
-    } else {
-        select_index(idx, false);
+    if (!input_ready()) {
+        fprintf(stderr, "[armdeck-picker] ignoring pointer click during startup guard\n");
+        return;
     }
+    select_index(idx, false);
+    /* A click/tap on a row is an explicit confirmation, not just a highlight. */
+    launch_selected("pointer-click");
 }
 
 static lv_obj_t *make_root(void)
@@ -665,9 +941,13 @@ static void handle_key(SDL_KeyboardEvent *key)
         g_last_nav_ms = SDL_GetTicks();
         nav_step(1);
     } else if (is_confirm_key(code)) {
-        launch_selected();
+        char trigger[64];
+        snprintf(trigger, sizeof(trigger), "key:%s", SDL_GetKeyName(code));
+        launch_selected(trigger);
     } else if (is_default_key(code)) {
-        choose_default();
+        char trigger[64];
+        snprintf(trigger, sizeof(trigger), "key:%s", SDL_GetKeyName(code));
+        choose_default(trigger);
     }
 }
 
@@ -686,13 +966,21 @@ static void handle_controller_button(SDL_ControllerButtonEvent *b)
         nav_step(1);
         break;
     case SDL_CONTROLLER_BUTTON_A:
-    case SDL_CONTROLLER_BUTTON_START:
-        launch_selected();
+    case SDL_CONTROLLER_BUTTON_START: {
+        char trigger[64];
+        snprintf(trigger, sizeof(trigger), "gamepad:%s",
+                 SDL_GameControllerGetStringForButton((SDL_GameControllerButton)b->button));
+        launch_selected(trigger);
         break;
+    }
     case SDL_CONTROLLER_BUTTON_B:
-    case SDL_CONTROLLER_BUTTON_BACK:
-        choose_default();
+    case SDL_CONTROLLER_BUTTON_BACK: {
+        char trigger[64];
+        snprintf(trigger, sizeof(trigger), "gamepad:%s",
+                 SDL_GameControllerGetStringForButton((SDL_GameControllerButton)b->button));
+        choose_default(trigger);
         break;
+    }
     default:
         break;
     }
@@ -723,8 +1011,8 @@ static void handle_finger(SDL_TouchFingerEvent *f, bool down, bool motion)
     float x = f->x;
     float y = f->y;
     if (x >= 0.0f && x <= 1.0f && y >= 0.0f && y <= 1.0f) {
-        x *= (float)g_w;
-        y *= (float)g_h;
+        x *= (float)g_phys_w;
+        y *= (float)g_phys_h;
     }
     set_pointer((int)x, (int)y, down || motion);
     if (!motion && !down) g_pointer_pressed = false;
@@ -740,38 +1028,68 @@ static void pump_events(void)
             g_running = false;
             break;
         case SDL_KEYDOWN:
+            if (!input_ready()) {
+                char what[96];
+                snprintf(what, sizeof(what), "keydown %s",
+                         SDL_GetKeyName(e.key.keysym.sym));
+                log_startup_ignored(what);
+                break;
+            }
             handle_key(&e.key);
             break;
         case SDL_MOUSEMOTION:
+            if (!input_ready()) break;
             if (g_pointer_pressed || (e.motion.state & SDL_BUTTON_LMASK))
                 set_pointer(e.motion.x, e.motion.y, true);
             else
                 set_pointer(e.motion.x, e.motion.y, false);
             break;
         case SDL_MOUSEBUTTONDOWN:
+            if (!input_ready()) {
+                log_startup_ignored("mouse button down");
+                break;
+            }
             if (e.button.button == SDL_BUTTON_LEFT)
                 set_pointer(e.button.x, e.button.y, true);
             break;
         case SDL_MOUSEBUTTONUP:
+            if (!input_ready()) break;
             if (e.button.button == SDL_BUTTON_LEFT)
                 set_pointer(e.button.x, e.button.y, false);
             break;
         case SDL_FINGERDOWN:
+            if (!input_ready()) {
+                log_startup_ignored("finger down");
+                break;
+            }
             handle_finger(&e.tfinger, true, false);
             break;
         case SDL_FINGERMOTION:
+            if (!input_ready()) break;
             handle_finger(&e.tfinger, false, true);
             break;
         case SDL_FINGERUP:
+            if (!input_ready()) break;
             handle_finger(&e.tfinger, false, false);
             break;
         case SDL_CONTROLLERBUTTONDOWN:
+            if (!input_ready()) {
+                char what[96];
+                snprintf(what, sizeof(what), "controller button %s (%d)",
+                         SDL_GameControllerGetStringForButton(
+                             (SDL_GameControllerButton)e.cbutton.button),
+                         e.cbutton.button);
+                log_startup_ignored(what);
+                break;
+            }
             handle_controller_button(&e.cbutton);
             break;
         case SDL_CONTROLLERAXISMOTION:
+            if (!input_ready()) break;
             handle_axis(&e.caxis);
             break;
         case SDL_JOYHATMOTION:
+            if (!input_ready()) break;
             handle_hat(&e.jhat);
             break;
         case SDL_CONTROLLERDEVICEADDED:
@@ -806,6 +1124,8 @@ static void teardown(void)
     if (g_ren) SDL_DestroyRenderer(g_ren);
     if (g_win) SDL_DestroyWindow(g_win);
     free(g_draw_buf);
+    free(g_phys_buf);
+    free(g_shot_path);
     free(g_rows);
     free(g_user);
     free(g_font_data);
@@ -819,6 +1139,35 @@ static bool env_truthy(const char *name)
     return v && *v && strcmp(v, "0") != 0 && strcasecmp(v, "false") != 0;
 }
 
+/* Diagnostic: surface stale presses that arrive while KMSDRM is starting. */
+static void log_initial_input_state(void)
+{
+    SDL_PumpEvents();
+    const Uint8 *keys = SDL_GetKeyboardState(NULL);
+    int pressed = 0;
+    for (int i = 0; i < SDL_NUM_SCANCODES; i++) {
+        if (!keys[i]) continue;
+        fprintf(stderr, "[armdeck-picker] initial keyboard state: %s pressed\n",
+                SDL_GetScancodeName((SDL_Scancode)i));
+        pressed++;
+        if (pressed >= 8) break;
+    }
+    if (!pressed)
+        fprintf(stderr, "[armdeck-picker] initial keyboard state: none pressed\n");
+
+    if (g_pad) {
+        int pad_pressed = 0;
+        for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++) {
+            if (!SDL_GameControllerGetButton(g_pad, (SDL_GameControllerButton)b)) continue;
+            fprintf(stderr, "[armdeck-picker] initial gamepad state: %s pressed\n",
+                    SDL_GameControllerGetStringForButton((SDL_GameControllerButton)b));
+            pad_pressed++;
+        }
+        if (!pad_pressed)
+            fprintf(stderr, "[armdeck-picker] initial gamepad state: none pressed\n");
+    }
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -829,6 +1178,8 @@ int main(int argc, char **argv)
     signal(SIGHUP, on_signal);
 
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
+    /* Keep our SIGINT/SIGTERM handlers; SDL must not turn them into SDL_QUIT. */
+    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) {
         fprintf(stderr, "[armdeck-picker] SDL init failed: %s\n", SDL_GetError());
         return 3;
@@ -871,18 +1222,25 @@ int main(int argc, char **argv)
     SDL_DisplayMode desktop_mode;
     bool desktop_sized = false;
     if (SDL_GetDesktopDisplayMode(0, &desktop_mode) == 0)
-        desktop_sized = g_w == desktop_mode.w && g_h == desktop_mode.h;
+        desktop_sized = g_phys_w == desktop_mode.w && g_phys_h == desktop_mode.h;
     /* sdl2-compat/SDL3 may not report the desktop-fullscreen bit, but the
      * window still covers the display. Treat an exact mode-sized window as
      * fullscreen when the windowed override is absent. */
     bool fullscreen = (actual_flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0 ||
                       (!g_windowed && desktop_sized);
     fprintf(stderr,
-            "[armdeck-picker] display %dx%d fullscreen=%d windowed_env=%d "
-            "flags=0x%08x driver=%s\n",
-            g_w, g_h, fullscreen ? 1 : 0, g_windowed ? 1 : 0,
+            "[armdeck-picker] display physical=%dx%d logical=%dx%d rotation=%d "
+            "fullscreen=%d windowed_env=%d flags=0x%08x driver=%s\n",
+            g_phys_w, g_phys_h, g_w, g_h, g_rotation,
+            fullscreen ? 1 : 0, g_windowed ? 1 : 0,
             (unsigned)actual_flags,
             SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?");
+
+    const char *shot = getenv("TAIJI_PICKER_SHOT");
+    if (shot && *shot) {
+        g_shot_path = strdup(shot);
+        fprintf(stderr, "[armdeck-picker] screenshot hook: %s\n", g_shot_path);
+    }
 
     load_font();
     load_theme_fonts();
@@ -894,6 +1252,8 @@ int main(int argc, char **argv)
 
     if (g_sessions.count == 0) {
         build_error_ui();
+        g_ui_built = true;
+        g_input_enable_at = SDL_GetTicks() + input_guard_ms();
         Uint32 deadline = SDL_GetTicks() + ERROR_AUTO_EXIT_MS;
         g_exit_code = 2;
         while (g_running && SDL_GetTicks() < deadline) {
@@ -901,12 +1261,25 @@ int main(int argc, char **argv)
             lv_timer_handler();
             SDL_Delay(8);
         }
+        fprintf(stderr, "[armdeck-picker] exiting code=%d signal=%d\n",
+                g_exit_code, (int)g_signal_received);
         teardown();
         return 2;
     }
 
     build_picker_ui();
     open_first_gamepad();
+
+    /* Drain and ignore everything that arrived while the mode/UI was being
+     * prepared. No session may be confirmed before this window expires. */
+    g_input_enable_at = SDL_GetTicks() + input_guard_ms();
+    fprintf(stderr,
+            "[armdeck-picker] startup input guard: %u ms; no launch before it expires\n",
+            input_guard_ms());
+    log_initial_input_state();
+
+    g_ui_built = true;
+    lv_obj_invalidate(lv_screen_active());
 
     while (g_running) {
         pump_events();
@@ -915,6 +1288,12 @@ int main(int argc, char **argv)
         SDL_Delay(4);
     }
 
+    fprintf(stderr, "[armdeck-picker] exiting code=%d signal=%d reason=%s\n",
+            g_exit_code, (int)g_signal_received,
+            g_signal_received ? "signal" :
+                (g_exit_code == 0 ? "session-selected" :
+                 g_exit_code == 1 ? "write-failed" :
+                 g_exit_code == 2 ? "no-sessions" : "sdl-quit-or-error"));
     int code = g_exit_code;
     teardown();
     return code;

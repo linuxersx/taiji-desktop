@@ -15,6 +15,9 @@ StandardOutput=journal
 StandardError=journal
 Environment=SDL_VIDEODRIVER=kmsdrm
 ExecStart=/usr/bin/armdeck-picker
+# Safety net: if the picker crashes, is cancelled, or exits before SDDM was
+# started, bring the display manager up instead of leaving a black console.
+ExecStopPost=-/usr/bin/systemctl start --no-block sddm.service
 Restart=no
 
 [Install]

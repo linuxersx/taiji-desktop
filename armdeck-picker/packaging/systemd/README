@@ -15,7 +15,13 @@ It exits immediately after writing that file. The systemd unit is ordered
 `Before=sddm.service` and `Wants=sddm.service`, so SDDM starts as soon as the
 picker releases the display.
 
-The unit is installed **disabled**. It is also covered by a preset that keeps
+The unit is installed **disabled**. Its `ExecStopPost` starts
+`sddm.service` even if the picker crashes, is cancelled with Ctrl+C, or exits
+without a selection, so the console is not left black.
+
+The picker bundles `TaijiCJK.ttf` (`/usr/share/armdeck-picker/TaijiCJK.ttf`)
+and also searches `/usr/share/taiji/assets/fonts/` and the system Noto CJK
+font trees. It is also covered by a preset that keeps
 it disabled. Do not enable it unless the SDDM session list and the target user
 are known to work: a broken autologin session can leave the device without a
 usable desktop.
@@ -58,6 +64,15 @@ Controls
 
 Configuration path override (testing)
 -------------------------------------
+
+Diagnostics:
+
+* `TAIJI_PICKER_ROTATE=0|90|180|270` overrides display rotation. On KMSDRM
+  portrait modes the picker rotates automatically; the detected SDL
+  orientation and mode are logged at startup.
+* `TAIJI_PICKER_SHOT=/tmp/picker.png` writes one rendered frame as PNG.
+* `TAIJI_PICKER_INPUT_GUARD_MS` changes the startup input-ignore window
+  (default 400 ms; no launch is possible before it expires).
 
 `TAIJI_PICKER_CONF_DIR` replaces the `/etc` prefix. For example:
 

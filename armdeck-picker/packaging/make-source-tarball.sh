@@ -21,6 +21,13 @@ cp -a "$HERE/CMakeLists.txt" "$HERE/lv_conf.h" "$HERE/src" "$STAGE/"
 mkdir -p "$STAGE/packaging"
 cp -a "$HERE/packaging/systemd" "$STAGE/packaging/"
 
+# Bundled CJK font (OFL). The picker only needs this one asset.
+mkdir -p "$STAGE/assets/fonts"
+cp -a "$ROOT/assets/fonts/TaijiCJK.ttf" "$STAGE/assets/fonts/"
+if [ -f "$ROOT/assets/fonts/OFL.txt" ]; then
+  cp -a "$ROOT/assets/fonts/OFL.txt" "$STAGE/assets/fonts/"
+fi
+
 # Bundle only what the build needs from LVGL.
 mkdir -p "$STAGE/third_party/lvgl"
 cp -a "$ROOT/third_party/lvgl/src" "$STAGE/third_party/lvgl/"

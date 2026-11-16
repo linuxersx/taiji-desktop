@@ -7,8 +7,13 @@ Standalone package for the pre-SDDM session picker. It has no dependency on
 /usr/bin/armdeck-picker
 /usr/lib/systemd/system/armdeck-picker.service
 /usr/lib/systemd/system-preset/90-armdeck-picker.preset
+/usr/share/armdeck-picker/TaijiCJK.ttf
+/usr/share/licenses/armdeck-picker/OFL.txt
 /usr/share/doc/armdeck-picker/README
 ```
+
+The bundled CJK font guarantees Chinese session names render even when no
+system Noto CJK font is installed.
 
 The service is **not enabled** by the package and the preset keeps it disabled.
 
@@ -28,7 +33,7 @@ docker exec taiji-arch-build sh -c '
   chown -R builder:builder /tmp/armdeck-picker-build
   su builder -c "cd /tmp/armdeck-picker-build && PKGEXT=.pkg.tar.zst makepkg -f"
 '
-cp /tmp/.../armdeck-picker-0.1.0-1-aarch64.pkg.tar.zst .
+cp /tmp/.../armdeck-picker-0.1.0-2-aarch64.pkg.tar.zst .
 ```
 
 Exact command used for the checked-in package:
@@ -47,14 +52,14 @@ docker exec taiji-arch-build sh -c '
   chown -R builder:builder /tmp/ap-build &&
   su builder -c "cd /tmp/ap-build && PKGEXT=.pkg.tar.zst makepkg -f"
 '
-docker cp taiji-arch-build:/tmp/ap-build/armdeck-picker-0.1.0-1-aarch64.pkg.tar.zst \
+docker cp taiji-arch-build:/tmp/ap-build/armdeck-picker-0.1.0-2-aarch64.pkg.tar.zst \
   armdeck-picker/packaging/arch-bin/
 ```
 
 ## Install / enable / disable
 
 ```sh
-sudo pacman -U armdeck-picker-0.1.0-1-aarch64.pkg.tar.zst
+sudo pacman -U armdeck-picker-0.1.0-2-aarch64.pkg.tar.zst
 
 # Enable only after verifying the SDDM session and target user.
 sudo systemctl enable armdeck-picker.service

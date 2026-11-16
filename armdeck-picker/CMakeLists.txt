@@ -72,6 +72,17 @@ target_compile_options(armdeck-picker PRIVATE
 )
 
 install(TARGETS armdeck-picker RUNTIME DESTINATION bin)
+if(PICKER_FONT)
+  # Bundle the CJK font so Chinese session names work even on images without
+  # Noto CJK. Runtime search prefers this copy when present.
+  install(FILES "${PICKER_FONT}"
+          DESTINATION share/armdeck-picker RENAME TaijiCJK.ttf)
+  set(PICKER_FONT_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/OFL.txt")
+  if(EXISTS "${PICKER_FONT_LICENSE}")
+    install(FILES "${PICKER_FONT_LICENSE}"
+            DESTINATION share/licenses/armdeck-picker)
+  endif()
+endif()
 install(FILES packaging/systemd/armdeck-picker.service
         DESTINATION lib/systemd/system)
 install(FILES packaging/systemd/90-armdeck-picker.preset
