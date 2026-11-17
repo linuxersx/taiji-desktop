@@ -1275,9 +1275,27 @@ static void create_session_row(int session_index, int row_h)
         lv_obj_set_style_text_color(comment, color_hex(COL_TEXT3), 0);
     }
 
-    lv_obj_t *badge = lv_label_create(row);
+    lv_obj_t *right = lv_obj_create(row);
+    lv_obj_remove_style_all(right);
+    lv_obj_set_size(right, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(right, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(right, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(right, scaled(8), 0);
+    lv_obj_remove_flag(right, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(right, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(right, LV_ALIGN_RIGHT_MID, 0, 0);
+
+    if (session_index == resolve_default_session()) {
+        lv_obj_t *def = lv_label_create(right);
+        lv_label_set_text(def, "默认");
+        lv_obj_set_style_text_font(def, FONT_XS, 0);
+        lv_obj_set_style_text_color(def, color_hex(0xF2C94C), 0);
+        lv_obj_set_style_bg_opa(def, LV_OPA_TRANSP, 0);
+    }
+
+    lv_obj_t *badge = lv_label_create(right);
     lv_label_set_text(badge, session_type_name(s->type));
-    lv_obj_align(badge, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_obj_set_style_text_font(badge, FONT_SM, 0);
     lv_obj_set_style_text_color(badge,
         color_hex(s->type == SESSION_TYPE_WAYLAND ? COL_ACCENT2 : COL_WARNING), 0);
