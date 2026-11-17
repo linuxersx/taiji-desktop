@@ -436,7 +436,7 @@ char *picker_timeout_config_path(void)
 int picker_config_timeout(void)
 {
     const char *env = getenv("TAIJI_PICKER_TIMEOUT");
-    int value = 5;
+    int value = 15;
     if (env && *env) {
         if (parse_timeout_value(env, &value)) return value;
     }
@@ -467,7 +467,7 @@ int picker_config_timeout(void)
         free(conf);
     }
     free(primary);
-    return 5;
+    return 15;
 }
 
 bool picker_save_timeout(int seconds, char *err, size_t err_size)

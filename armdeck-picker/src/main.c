@@ -704,7 +704,7 @@ static bool g_user_menu_open;
 static PadFamily g_pad_family = PAD_FAMILY_XBOX;
 
 static lv_obj_t *g_countdown_label;
-static int g_timeout_seconds = 5;
+static int g_timeout_seconds = 15;
 static int g_countdown_default = -1;
 static Uint32 g_countdown_start_ms;
 static Uint32 g_timeout_notice_until;
@@ -1711,10 +1711,11 @@ static void cycle_timeout(const char *trigger)
         return;
     }
     int next;
-    if (g_timeout_seconds == 5) next = 10;
-    else if (g_timeout_seconds == 10) next = 30;
+    if (g_timeout_seconds == 15) next = 30;
     else if (g_timeout_seconds == 30) next = 0;
-    else next = 5;
+    else if (g_timeout_seconds == 0) next = 5;
+    else if (g_timeout_seconds == 5) next = 10;
+    else next = 15;
     g_timeout_seconds = next;
 
     char err[512];
