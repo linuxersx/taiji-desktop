@@ -1,9 +1,11 @@
 [Unit]
 Description=ArmDeck pre-SDDM session picker
 Documentation=file:/usr/share/doc/armdeck-picker/README
-After=systemd-user-sessions.service
+After=systemd-user-sessions.service armdeck-steam-unpack.service
 Before=sddm.service
-Wants=sddm.service
+# Wait for the first-boot Steam unpack: it writes progress straight to
+# /dev/fb0 and would otherwise overwrite the picker's KMSDRM frame.
+Wants=sddm.service armdeck-steam-unpack.service
 Conflicts=getty@tty1.service
 ConditionPathExists=/dev/tty1
 
@@ -15,9 +17,9 @@ StandardOutput=journal
 StandardError=journal
 Environment=SDL_VIDEODRIVER=kmsdrm
 ExecStart=/usr/bin/armdeck-picker
-# Safety net: if the picker crashes, is cancelled, or exits before SDDM was
-# started, bring the display manager up instead of leaving a black console.
-ExecStopPost=-/usr/bin/systemctl start --no-block sddm.service
+# SDDM is pulled in by Wants= above and ordered after this oneshot unit, so
+# it starts when the picker exits.  Do not start it from ExecStopPost: that
+# creates a cycle with Before=sddm.service on first boot.
 Restart=no
 
 [Install]
