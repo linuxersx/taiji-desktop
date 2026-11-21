@@ -1,0 +1,23 @@
+# Maintainer: ArmDeck
+pkgname=armdeck-install-gui
+pkgver=0.1.0
+pkgrel=3
+pkgdesc="ArmDeck install-to-internal-storage wizard (Qt GUI)"
+arch=('aarch64')
+url="https://example.invalid/armdeck"
+license=('GPL-3.0-or-later')
+depends=('qt6-base' 'sdl2' 'sudo' 'armdeck-system')
+makedepends=('cmake' 'pkgconf')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+  cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build -j"$(nproc)"
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  DESTDIR="$pkgdir" cmake --install build
+}
