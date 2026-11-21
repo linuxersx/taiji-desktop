@@ -8,9 +8,14 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QDebug>
+#include <QFile>
 
 #include <signal.h>
 #include <unistd.h>
+
+#ifdef Q_OS_LINUX
+#include <QDir>
+#endif
 
 InstallerCli::InstallerCli(QObject *parent) : QObject(parent) {}
 
@@ -131,15 +136,56 @@ void InstallerCli::startInstall(const QStringList &args)
     }
 }
 
+#ifdef Q_OS_LINUX
+static QList<qint64> childPids(qint64 parent)
+{
+    QList<qint64> out;
+    const QStringList entries = QDir(QStringLiteral("/proc"))
+        .entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &entry : entries) {
+        bool ok = false;
+        const qint64 pid = entry.toLongLong(&ok);
+        if (!ok) continue;
+        QFile f(QStringLiteral("/proc/%1/stat").arg(entry));
+        if (!f.open(QIODevice::ReadOnly)) continue;
+        const QByteArray stat = f.readAll();
+        const int rp = stat.lastIndexOf(')');
+        if (rp < 0) continue;
+        const QList<QByteArray> rest = stat.mid(rp + 2).split(' ');
+        if (rest.size() > 1 && rest.at(1).toLongLong() == parent)
+            out.append(pid);
+    }
+    return out;
+}
+
+static void collectDescendants(qint64 pid, QList<qint64> *out)
+{
+    for (qint64 c : childPids(pid)) {
+        collectDescendants(c, out);
+        out->append(c); // deepest first, so cleanup traps run before sudo exits
+    }
+}
+#endif
+
 void InstallerCli::cancelInstall()
 {
     if (!installRunning()) return;
     m_cancelled = true;
     const qint64 pid = m_proc->processId();
-    if (pid > 0)
+    if (pid > 0) {
+        // The install process runs in its own session.  With sudo's use_pty
+        // default the installer can live in a different process group, so
+        // signal the whole descendant tree as well as the group.
+#ifdef Q_OS_LINUX
+        QList<qint64> pids;
+        collectDescendants(pid, &pids);
+        for (qint64 p : pids)
+            ::kill((pid_t)p, SIGTERM);
+#endif
         ::kill(-(pid_t)pid, SIGTERM); // setsid(): pgid == pid
-    else
+    } else {
         m_proc->terminate();
+    }
 }
 
 void InstallerCli::onStdout()

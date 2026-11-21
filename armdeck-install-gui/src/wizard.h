@@ -18,6 +18,9 @@ class QProgressBar;
 class QPlainTextEdit;
 class QTableWidget;
 class QTimer;
+class QHBoxLayout;
+class QResizeEvent;
+class QEventLoop;
 class InstallerCli;
 
 struct DiskInfo {
@@ -35,6 +38,8 @@ public:
 
 protected:
     void keyPressEvent(QKeyEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     enum Page { PageDisk, PageProbe, PagePersonal, PageSizes, PageConfirm, PageInstall, PageCount };
@@ -46,6 +51,7 @@ private:
     void buildSizesPage();
     void buildConfirmPage();
     void buildInstallPage();
+    void buildOverlay(QWidget *parent);
     void applyStyle();
     void loadDisks();
     void probeTarget();
@@ -62,6 +68,13 @@ private:
     void showDone(const QJsonObject &evt);
     void showInstallError(int code, const QString &message);
     void retryInstall();
+    void showCancelConfirm();
+    void doCancelInstall();
+    void notify(const QString &title, const QString &text);
+    int choose(const QString &title, const QString &text,
+               const QStringList &labels, int acceptIndex = 0);
+    void layoutOverlay();
+    QEventLoop *m_activeLoop = nullptr;
     void rebootNow();
     QString selectedTarget() const;
     bool targetUsable(const DiskInfo &d) const;
@@ -81,6 +94,7 @@ private:
     bool m_done = false;
     bool m_busy = false;
     bool m_errorShown = false;
+    bool m_retryPending = false;
     QString m_backup;
     QString m_lastError;
     int m_lastErrorCode = 0;
@@ -119,10 +133,19 @@ private:
 
     QProgressBar *m_progress = nullptr;
     QLabel *m_installStep = nullptr;
+    QStackedWidget *m_outputStack = nullptr;
     QPlainTextEdit *m_log = nullptr;
     QPushButton *m_cancelBtn = nullptr;
     QWidget *m_donePanel = nullptr;
     QLabel *m_doneLabel = nullptr;
+    QWidget *m_cancelConfirm = nullptr;
+    QPushButton *m_cancelYesBtn = nullptr;
+    QPushButton *m_cancelNoBtn = nullptr;
+
+    QWidget *m_overlay = nullptr;
+    QLabel *m_overlayTitle = nullptr;
+    QLabel *m_overlayText = nullptr;
+    QHBoxLayout *m_overlayButtons = nullptr;
 
     InstallerCli *m_cli = nullptr;
     QTimer *m_padTimer = nullptr;

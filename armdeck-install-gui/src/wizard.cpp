@@ -6,6 +6,7 @@
 #include <QComboBox>
 #include <QCompleter>
 #include <QDateTime>
+#include <QEventLoop>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -95,40 +96,6 @@ static QString stepText(const QString &id)
     return id;
 }
 
-static void msgWarn(QWidget *parent, const QString &title, const QString &text)
-{
-    QMessageBox box(QMessageBox::Warning, title, text, QMessageBox::NoButton, parent);
-    box.addButton(QStringLiteral("确定"), QMessageBox::AcceptRole);
-    box.exec();
-}
-
-static void msgError(QWidget *parent, const QString &title, const QString &text)
-{
-    QMessageBox box(QMessageBox::Critical, title, text, QMessageBox::NoButton, parent);
-    box.addButton(QStringLiteral("确定"), QMessageBox::AcceptRole);
-    box.exec();
-}
-
-static bool askRetry(QWidget *parent, const QString &title, const QString &text)
-{
-    QMessageBox box(QMessageBox::Question, title, text, QMessageBox::NoButton, parent);
-    QPushButton *yes = box.addButton(QStringLiteral("重试"), QMessageBox::AcceptRole);
-    box.addButton(QStringLiteral("返回"), QMessageBox::RejectRole);
-    box.exec();
-    return box.clickedButton() == yes;
-}
-
-static bool askCancelInstall(QWidget *parent)
-{
-    QMessageBox box(QMessageBox::Question, QStringLiteral("取消安装"),
-        QStringLiteral("安装正在进行。取消会终止安装器并清理临时挂载，确定吗？"),
-        QMessageBox::NoButton, parent);
-    QPushButton *yes = box.addButton(QStringLiteral("取消安装"), QMessageBox::AcceptRole);
-    box.addButton(QStringLiteral("继续安装"), QMessageBox::RejectRole);
-    box.exec();
-    return box.clickedButton() == yes;
-}
-
 } // namespace
 
 Wizard::Wizard(QWidget *parent) : QMainWindow(parent)
@@ -174,13 +141,22 @@ Wizard::Wizard(QWidget *parent) : QMainWindow(parent)
     });
     connect(m_cli, &InstallerCli::finished, this, [this](int code, bool cancelled) {
         m_installing = false;
+        if (m_retryPending) {
+            m_retryPending = false;
+            retryInstall();
+            return;
+        }
         if (m_done) return;
         if (cancelled) {
+            if (m_cancelConfirm) m_cancelConfirm->hide();
             m_lastError = QStringLiteral("安装已取消");
             m_lastErrorCode = 0;
             if (m_installStep) m_installStep->setText(m_lastError);
             if (m_cancelBtn) m_cancelBtn->setEnabled(false);
             setPage(PageConfirm);
+            notify(QStringLiteral("安装已取消"),
+                QStringLiteral("安装器已终止，临时挂载由安装器清理。\n"
+                               "需要继续时请重新输入 serial 开始安装。"));
             return;
         }
         if (code != 0) {
@@ -275,7 +251,7 @@ void Wizard::buildUi()
                 const QString typed = m_tzBox->currentText().trimmed();
                 if (tz.isEmpty() && typed != QStringLiteral("保持镜像默认")
                     && !QFileInfo::exists(QStringLiteral("/usr/share/zoneinfo/") + typed)) {
-                    msgWarn(this, QStringLiteral("时区无效"),
+                    notify(QStringLiteral("时区无效"),
                         QStringLiteral("找不到时区 %1，请从列表中选择或输入有效的 zoneinfo 名称。").arg(typed));
                     return;
                 }
@@ -283,7 +259,7 @@ void Wizard::buildUi()
                 if (!host.isEmpty()) {
                     static const QRegularExpression re(QStringLiteral("^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"));
                     if (!re.match(host).hasMatch()) {
-                        msgWarn(this, QStringLiteral("主机名无效"),
+                        notify(QStringLiteral("主机名无效"),
                             QStringLiteral("主机名只能包含字母、数字和连字符，长度 1–63，且不能以连字符开头或结尾。"));
                         return;
                     }
@@ -300,16 +276,118 @@ void Wizard::buildUi()
     connect(m_backBtn, &QPushButton::clicked, this, [this] {
         if (m_page == PageDisk) { close(); return; }
         if (m_page == PageInstall) {
-            if (m_installing) {
-                if (askCancelInstall(this)) m_cli->cancelInstall();
-            } else {
-                setPage(PageConfirm);
-            }
+            if (m_installing) showCancelConfirm();
+            else setPage(PageConfirm);
             return;
         }
         setPage(m_page - 1);
     });
+    buildOverlay(central);
     setPage(PageDisk);
+}
+
+void Wizard::buildOverlay(QWidget *parent)
+{
+    m_overlay = new QWidget(parent);
+    m_overlay->setObjectName("overlay");
+    m_overlay->setAttribute(Qt::WA_StyledBackground, true);
+    m_overlay->hide();
+
+    auto *outer = new QVBoxLayout(m_overlay);
+    outer->addStretch(1);
+    auto *center = new QHBoxLayout();
+    center->addStretch(1);
+    auto *card = new QFrame(m_overlay);
+    card->setObjectName("overlayCard");
+    card->setMinimumWidth(560);
+    card->setMaximumWidth(860);
+    auto *cl = new QVBoxLayout(card);
+    cl->setContentsMargins(30, 24, 30, 22);
+    cl->setSpacing(16);
+    m_overlayTitle = new QLabel(card);
+    m_overlayTitle->setObjectName("overlayTitle");
+    m_overlayText = new QLabel(card);
+    m_overlayText->setWordWrap(true);
+    m_overlayText->setTextFormat(Qt::RichText);
+    m_overlayButtons = new QHBoxLayout();
+    m_overlayButtons->addStretch(1);
+    cl->addWidget(m_overlayTitle);
+    cl->addWidget(m_overlayText);
+    cl->addLayout(m_overlayButtons);
+    center->addWidget(card);
+    center->addStretch(1);
+    outer->addLayout(center);
+    outer->addStretch(1);
+}
+
+void Wizard::layoutOverlay()
+{
+    if (!m_overlay) return;
+    QWidget *host = m_overlay->parentWidget();
+    if (host) m_overlay->setGeometry(host->rect());
+}
+
+void Wizard::resizeEvent(QResizeEvent *e)
+{
+    QMainWindow::resizeEvent(e);
+    layoutOverlay();
+}
+
+bool Wizard::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_overlay && event->type() == QEvent::KeyPress) {
+        auto *ke = static_cast<QKeyEvent *>(event);
+        if (ke->key() == Qt::Key_Escape && m_activeLoop) {
+            m_activeLoop->quit();
+            return true;
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
+void Wizard::notify(const QString &title, const QString &text)
+{
+    choose(title, text, {QStringLiteral("确定")}, 0);
+}
+
+int Wizard::choose(const QString &title, const QString &text,
+                   const QStringList &labels, int acceptIndex)
+{
+    if (!m_overlay) return acceptIndex;
+    m_overlayTitle->setText(title);
+    m_overlayText->setText(text);
+
+    QList<QPushButton *> buttons;
+    while (QLayoutItem *item = m_overlayButtons->takeAt(0)) {
+        if (QWidget *w = item->widget()) w->deleteLater();
+        delete item;
+    }
+    m_overlayButtons->addStretch(1);
+    QEventLoop loop;
+    int result = -1;
+    for (int i = 0; i < labels.size(); ++i) {
+        auto *b = new QPushButton(labels.at(i), m_overlay);
+        if (i == acceptIndex) b->setDefault(true);
+        connect(b, &QPushButton::clicked, this, [&loop, &result, i] {
+            result = i;
+            loop.quit();
+        });
+        m_overlayButtons->addWidget(b);
+        buttons.append(b);
+    }
+    layoutOverlay();
+    m_overlay->raise();
+    m_overlay->show();
+    if (buttons.size() > acceptIndex && acceptIndex >= 0)
+        buttons.at(acceptIndex)->setFocus();
+    m_overlay->installEventFilter(this);
+    m_activeLoop = &loop;
+    loop.exec();
+    m_activeLoop = nullptr;
+    m_overlay->removeEventFilter(this);
+    m_overlay->hide();
+    for (QPushButton *b : buttons) b->deleteLater();
+    return result;
 }
 
 static QWidget *pageShell(QVBoxLayout **out)
@@ -544,7 +622,25 @@ void Wizard::buildInstallPage()
     m_log = new QPlainTextEdit(p);
     m_log->setReadOnly(true);
     m_log->setMaximumBlockCount(300);
-    v->addWidget(m_log, 1);
+
+    m_outputStack = new QStackedWidget(p);
+    m_outputStack->addWidget(m_log);
+    v->addWidget(m_outputStack, 1);
+
+    m_cancelConfirm = new QWidget(p);
+    auto *confirmRow = new QHBoxLayout(m_cancelConfirm);
+    confirmRow->setContentsMargins(0, 0, 0, 0);
+    auto *confirmText = new QLabel(QStringLiteral(
+        "取消会终止安装器并清理临时挂载，确定吗？"), m_cancelConfirm);
+    confirmText->setObjectName("danger");
+    confirmText->setWordWrap(true);
+    confirmRow->addWidget(confirmText, 1);
+    m_cancelYesBtn = new QPushButton(QStringLiteral("取消安装"), m_cancelConfirm);
+    m_cancelNoBtn = new QPushButton(QStringLiteral("继续安装"), m_cancelConfirm);
+    confirmRow->addWidget(m_cancelYesBtn);
+    confirmRow->addWidget(m_cancelNoBtn);
+    m_cancelConfirm->hide();
+    v->addWidget(m_cancelConfirm);
 
     auto *row = new QHBoxLayout();
     row->addStretch(1);
@@ -566,14 +662,17 @@ void Wizard::buildInstallPage()
     dorow->addWidget(later);
     dorow->addStretch(1);
     dl->addLayout(dorow);
-    m_donePanel->hide();
-    v->addWidget(m_donePanel);
+    dl->addStretch(1);
+    m_outputStack->addWidget(m_donePanel);
+    m_outputStack->setCurrentWidget(m_log);
 
     m_stack->addWidget(p);
-    connect(m_cancelBtn, &QPushButton::clicked, this, [this] {
-        if (askCancelInstall(this))
-            m_cli->cancelInstall();
+    connect(m_cancelBtn, &QPushButton::clicked, this, [this] { showCancelConfirm(); });
+    connect(m_cancelNoBtn, &QPushButton::clicked, this, [this] {
+        m_cancelConfirm->hide();
+        if (m_cancelBtn) m_cancelBtn->show();
     });
+    connect(m_cancelYesBtn, &QPushButton::clicked, this, [this] { doCancelInstall(); });
     connect(reboot, &QPushButton::clicked, this, [this] { rebootNow(); });
     connect(later, &QPushButton::clicked, this, [this] { close(); });
 }
@@ -590,7 +689,8 @@ void Wizard::applyStyle()
         QLabel#danger { color: #ff6b6b; font-size: 16px; }
         QLabel#busy { color: #7fd1ff; font-size: 15px; }
         QFrame#line { color: #2a2f3d; }
-        QSpinBox QLineEdit { background: transparent; border: none; padding-left: 8px; }
+        QSpinBox { padding-left: 10px; padding-right: 26px; }
+        QSpinBox QLineEdit { background: transparent; border: none; padding: 0 2px 0 10px; }
         QListWidget, QTableWidget, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox {
             background: #171a24; border: 1px solid #2a2f3d; border-radius: 10px;
             padding: 8px; selection-background-color: #2d4a7a;
@@ -606,9 +706,10 @@ void Wizard::applyStyle()
                        background: #171a24; height: 26px; }
         QProgressBar::chunk { background: #4a8cff; border-radius: 7px; }
         QCheckBox { spacing: 10px; }
+        QWidget#overlay { background: rgba(0, 0, 0, 170); }
+        QFrame#overlayCard { background: #171a24; border: 1px solid #343b4f; border-radius: 14px; }
+        QLabel#overlayTitle { font-size: 26px; font-weight: 700; }
         QComboBox QAbstractItemView { background: #171a24; selection-background-color: #2d4a7a; }
-        QMessageBox { background: #171a24; }
-        QMessageBox QLabel { color: #e8eaf2; }
     )"));
 }
 
@@ -644,15 +745,18 @@ void Wizard::setPage(int page)
             if (pa.contains("--autologin")) pretty << QStringLiteral("自动登录");
             person = pretty.join(QStringLiteral("<br>"));
         }
+        const bool removable = m_selected >= 0 && m_selected < m_disks.size()
+                               && m_disks[m_selected].removable;
         m_confirmSummary->setText(QStringLiteral(
-            "<b>目标盘</b>&nbsp;&nbsp;%1&nbsp;&nbsp;%2<br>"
+            "<b>目标盘</b>&nbsp;&nbsp;%1&nbsp;&nbsp;%2%7<br>"
             "<b>serial</b>&nbsp;&nbsp;%3<br>"
             "<b>容量</b>&nbsp;&nbsp;%4<br><br>"
             "<b>将创建的分区</b><br>%5<br>"
             "<b>个性化</b><br>%6")
             .arg(jsonString(t, "path"), jsonString(t, "model"),
                  m_serial.toHtmlEscaped(), humanBytes(jsonInt(t, "size_bytes")),
-                 parts, person));
+                 parts, person,
+                 removable ? QStringLiteral("&nbsp;&nbsp;<b>（可移除介质）</b>") : QString()));
         m_confirmEdit->clear();
         m_confirmHint->setText(QStringLiteral("提示：也可输入 ERASE"));
     } else if (page == PageInstall) {
@@ -735,7 +839,7 @@ void Wizard::loadDisks()
     QString err;
     if (!m_cli->runJson({QStringLiteral("disks"), QStringLiteral("--json")}, &out, &err, 30000)) {
         setBusy(false);
-        msgError(this, QStringLiteral("读取磁盘失败"), err);
+        notify(QStringLiteral("读取磁盘失败"), err.toHtmlEscaped());
         return;
     }
     m_disks.clear();
@@ -789,7 +893,11 @@ void Wizard::loadDisks()
 
 bool Wizard::targetUsable(const DiskInfo &d) const
 {
-    return !d.removable && d.hasUserdata && !d.isRoot && !d.mounted && !d.installed;
+    // Removable media stays locked unless the operator explicitly enabled
+    // "show removable media"; a selected removable target then makes the GUI
+    // pass --allow-removable to the installer.
+    return (!d.removable || m_showRemovable)
+           && d.hasUserdata && !d.isRoot && !d.mounted && !d.installed;
 }
 
 QString Wizard::disabledReason(const DiskInfo &d) const
@@ -818,7 +926,7 @@ void Wizard::probeTarget()
     if (!m_cli->runJson({QStringLiteral("probe"), QStringLiteral("--target"), target,
                          QStringLiteral("--json")}, &out, &err)) {
         setBusy(false);
-        msgError(this, QStringLiteral("探测失败"), err);
+        notify(QStringLiteral("探测失败"), err.toHtmlEscaped());
         return;
     }
     m_probe = out;
@@ -863,6 +971,9 @@ void Wizard::probeTarget()
         warn += QStringLiteral("缺少工具：%1\n").arg(missing);
     if (sd.isEmpty())
         warn += QStringLiteral("没有检测到 ArmDeck SD；请先插卡并从 SD 启动。\n");
+    if (m_selected >= 0 && m_selected < m_disks.size() && m_disks[m_selected].removable)
+        warn += QStringLiteral("警告：目标是可移除介质；安装会加 --allow-removable，"
+                               "写入期间拔出会导致安装失败。\n");
     if (!m_serial.isEmpty())
         warn += QStringLiteral("安装时需输入 serial：%1\n").arg(m_serial);
     m_probeWarn->setText(warn);
@@ -1014,9 +1125,10 @@ void Wizard::startInstall()
     m_progress->setValue(0);
     m_installStep->setText(QStringLiteral("正在启动安装器…"));
     m_log->clear();
-    m_log->show();
+    if (m_outputStack) m_outputStack->setCurrentWidget(m_log);
     if (m_cancelBtn) { m_cancelBtn->setEnabled(true); m_cancelBtn->show(); }
     if (m_donePanel) m_donePanel->hide();
+    if (m_cancelConfirm) m_cancelConfirm->hide();
     m_stepLabel->setText(QStringLiteral("第 6 / 6 步"));
     m_nextBtn->setVisible(false);
     m_backBtn->setVisible(false);
@@ -1029,19 +1141,42 @@ void Wizard::resetInstallUi()
     if (m_installStep) m_installStep->setText(QStringLiteral("准备安装…"));
     if (m_log) m_log->clear();
     if (m_cancelBtn) { m_cancelBtn->setEnabled(true); m_cancelBtn->show(); }
-    if (m_log) m_log->show();
+    if (m_outputStack) m_outputStack->setCurrentWidget(m_log);
     if (m_donePanel) m_donePanel->hide();
+    if (m_cancelConfirm) m_cancelConfirm->hide();
+    if (m_cancelBtn) m_cancelBtn->show();
     m_done = false;
+}
+
+void Wizard::showCancelConfirm()
+{
+    if (!m_installing || !m_cancelConfirm) return;
+    m_cancelConfirm->show();
+    if (m_cancelBtn) m_cancelBtn->hide();
+    if (m_cancelYesBtn) m_cancelYesBtn->setFocus();
+}
+
+void Wizard::doCancelInstall()
+{
+    if (!m_installing) return;
+    if (m_cancelConfirm) m_cancelConfirm->hide();
+    if (m_cancelBtn) {
+        m_cancelBtn->setEnabled(false);
+        m_cancelBtn->show();
+    }
+    if (m_installStep) m_installStep->setText(QStringLiteral("正在取消安装…"));
+    m_cli->cancelInstall();
 }
 
 void Wizard::showDone(const QJsonObject &)
 {
+    if (m_cancelConfirm) m_cancelConfirm->hide();
     m_done = true;
     m_installing = false;
     m_progress->setValue(100);
     m_installStep->setText(QStringLiteral("安装完成"));
     if (m_cancelBtn) { m_cancelBtn->setEnabled(false); m_cancelBtn->hide(); }
-    if (m_log) m_log->hide();
+    if (m_outputStack) m_outputStack->setCurrentWidget(m_donePanel);
     m_doneLabel->setText(QStringLiteral(
         "<b>安装完成，校验通过。</b><br><br>"
         "备份目录：%1<br><br>"
@@ -1052,6 +1187,7 @@ void Wizard::showDone(const QJsonObject &)
 
 void Wizard::showInstallError(int code, const QString &message)
 {
+    if (m_cancelConfirm) m_cancelConfirm->hide();
     m_lastError = message;
     m_lastErrorCode = code;
     m_errorShown = true;
@@ -1061,14 +1197,23 @@ void Wizard::showInstallError(int code, const QString &message)
     if (m_log) m_log->appendPlainText(QStringLiteral("ERROR %1: %2").arg(code).arg(message));
 
     if (code == 5) {
-        if (askRetry(this, QStringLiteral("安装失败"),
-                     QStringLiteral("%1\n\n是否使用 --resume 重试？").arg(message))) {
-            retryInstall();
+        if (choose(QStringLiteral("安装失败"),
+                   QStringLiteral("%1<br><br>是否使用 --resume 重试？").arg(message.toHtmlEscaped()),
+                   {QStringLiteral("重试"), QStringLiteral("返回")}, 0) == 0) {
+            if (m_cli->installRunning()) {
+                // The error event arrives before the installer exits; wait for
+                // its cleanup trap before starting the resume run.
+                m_retryPending = true;
+                if (m_installStep)
+                    m_installStep->setText(QStringLiteral("等待安装器退出后重试…"));
+            } else {
+                retryInstall();
+            }
             return;
         }
     } else {
-        msgError(this, QStringLiteral("安装失败"),
-            QStringLiteral("%1\n\n退出码：%2").arg(message).arg(code));
+        notify(QStringLiteral("安装失败"),
+            QStringLiteral("%1<br><br>退出码：%2").arg(message.toHtmlEscaped()).arg(code));
     }
     setPage(PageConfirm);
 }
@@ -1103,8 +1248,7 @@ void Wizard::rebootNow()
     if (InstallerCli::isRoot()) cmd << QStringLiteral("systemctl") << QStringLiteral("reboot");
     else cmd << QStringLiteral("sudo") << QStringLiteral("-n") << QStringLiteral("systemctl") << QStringLiteral("reboot");
     if (!QProcess::startDetached(cmd.first(), cmd.mid(1))) {
-        msgError(this, QStringLiteral("重启失败"),
-            QStringLiteral("无法执行系统重启命令。请手动重启。"));
+        notify(QStringLiteral("重启失败"), QStringLiteral("无法执行系统重启命令。请手动重启。"));
     }
 }
 
@@ -1134,32 +1278,43 @@ void Wizard::pollGamepad()
         if (e.type == SDL_CONTROLLERBUTTONDOWN) {
             switch (e.cbutton.button) {
                 case SDL_CONTROLLER_BUTTON_A:
-                    if (now - (Uint32)m_lastPadMs < 120) break;
+                    if (now - (Uint32)m_lastPadMs < 150) break;
                     m_lastPadMs = now;
-                    QApplication::sendEvent(this, new QKeyEvent(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier));
+                    if (m_overlay && m_overlay->isVisible()) {
+                        if (QWidget *fw = QApplication::focusWidget())
+                            QApplication::sendEvent(fw, new QKeyEvent(QEvent::KeyPress,
+                                Qt::Key_Return, Qt::NoModifier));
+                    } else if (m_nextBtn && m_nextBtn->isVisible() && m_nextBtn->isEnabled()) {
+                        m_nextBtn->click();
+                    }
                     break;
                 case SDL_CONTROLLER_BUTTON_B:
-                    if (now - (Uint32)m_lastPadMs < 120) break;
+                    if (now - (Uint32)m_lastPadMs < 150) break;
                     m_lastPadMs = now;
                     QApplication::sendEvent(this, new QKeyEvent(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier));
                     break;
                 case SDL_CONTROLLER_BUTTON_DPAD_UP:
-                    QApplication::sendEvent(QApplication::focusWidget(),
-                        new QKeyEvent(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier));
+                case SDL_CONTROLLER_BUTTON_DPAD_DOWN: {
+                    const bool up = e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP;
+                    QWidget *fw = QApplication::focusWidget();
+                    if (m_page == PageDisk && m_diskList)
+                        fw = m_diskList;
+                    if (fw)
+                        QApplication::sendEvent(fw, new QKeyEvent(QEvent::KeyPress,
+                            up ? Qt::Key_Up : Qt::Key_Down, Qt::NoModifier));
                     break;
-                case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
-                    QApplication::sendEvent(QApplication::focusWidget(),
-                        new QKeyEvent(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier));
-                    break;
+                }
                 default: break;
             }
         } else if (e.type == SDL_CONTROLLERAXISMOTION && e.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
             const int v = e.caxis.value;
-            if (std::abs(v) > 24000 && now - (Uint32)m_lastPadMs > 160) {
+            if (std::abs(v) > 24000 && now - (Uint32)m_lastPadMs > 180) {
                 m_lastPadMs = now;
-                const int key = v < 0 ? Qt::Key_Up : Qt::Key_Down;
-                QApplication::sendEvent(QApplication::focusWidget(),
-                    new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier));
+                QWidget *fw = QApplication::focusWidget();
+                if (m_page == PageDisk && m_diskList) fw = m_diskList;
+                if (fw)
+                    QApplication::sendEvent(fw, new QKeyEvent(QEvent::KeyPress,
+                        v < 0 ? Qt::Key_Up : Qt::Key_Down, Qt::NoModifier));
             }
         }
     }
@@ -1167,12 +1322,31 @@ void Wizard::pollGamepad()
 
 void Wizard::keyPressEvent(QKeyEvent *e)
 {
+    if (m_overlay && m_overlay->isVisible()) {
+        if (e->key() == Qt::Key_Escape && m_activeLoop) {
+            m_activeLoop->quit();
+            return;
+        }
+        if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {
+            if (QWidget *fw = QApplication::focusWidget()) {
+                QApplication::sendEvent(fw, new QKeyEvent(QEvent::KeyPress,
+                    Qt::Key_Return, Qt::NoModifier));
+                return;
+            }
+        }
+    }
     if (e->key() == Qt::Key_Escape) {
         if (m_page == PageInstall) {
-            if (m_installing && askCancelInstall(this))
-                m_cli->cancelInstall();
-            else if (!m_installing)
+            if (m_installing) {
+                if (m_cancelConfirm && m_cancelConfirm->isVisible()) {
+                    m_cancelConfirm->hide();
+                    if (m_cancelBtn) m_cancelBtn->show();
+                } else {
+                    showCancelConfirm();
+                }
+            } else {
                 setPage(PageConfirm);
+            }
         } else if (m_page == PageDisk) {
             close();
         } else {

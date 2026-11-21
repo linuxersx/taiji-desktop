@@ -1,7 +1,7 @@
 # Maintainer: ArmDeck
 pkgname=armdeck-install-gui
 pkgver=0.1.0
-pkgrel=3
+pkgrel=5
 pkgdesc="ArmDeck install-to-internal-storage wizard (Qt GUI)"
 arch=('aarch64')
 url="https://example.invalid/armdeck"

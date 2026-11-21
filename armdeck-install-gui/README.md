@@ -19,7 +19,12 @@ itself and never modifies ARMDECKSYS.
    displays the real `partitions[].number` from `plan`.
 5. Confirmation — the target serial (or `ERASE`) must be typed.
 6. `install --json-events` — streamed progress, cancel via SIGTERM to the
-   installer's process group, no automatic reboot.
+   installer's process group (and every descendant, in case sudo's `use_pty`
+   put the installer in another group), no automatic reboot.
+
+Messages and the cancel confirmation are drawn as in-window overlays rather
+than native `QMessageBox` windows, so they render identically under the
+Wayland session, a bare X server and the offscreen test backend.
 
 ## CLI adapter
 
