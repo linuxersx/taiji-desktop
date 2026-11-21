@@ -39,10 +39,11 @@ int main(int argc, char **argv)
     // Only one install wizard may run at a time; two wizards could otherwise
     // start two installers against different disks.
     QString lockDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-    if (lockDir.isEmpty()) lockDir = QDir::tempPath();
+    if (lockDir.isEmpty() || !QFileInfo(lockDir).isWritable())
+        lockDir = QDir::tempPath();
     QLockFile lock(QDir(lockDir).filePath(QStringLiteral("armdeck-install-gui.lock")));
     lock.setStaleLockTime(30000);
-    if (!lock.tryLock(100)) {
+    if (!lock.tryLock(100) && lock.error() == QLockFile::LockFailedError) {
         QMessageBox box(QMessageBox::Warning, QStringLiteral("安装向导已在运行"),
             QStringLiteral("已经有一个安装向导在运行。请先完成或关闭它。"),
             QMessageBox::NoButton);

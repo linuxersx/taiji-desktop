@@ -1271,7 +1271,6 @@ void Wizard::initGamepad()
 void Wizard::pollGamepad()
 {
     if (!m_pad) return;
-    SDL_GameController *c = (SDL_GameController *)m_pad;
     SDL_Event e;
     const Uint32 now = SDL_GetTicks();
     while (SDL_PollEvent(&e)) {
