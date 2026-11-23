@@ -10,6 +10,7 @@
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <spawn.h>
@@ -2563,6 +2564,19 @@ int main(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
+
+    /* Earliest possible userspace marker.  journald can be unavailable or the
+     * process can die before the first stderr write; /dev/kmsg survives both
+     * and tells us whether the dynamic loader reached main() at all. */
+    int kmsg = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+    if (kmsg >= 0) {
+        char line[96];
+        int n = snprintf(line, sizeof(line),
+                         "[armdeck-picker] main entered pid=%d\n", (int)getpid());
+        if (n > 0)
+            (void)!write(kmsg, line, (size_t)n);
+        close(kmsg);
+    }
 
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);

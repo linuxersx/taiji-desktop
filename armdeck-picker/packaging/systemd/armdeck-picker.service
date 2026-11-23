@@ -11,8 +11,11 @@ ConditionPathExists=/dev/tty1
 
 [Service]
 Type=oneshot
-TTYPath=/dev/tty1
-StandardInput=tty
+# Do not let systemd open /dev/tty1 before exec.  On MT6785 first boot the
+# tty/VT path can block before the picker reaches main(), producing no logs
+# and a MemoryPeak of only a few hundred KiB.  SDL KMSDRM/evdev tolerates a
+# missing controlling terminal; the picker uses gamepad/touch input.
+StandardInput=null
 StandardOutput=journal
 StandardError=journal
 Environment=SDL_VIDEODRIVER=kmsdrm
