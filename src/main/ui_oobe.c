@@ -144,12 +144,12 @@ static void oobe_welcome(App *app, lv_obj_t *parent, int x, int w, int y, int h)
         int xl = ui_text_height(FONT_XL);
         int xs = ui_text_height(FONT_XS);
         int cy = y;
-        ui_label_center(parent, "太极", FONT_XL, PAL.text, 0, cy, w, xl);
+        ui_label_center(parent, "太极", FONT_XL, PAL.text, x, cy, w, xl);
         ui_label_center(parent, "TAIJI / NOVARETRO DESKTOP", FONT_XS,
-                        PAL.text3, 0, cy + xl + 2, w, xs);
-        ui_label_center(parent, line, FONT_XS, PAL.text2, 0,
+                        PAL.text3, x, cy + xl + 2, w, xs);
+        ui_label_center(parent, line, FONT_XS, PAL.text2, x,
                         cy + xl + xs + 8, w, xs);
-        ui_label_center(parent, start, FONT_MD, PAL.accent2, 0,
+        ui_label_center(parent, start, FONT_MD, PAL.accent2, x,
                         cy + xl + xs * 2 + 16, w, md_h);
         return;
     }
@@ -157,12 +157,12 @@ static void oobe_welcome(App *app, lv_obj_t *parent, int x, int w, int y, int h)
     int hero_h = ui_text_height(FONT_HERO);
     int cy = y + h / 2 - hero_h - 40;
     if (cy < y) cy = y;
-    ui_label_center(parent, "太极", FONT_HERO, PAL.text, 0, cy, w, hero_h);
+    ui_label_center(parent, "太极", FONT_HERO, PAL.text, x, cy, w, hero_h);
     ui_label_center(parent, "TAIJI / NOVARETRO DESKTOP", FONT_SM,
-                    PAL.text3, 0, cy + hero_h + 6, w, sm_h);
-    ui_label_center(parent, line, FONT_SM, PAL.text2, 0,
+                    PAL.text3, x, cy + hero_h + 6, w, sm_h);
+    ui_label_center(parent, line, FONT_SM, PAL.text2, x,
                     cy + hero_h + sm_h + 24, w, sm_h);
-    ui_label_center(parent, start, FONT_MD, PAL.accent2, 0,
+    ui_label_center(parent, start, FONT_MD, PAL.accent2, x,
                     cy + hero_h + sm_h + 68, w, md_h);
 }
 
