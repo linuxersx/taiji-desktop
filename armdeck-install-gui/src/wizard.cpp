@@ -887,7 +887,29 @@ void Wizard::updateHeader()
 void Wizard::updateNav()
 {
     const bool install = m_page == PageInstall;
-    m_backBtn->setText(QStringLiteral("返回  (B / Esc)"));
+    const char *confirm_key = "A";
+    const char *back_key = "B";
+    if (m_padFamily == PadFamily::PlayStation) {
+        confirm_key = "×";
+        back_key = "○";
+    } else if (m_padFamily == PadFamily::Switch) {
+        confirm_key = "B";
+        back_key = "A";
+    }
+    const QString confirm = QString::fromUtf8(confirm_key);
+    const QString back = QString::fromUtf8(back_key);
+
+    m_backBtn->setText(QStringLiteral("返回  (%1 / Esc)").arg(back));
+    m_nextBtn->setText(m_page == PageConfirm
+        ? QStringLiteral("开始安装  (%1 / Enter)").arg(confirm)
+        : QStringLiteral("下一步  (%1 / Enter)").arg(confirm));
+    if (m_cancelBtn)
+        m_cancelBtn->setText(QStringLiteral("取消安装  (%1 / Esc)").arg(back));
+    if (m_cancelYesBtn)
+        m_cancelYesBtn->setText(QStringLiteral("取消安装  (%1 / Enter)").arg(confirm));
+    if (m_cancelNoBtn)
+        m_cancelNoBtn->setText(QStringLiteral("继续安装  (%1 / Esc)").arg(back));
+
     m_backBtn->setVisible(!install);
     m_nextBtn->setVisible(!install);
     m_nextBtn->setEnabled(!m_busy && !m_installing);
@@ -896,24 +918,19 @@ void Wizard::updateNav()
 
     switch (m_page) {
         case PageDisk:
-            m_nextBtn->setText(QStringLiteral("下一步  (A / Enter)"));
             m_nextBtn->setEnabled(!m_busy && m_selected >= 0 && targetUsable(m_disks[m_selected]));
             break;
         case PageProbe:
-            m_nextBtn->setText(QStringLiteral("下一步  (A / Enter)"));
             m_nextBtn->setEnabled(!m_busy && !jsonString(m_probe, "missing_tools").size()
                                  && !jsonBool(m_probe, "installed")
                                  && !m_probe.value("sd").toObject().isEmpty());
             break;
         case PagePersonal:
-            m_nextBtn->setText(QStringLiteral("下一步  (A / Enter)"));
             break;
         case PageSizes:
-            m_nextBtn->setText(QStringLiteral("下一步  (A / Enter)"));
             m_nextBtn->setEnabled(!m_busy && m_planOk);
             break;
         case PageConfirm: {
-            m_nextBtn->setText(QStringLiteral("开始安装  (A / Enter)"));
             const QString want = m_serial.isEmpty() ? QString() : m_serial;
             const QString text = m_confirmEdit ? m_confirmEdit->text().trimmed() : QString();
             m_nextBtn->setEnabled(!m_busy && !text.isEmpty()
@@ -1369,10 +1386,40 @@ void Wizard::rebootNow()
     }
 }
 
+static Wizard::PadFamily pad_family_for(SDL_GameController *c)
+{
+    /* Same three families as Taiji/picker: Xbox, PlayStation, Switch. */
+    switch (SDL_GameControllerGetType(c)) {
+    case SDL_CONTROLLER_TYPE_PS3:
+    case SDL_CONTROLLER_TYPE_PS4:
+    case SDL_CONTROLLER_TYPE_PS5:
+        return Wizard::PadFamily::PlayStation;
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+        return Wizard::PadFamily::Switch;
+    default:
+        break;
+    }
+    const QString name = QString::fromUtf8(
+        SDL_GameControllerName(c) ? SDL_GameControllerName(c) : "").toLower();
+    if (name.contains("playstation") || name.contains("dualsense") ||
+        name.contains("dualshock") || name.contains("sony"))
+        return Wizard::PadFamily::PlayStation;
+    if (name.contains("switch") || name.contains("nintendo") ||
+        name.contains("joy-con") || name.contains("joycon"))
+        return Wizard::PadFamily::Switch;
+    return Wizard::PadFamily::Xbox;
+}
+
 void Wizard::initGamepad()
 {
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    /* Physical positions: A is south, B is east on every pad.  The button
+     * caption then follows the printed label for the detected family. */
+    SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
     if (SDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) {
         fprintf(stderr, "[armdeck-install-gui] SDL gamepad init failed: %s\n",
                 SDL_GetError());
@@ -1390,8 +1437,11 @@ void Wizard::initGamepad()
         SDL_GameController *c = SDL_GameControllerOpen(i);
         if (c) {
             m_pad = c;
-            fprintf(stderr, "[armdeck-install-gui] opened gamepad: %s\n",
-                    SDL_GameControllerName(c) ? SDL_GameControllerName(c) : "?");
+            m_padFamily = pad_family_for(c);
+            fprintf(stderr, "[armdeck-install-gui] opened gamepad: %s family=%s\n",
+                    SDL_GameControllerName(c) ? SDL_GameControllerName(c) : "?",
+                    m_padFamily == PadFamily::PlayStation ? "playstation" :
+                    m_padFamily == PadFamily::Switch ? "switch" : "xbox");
         } else {
             fprintf(stderr, "[armdeck-install-gui] gamepad open failed: %s\n",
                     SDL_GetError());
@@ -1402,9 +1452,8 @@ void Wizard::initGamepad()
     m_padTimer->setInterval(16);
     connect(m_padTimer, &QTimer::timeout, this, &Wizard::pollGamepad);
     m_padTimer->start();
+    updateNav();
 }
-
-
 
 void Wizard::pollGamepad()
 {

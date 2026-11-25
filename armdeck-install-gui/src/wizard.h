@@ -34,6 +34,8 @@ struct DiskInfo {
 class Wizard : public QMainWindow {
     Q_OBJECT
 public:
+    enum class PadFamily { Xbox, PlayStation, Switch };
+
     explicit Wizard(QWidget *parent = nullptr);
     ~Wizard() override;
 
@@ -97,6 +99,7 @@ private:
     bool m_busy = false;
     bool m_errorShown = false;
     bool m_retryPending = false;
+    PadFamily m_padFamily = PadFamily::Xbox;
     float m_uiScale = 1.0f;
     bool m_compact = false;
     bool m_tiny = false;
