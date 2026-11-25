@@ -770,6 +770,7 @@ void Wizard::applyStyle()
                           border-radius: 10px; }
         QFrame#diskCardEmpty { background: #171a24; border: 1px solid #2a2f3d;
                                border-radius: 10px; }
+        QFrame#diskCard QLabel, QFrame#diskCardEmpty QLabel { background: transparent; }
         QSpinBox { padding-left: %PAD%px; padding-right: %SPINR%px; }
         QSpinBox QLineEdit { background: transparent; border: none; padding: 0 2px 0 %PAD%px; }
         QListWidget, QTableWidget, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox {
