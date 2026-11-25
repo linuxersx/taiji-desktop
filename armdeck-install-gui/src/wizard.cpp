@@ -30,6 +30,9 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QScroller>
+#include <QScreen>
+#include <QGuiApplication>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTableWidget>
@@ -176,12 +179,37 @@ Wizard::Wizard(QWidget *parent) : QMainWindow(parent)
     });
 
     setWindowTitle(QStringLiteral("安装到内置存储"));
-    setMinimumSize(800, 480);
+
+    QSize target(1280, 720);
+    if (QScreen *screen = QGuiApplication::primaryScreen())
+        target = screen->geometry().size();
+    const QByteArray size_env = qgetenv("ARMDECK_INSTALL_GUI_SIZE");
+    if (!size_env.isEmpty()) {
+        int w = 0, h = 0;
+        if (sscanf(size_env.constData(), "%dx%d", &w, &h) == 2 && w >= 320 && h >= 240)
+            target = QSize(w, h);
+    }
+    if (qEnvironmentVariableIsSet("ARMDECK_INSTALL_GUI_WINDOWED") && size_env.isEmpty()) {
+        if (target.width() > 1280) target.setWidth(1280);
+        if (target.height() > 720) target.setHeight(720);
+    }
+    m_winW = target.width();
+    m_winH = target.height();
+    if (m_winH <= 360) m_uiScale = 0.65f;
+    else if (m_winH <= 520) m_uiScale = 0.80f;
+    else if (m_winH <= 700) m_uiScale = 1.00f;
+    else if (m_winH <= 900) m_uiScale = 1.15f;
+    else if (m_winH <= 1200) m_uiScale = 1.35f;
+    else m_uiScale = 1.55f;
+    m_compact = m_winH < 560;
+    m_tiny = m_winH < 400;
+
+    setMinimumSize(320, 240);
     buildUi();
     applyStyle();
     initGamepad();
     if (qEnvironmentVariableIsSet("ARMDECK_INSTALL_GUI_WINDOWED"))
-        resize(1280, 720);
+        resize(target);
     else
         showFullScreen();
     loadDisks();
@@ -193,13 +221,39 @@ Wizard::~Wizard()
     if (SDL_WasInit(SDL_INIT_GAMECONTROLLER)) SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
 }
 
+int Wizard::px(int value) const
+{
+    int v = (int)((float)value * m_uiScale + 0.5f);
+    return qMax(2, v);
+}
+
+QWidget *Wizard::scrollPageShell(QVBoxLayout **out)
+{
+    auto *area = new QScrollArea;
+    area->setWidgetResizable(true);
+    area->setFrameShape(QFrame::NoFrame);
+    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    area->setStyleSheet(QStringLiteral(
+        "QScrollArea { background: transparent; border: none; }"
+        "QScrollArea > QWidget > QWidget { background: transparent; }"));
+    auto *inner = new QWidget;
+    auto *l = new QVBoxLayout(inner);
+    l->setContentsMargins(0, px(2), 0, px(2));
+    l->setSpacing(px(10));
+    area->setWidget(inner);
+    QScroller::grabGesture(area->viewport(), QScroller::TouchGesture);
+    *out = l;
+    return area;
+}
+
 void Wizard::buildUi()
 {
     auto *central = new QWidget(this);
     setCentralWidget(central);
     auto *root = new QVBoxLayout(central);
-    root->setContentsMargins(36, 28, 36, 24);
-    root->setSpacing(14);
+    root->setContentsMargins(m_tiny ? 8 : px(36), m_tiny ? 6 : px(28),
+                             m_tiny ? 8 : px(36), m_tiny ? 6 : px(24));
+    root->setSpacing(m_tiny ? 5 : px(14));
 
     m_stepLabel = new QLabel(central);
     m_stepLabel->setObjectName("step");
@@ -208,6 +262,7 @@ void Wizard::buildUi()
     m_subLabel = new QLabel(central);
     m_subLabel->setObjectName("sub");
     m_subLabel->setWordWrap(true);
+    m_subLabel->setVisible(!m_tiny);
     root->addWidget(m_stepLabel);
     root->addWidget(m_titleLabel);
     root->addWidget(m_subLabel);
@@ -299,11 +354,12 @@ void Wizard::buildOverlay(QWidget *parent)
     center->addStretch(1);
     auto *card = new QFrame(m_overlay);
     card->setObjectName("overlayCard");
-    card->setMinimumWidth(560);
-    card->setMaximumWidth(860);
+    int avail = qMax(240, m_winW - px(32));
+    card->setMinimumWidth(qMin(560, avail));
+    card->setMaximumWidth(qMin(860, avail));
     auto *cl = new QVBoxLayout(card);
-    cl->setContentsMargins(30, 24, 30, 22);
-    cl->setSpacing(16);
+    cl->setContentsMargins(px(30), px(24), px(30), px(22));
+    cl->setSpacing(px(16));
     m_overlayTitle = new QLabel(card);
     m_overlayTitle->setObjectName("overlayTitle");
     m_overlayText = new QLabel(card);
@@ -403,7 +459,7 @@ static QWidget *pageShell(QVBoxLayout **out)
 void Wizard::buildDiskPage()
 {
     QVBoxLayout *v = nullptr;
-    QWidget *p = pageShell(&v);
+    QWidget *p = scrollPageShell(&v);
     auto *row = new QHBoxLayout();
     m_showRemovableBox = new QCheckBox(QStringLiteral("显示可移除介质（SD / USB）"), p);
     auto *refresh = new QPushButton(QStringLiteral("刷新"), p);
@@ -414,10 +470,14 @@ void Wizard::buildDiskPage()
     m_diskList = new QListWidget(p);
     m_diskList->setSelectionMode(QAbstractItemView::SingleSelection);
     m_diskList->setUniformItemSizes(false);
+    m_diskList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_diskList->setMinimumHeight(qMax(100, px(160)));
+    QScroller::grabGesture(m_diskList->viewport(), QScroller::TouchGesture);
     v->addWidget(m_diskList, 1);
     m_diskHint = new QLabel(p);
     m_diskHint->setObjectName("hint");
     m_diskHint->setWordWrap(true);
+    m_diskHint->setVisible(!m_tiny);
     v->addWidget(m_diskHint);
     m_stack->addWidget(p);
     connect(m_showRemovableBox, &QCheckBox::toggled, this, [this](bool on) {
@@ -441,7 +501,7 @@ void Wizard::buildDiskPage()
 void Wizard::buildProbePage()
 {
     QVBoxLayout *v = nullptr;
-    QWidget *p = pageShell(&v);
+    QWidget *p = scrollPageShell(&v);
     m_probeSummary = new QLabel(p);
     m_probeSummary->setWordWrap(true);
     m_probeSummary->setTextFormat(Qt::RichText);
@@ -457,7 +517,7 @@ void Wizard::buildProbePage()
 void Wizard::buildPersonalPage()
 {
     QVBoxLayout *v = nullptr;
-    QWidget *p = pageShell(&v);
+    QWidget *p = scrollPageShell(&v);
     auto *form = new QFormLayout();
     form->setSpacing(12);
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
@@ -527,7 +587,7 @@ void Wizard::buildPersonalPage()
 void Wizard::buildSizesPage()
 {
     QVBoxLayout *v = nullptr;
-    QWidget *p = pageShell(&v);
+    QWidget *p = scrollPageShell(&v);
     auto *grid = new QGridLayout();
     grid->setHorizontalSpacing(18);
     grid->setVerticalSpacing(10);
@@ -562,6 +622,9 @@ void Wizard::buildSizesPage()
     m_partTable->verticalHeader()->hide();
     m_partTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_partTable->setSelectionMode(QAbstractItemView::NoSelection);
+    m_partTable->setMinimumHeight(px(120));
+    m_partTable->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    QScroller::grabGesture(m_partTable->viewport(), QScroller::TouchGesture);
     v->addWidget(m_partTable, 1);
     m_stack->addWidget(p);
 
@@ -582,7 +645,7 @@ void Wizard::buildSizesPage()
 void Wizard::buildConfirmPage()
 {
     QVBoxLayout *v = nullptr;
-    QWidget *p = pageShell(&v);
+    QWidget *p = scrollPageShell(&v);
     m_confirmSummary = new QLabel(p);
     m_confirmSummary->setWordWrap(true);
     m_confirmSummary->setTextFormat(Qt::RichText);
@@ -679,38 +742,71 @@ void Wizard::buildInstallPage()
 
 void Wizard::applyStyle()
 {
-    setStyleSheet(QStringLiteral(R"(
-        QWidget { background: #0f1117; color: #e8eaf2; font-size: 18px; }
-        QLabel#step { color: #7f879c; font-size: 15px; }
-        QLabel#title { font-size: 40px; font-weight: 700; }
-        QLabel#sub { color: #9aa2b8; font-size: 17px; }
-        QLabel#hint { color: #8f97ad; font-size: 15px; }
-        QLabel#warn { color: #f2c94c; font-size: 16px; }
-        QLabel#danger { color: #ff6b6b; font-size: 16px; }
-        QLabel#busy { color: #7fd1ff; font-size: 15px; }
+    int base = qMax(11, qRound(18.0f * m_uiScale));
+    int step = qMax(10, qRound(15.0f * m_uiScale));
+    int title = qMax(24, qRound(40.0f * m_uiScale));
+    int sub = qMax(11, qRound(17.0f * m_uiScale));
+    int hint = qMax(10, qRound(15.0f * m_uiScale));
+    int warn = qMax(10, qRound(16.0f * m_uiScale));
+    int busy = qMax(10, qRound(15.0f * m_uiScale));
+    int overlay_title = qMax(16, qRound(26.0f * m_uiScale));
+    int pad = qMax(4, qRound(8.0f * m_uiScale));
+    int item = qMax(3, qRound(10.0f * m_uiScale));
+    int btn_v = qMax(6, qRound(10.0f * m_uiScale));
+    int btn_h = qMax(8, qRound(18.0f * m_uiScale));
+    int radius = qMax(6, qRound(10.0f * m_uiScale));
+    int progress = qMax(16, qRound(26.0f * m_uiScale));
+    int scroll = qMax(4, qRound(6.0f * m_uiScale));
+
+    QString style = QStringLiteral(R"(
+        QWidget { background: #0f1117; color: #e8eaf2; font-size: %BASE%px; }
+        QLabel#step { color: #7f879c; font-size: %STEP%px; }
+        QLabel#title { font-size: %TITLE%px; font-weight: 700; }
+        QLabel#sub { color: #9aa2b8; font-size: %SUB%px; }
+        QLabel#hint { color: #8f97ad; font-size: %HINT%px; }
+        QLabel#warn { color: #f2c94c; font-size: %WARN%px; }
+        QLabel#danger { color: #ff6b6b; font-size: %WARN%px; }
+        QLabel#busy { color: #7fd1ff; font-size: %BUSY%px; }
         QFrame#line { color: #2a2f3d; }
-        QSpinBox { padding-left: 10px; padding-right: 26px; }
-        QSpinBox QLineEdit { background: transparent; border: none; padding: 0 2px 0 10px; }
+        QSpinBox { padding-left: %PAD%px; padding-right: %SPINR%px; }
+        QSpinBox QLineEdit { background: transparent; border: none; padding: 0 2px 0 %PAD%px; }
         QListWidget, QTableWidget, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox {
-            background: #171a24; border: 1px solid #2a2f3d; border-radius: 10px;
-            padding: 8px; selection-background-color: #2d4a7a;
+            background: #171a24; border: 1px solid #2a2f3d; border-radius: %RADIUS%px;
+            padding: %PAD%px; selection-background-color: #2d4a7a;
         }
-        QListWidget::item { padding: 10px; border-bottom: 1px solid #20242f; }
+        QListWidget::item { padding: %ITEM%px; border-bottom: 1px solid #20242f; }
         QListWidget::item:selected { background: #223b63; border-radius: 8px; }
         QListWidget::item:disabled { color: #5b6274; }
-        QPushButton { background: #232839; border: 1px solid #343b4f; border-radius: 10px;
-                      padding: 10px 18px; }
+        QPushButton { background: #232839; border: 1px solid #343b4f; border-radius: %RADIUS%px;
+                      padding: %BTNV%px %BTNH%px; }
         QPushButton:hover { background: #2c3247; }
         QPushButton:disabled { color: #5b6274; background: #171a24; }
         QProgressBar { border: 1px solid #2a2f3d; border-radius: 8px; text-align: center;
-                       background: #171a24; height: 26px; }
+                       background: #171a24; height: %PROG%px; }
         QProgressBar::chunk { background: #4a8cff; border-radius: 7px; }
-        QCheckBox { spacing: 10px; }
+        QCheckBox { spacing: %PAD%px; }
+        QScrollBar:vertical { background: transparent; width: %SCROLL%px; margin: 0; }
+        QScrollBar::handle:vertical { background: #343b4f; border-radius: %SCROLLR%px;
+                                      min-height: 24px; }
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
         QWidget#overlay { background: rgba(0, 0, 0, 170); }
         QFrame#overlayCard { background: #171a24; border: 1px solid #343b4f; border-radius: 14px; }
-        QLabel#overlayTitle { font-size: 26px; font-weight: 700; }
+        QLabel#overlayTitle { font-size: %OVTITLE%px; font-weight: 700; }
         QComboBox QAbstractItemView { background: #171a24; selection-background-color: #2d4a7a; }
-    )"));
+    )");
+    const struct { const char *key; int value; } values[] = {
+        {"%BASE%", base}, {"%STEP%", step}, {"%TITLE%", title},
+        {"%SUB%", sub}, {"%HINT%", hint}, {"%WARN%", warn},
+        {"%BUSY%", busy}, {"%OVTITLE%", overlay_title},
+        {"%PAD%", pad}, {"%ITEM%", item}, {"%BTNV%", btn_v},
+        {"%BTNH%", btn_h}, {"%RADIUS%", radius}, {"%PROG%", progress},
+        {"%SCROLL%", scroll}, {"%SCROLLR%", qMax(2, scroll / 2)},
+        {"%SPINR%", qMax(20, qRound(26.0f * m_uiScale))},
+    };
+    for (const auto &v : values)
+        style.replace(QString::fromLatin1(v.key), QString::number(v.value));
+    setStyleSheet(style);
 }
 
 void Wizard::setPage(int page)

@@ -19,6 +19,7 @@ class QPlainTextEdit;
 class QTableWidget;
 class QTimer;
 class QHBoxLayout;
+class QVBoxLayout;
 class QResizeEvent;
 class QEventLoop;
 class InstallerCli;
@@ -52,6 +53,8 @@ private:
     void buildConfirmPage();
     void buildInstallPage();
     void buildOverlay(QWidget *parent);
+    QWidget *scrollPageShell(QVBoxLayout **out);
+    int px(int value) const;
     void applyStyle();
     void loadDisks();
     void probeTarget();
@@ -95,6 +98,11 @@ private:
     bool m_busy = false;
     bool m_errorShown = false;
     bool m_retryPending = false;
+    float m_uiScale = 1.0f;
+    bool m_compact = false;
+    bool m_tiny = false;
+    int m_winW = 1280;
+    int m_winH = 720;
     QString m_backup;
     QString m_lastError;
     int m_lastErrorCode = 0;
