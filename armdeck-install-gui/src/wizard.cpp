@@ -43,6 +43,7 @@
 #include <SDL.h>
 
 #include <cmath>
+#include <cstdio>
 
 namespace {
 
@@ -218,7 +219,7 @@ Wizard::Wizard(QWidget *parent) : QMainWindow(parent)
 Wizard::~Wizard()
 {
     if (m_pad) SDL_GameControllerClose((SDL_GameController *)m_pad);
-    if (SDL_WasInit(SDL_INIT_GAMECONTROLLER)) SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
+    SDL_Quit();
 }
 
 int Wizard::px(int value) const
@@ -286,6 +287,12 @@ void Wizard::buildUi()
     m_busyLabel->setObjectName("busy");
     m_busyLabel->hide();
     root->addWidget(m_busyLabel);
+
+    m_keyHint = new QLabel(central);
+    m_keyHint->setObjectName("keyhint");
+    m_keyHint->setAlignment(Qt::AlignCenter);
+    m_keyHint->setVisible(!m_tiny);
+    root->addWidget(m_keyHint);
 
     auto *nav = new QHBoxLayout();
     m_backBtn = new QPushButton(QStringLiteral("返回"), central);
@@ -771,6 +778,7 @@ void Wizard::applyStyle()
         QLabel#warn { color: #f2c94c; font-size: %WARN%px; }
         QLabel#danger { color: #ff6b6b; font-size: %WARN%px; }
         QLabel#busy { color: #7fd1ff; font-size: %BUSY%px; }
+        QLabel#keyhint { color: #7f879c; font-size: %HINT%px; }
         QFrame#line { color: #2a2f3d; }
         QSpinBox { padding-left: %PAD%px; padding-right: %SPINR%px; }
         QSpinBox QLineEdit { background: transparent; border: none; padding: 0 2px 0 %PAD%px; }
@@ -884,6 +892,20 @@ void Wizard::updateHeader()
 void Wizard::updateNav()
 {
     const bool install = m_page == PageInstall;
+    if (m_keyHint) {
+        QString hint;
+        if (m_page == PageInstall) {
+            if (m_done) hint = QStringLiteral("安装完成，请选择重启或稍后");
+            else if (m_installing) hint = QStringLiteral("B / Esc 取消安装");
+            else hint = QStringLiteral("A / Enter 确认    B / Esc 返回");
+        } else if (m_page == PageDisk) {
+            hint = QStringLiteral("↑↓ 选择磁盘    A / Enter 确认    B / Esc 返回");
+        } else {
+            hint = QStringLiteral("A / Enter 确认    B / Esc 返回");
+        }
+        m_keyHint->setText(hint);
+        m_keyHint->setVisible(!m_tiny);
+    }
     m_backBtn->setVisible(!install);
     m_nextBtn->setVisible(!install);
     m_nextBtn->setEnabled(!m_busy && !m_installing);
@@ -968,7 +990,7 @@ void Wizard::loadDisks()
         const DiskInfo &d = m_disks[i];
         if (!d.hasUserdata) continue;
         if (d.removable && !m_showRemovable) continue;
-        QString label = QStringLiteral("%1  ·  %2  ·  %3\n%4\nserial %5")
+        QString label = QStringLiteral("%1  ·  %2  ·  %3\n%4  ·  serial %5")
             .arg(d.model.isEmpty() ? d.path : d.model, d.bus.isEmpty() ? QStringLiteral("disk") : d.bus,
                  humanBytes(d.size), d.path,
                  d.serial.isEmpty() ? QStringLiteral("—") : d.serial);
@@ -1289,6 +1311,7 @@ void Wizard::showDone(const QJsonObject &)
         "请重启设备，在启动菜单选择「内置」条目。")
         .arg(m_backup.isEmpty() ? QStringLiteral("（未返回备份目录）") : m_backup.toHtmlEscaped()));
     m_donePanel->show();
+    updateNav();
 }
 
 void Wizard::showInstallError(int code, const QString &message)
@@ -1360,18 +1383,56 @@ void Wizard::rebootNow()
 
 void Wizard::initGamepad()
 {
-    if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0) return;
+    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    if (SDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) {
+        fprintf(stderr, "[armdeck-install-gui] SDL gamepad init failed: %s\n",
+                SDL_GetError());
+        return;
+    }
+    SDL_GameControllerEventState(SDL_ENABLE);
     const int n = SDL_NumJoysticks();
+    fprintf(stderr, "[armdeck-install-gui] SDL joysticks=%d\n", n);
     for (int i = 0; i < n; ++i) {
-        if (!SDL_IsGameController(i)) continue;
+        const bool is_pad = SDL_IsGameController(i);
+        fprintf(stderr, "[armdeck-install-gui] joystick[%d] name=%s controller=%d\n",
+                i, SDL_JoystickNameForIndex(i) ? SDL_JoystickNameForIndex(i) : "?",
+                is_pad ? 1 : 0);
+        if (!is_pad || m_pad) continue;
         SDL_GameController *c = SDL_GameControllerOpen(i);
-        if (c) { m_pad = c; break; }
+        if (c) {
+            m_pad = c;
+            fprintf(stderr, "[armdeck-install-gui] opened gamepad: %s\n",
+                    SDL_GameControllerName(c) ? SDL_GameControllerName(c) : "?");
+        } else {
+            fprintf(stderr, "[armdeck-install-gui] gamepad open failed: %s\n",
+                    SDL_GetError());
+        }
     }
     if (!m_pad) return;
     m_padTimer = new QTimer(this);
     m_padTimer->setInterval(16);
     connect(m_padTimer, &QTimer::timeout, this, &Wizard::pollGamepad);
     m_padTimer->start();
+}
+
+void Wizard::stepDiskSelection(int delta)
+{
+    if (!m_diskList) return;
+    const int count = m_diskList->count();
+    if (count <= 0) return;
+    int row = m_diskList->currentRow();
+    if (row < 0) row = delta > 0 ? -1 : count;
+    for (int n = 0; n < count; ++n) {
+        row += delta;
+        if (row < 0) row = count - 1;
+        if (row >= count) row = 0;
+        QListWidgetItem *it = m_diskList->item(row);
+        if (it && (it->flags() & Qt::ItemIsEnabled)) {
+            m_diskList->setCurrentRow(row);
+            return;
+        }
+    }
 }
 
 void Wizard::pollGamepad()
@@ -1389,6 +1450,8 @@ void Wizard::pollGamepad()
                         if (QWidget *fw = QApplication::focusWidget())
                             QApplication::sendEvent(fw, new QKeyEvent(QEvent::KeyPress,
                                 Qt::Key_Return, Qt::NoModifier));
+                    } else if (m_page == PageDisk && m_selected < 0) {
+                        stepDiskSelection(1);
                     } else if (m_nextBtn && m_nextBtn->isVisible() && m_nextBtn->isEnabled()) {
                         m_nextBtn->click();
                     }
@@ -1401,12 +1464,14 @@ void Wizard::pollGamepad()
                 case SDL_CONTROLLER_BUTTON_DPAD_UP:
                 case SDL_CONTROLLER_BUTTON_DPAD_DOWN: {
                     const bool up = e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP;
-                    QWidget *fw = QApplication::focusWidget();
-                    if (m_page == PageDisk && m_diskList)
-                        fw = m_diskList;
-                    if (fw)
-                        QApplication::sendEvent(fw, new QKeyEvent(QEvent::KeyPress,
-                            up ? Qt::Key_Up : Qt::Key_Down, Qt::NoModifier));
+                    if (m_page == PageDisk) {
+                        stepDiskSelection(up ? -1 : 1);
+                    } else {
+                        QWidget *fw = QApplication::focusWidget();
+                        if (fw)
+                            QApplication::sendEvent(fw, new QKeyEvent(QEvent::KeyPress,
+                                up ? Qt::Key_Up : Qt::Key_Down, Qt::NoModifier));
+                    }
                     break;
                 }
                 default: break;
@@ -1415,11 +1480,14 @@ void Wizard::pollGamepad()
             const int v = e.caxis.value;
             if (std::abs(v) > 24000 && now - (Uint32)m_lastPadMs > 180) {
                 m_lastPadMs = now;
-                QWidget *fw = QApplication::focusWidget();
-                if (m_page == PageDisk && m_diskList) fw = m_diskList;
-                if (fw)
-                    QApplication::sendEvent(fw, new QKeyEvent(QEvent::KeyPress,
-                        v < 0 ? Qt::Key_Up : Qt::Key_Down, Qt::NoModifier));
+                if (m_page == PageDisk) {
+                    stepDiskSelection(v < 0 ? -1 : 1);
+                } else {
+                    QWidget *fw = QApplication::focusWidget();
+                    if (fw)
+                        QApplication::sendEvent(fw, new QKeyEvent(QEvent::KeyPress,
+                            v < 0 ? Qt::Key_Up : Qt::Key_Down, Qt::NoModifier));
+                }
             }
         }
     }

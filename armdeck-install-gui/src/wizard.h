@@ -84,6 +84,7 @@ private:
     QString disabledReason(const DiskInfo &d) const;
     void initGamepad();
     void pollGamepad();
+    void stepDiskSelection(int delta);
 
     int m_page = PageDisk;
     QVector<DiskInfo> m_disks;
@@ -114,6 +115,7 @@ private:
     QPushButton *m_backBtn = nullptr;
     QPushButton *m_nextBtn = nullptr;
     QLabel *m_busyLabel = nullptr;
+    QLabel *m_keyHint = nullptr;
 
     QCheckBox *m_showRemovableBox = nullptr;
     QListWidget *m_diskList = nullptr;
