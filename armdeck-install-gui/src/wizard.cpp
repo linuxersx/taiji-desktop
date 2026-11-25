@@ -966,11 +966,11 @@ void Wizard::loadDisks()
     }
     for (int i = 0; i < m_disks.size(); ++i) {
         const DiskInfo &d = m_disks[i];
+        if (!d.hasUserdata) continue;
         if (d.removable && !m_showRemovable) continue;
-        QString label = QStringLiteral("%1  ·  %2  ·  %3\n%4\n%5  ·  serial %6")
+        QString label = QStringLiteral("%1  ·  %2  ·  %3\n%4\nserial %5")
             .arg(d.model.isEmpty() ? d.path : d.model, d.bus.isEmpty() ? QStringLiteral("disk") : d.bus,
                  humanBytes(d.size), d.path,
-                 d.hasUserdata ? QStringLiteral("有 userdata") : QStringLiteral("无 userdata"),
                  d.serial.isEmpty() ? QStringLiteral("—") : d.serial);
         if (!targetUsable(d)) label += QStringLiteral("\n不可选：") + disabledReason(d);
         else if (d.recommended) label += QStringLiteral("\n推荐目标");
@@ -981,7 +981,8 @@ void Wizard::loadDisks()
         }
     }
     if (m_diskList->count() == 0) {
-        auto *it = new QListWidgetItem(QStringLiteral("没有找到磁盘。请插入 ArmDeck SD 并从 SD 启动。"), m_diskList);
+        auto *it = new QListWidgetItem(QStringLiteral(
+            "没有找到带 userdata 的磁盘。请从 ArmDeck SD 启动，并连接带 userdata 的目标盘。"), m_diskList);
         it->setFlags(Qt::NoItemFlags);
     }
     m_diskHint->setText(QStringLiteral(
