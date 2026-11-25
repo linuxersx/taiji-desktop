@@ -11,6 +11,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pwd.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <spawn.h>
@@ -86,6 +87,9 @@ static bool g_phys_ready;
 static bool g_present_test;
 static unsigned long g_present_frames;
 static bool g_render_error_logged;
+static int g_ui_percent = 100;
+static float g_ui_scale = 1.0f;
+static uint32_t g_last_scroll_ms;
 static lv_indev_t *g_pointer;
 static lv_point_t g_pointer_pos;
 static bool g_pointer_pressed;   /* physical button/touch state */
@@ -310,9 +314,9 @@ static bool load_font(void)
 
 static void load_theme_fonts(void)
 {
-    float scale = (float)g_h / 720.0f;
+    float scale = g_ui_scale;
     if (scale < 0.85f) scale = 0.85f;
-    if (scale > 2.20f) scale = 2.20f;
+    if (scale > 2.60f) scale = 2.60f;
     int base[] = {12, 14, 17, 21, 28, 38, 52};
     lv_font_t **out[] = {&FONT_XS, &FONT_SM, &FONT_MD, &FONT_LG, &FONT_XL, &FONT_XXL, &FONT_HERO};
     for (int i = 0; i < 7; i++)
@@ -324,12 +328,145 @@ static lv_color_t color_hex(uint32_t rgb)
     return lv_color_hex(rgb & 0xFFFFFFu);
 }
 
+static int picker_nearest_ui_percent(int raw)
+{
+    static const int steps[] = {100, 125, 150, 175, 200, 225, 250, 275, 300};
+    int best = steps[0];
+    int best_d = abs(raw - best);
+    for (size_t i = 1; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        int d = abs(raw - steps[i]);
+        if (d < best_d) {
+            best_d = d;
+            best = steps[i];
+        }
+    }
+    return best;
+}
+
+/* Match Taiji's display scaling: ui_scale_auto picks a step from the logical
+ * display height (720p=100% and never below 100%), while an explicit
+ * ui_scale=100..300 in the user's Taiji config wins. */
+static void picker_load_ui_scale(const char *user)
+{
+    int auto_scale = 1;
+    int manual = 0;
+
+    const char *env = getenv("TAIJI_PICKER_UI_SCALE");
+    if (env && *env) {
+        int v = atoi(env);
+        if (v >= 100 && v <= 300) {
+            g_ui_percent = v;
+            g_ui_scale = (float)v / 100.0f;
+            fprintf(stderr, "[armdeck-picker] ui scale=%d%% (env)\n", v);
+            return;
+        }
+    }
+
+    struct passwd *pw = user ? getpwnam(user) : NULL;
+    if (pw && pw->pw_dir && *pw->pw_dir) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/.config/taiji/config.ini", pw->pw_dir);
+        FILE *f = fopen(path, "r");
+        if (f) {
+            char line[256];
+            while (fgets(line, sizeof(line), f)) {
+                char *p = line;
+                while (*p == ' ' || *p == '\t') p++;
+                int v = 0;
+                if (sscanf(p, "ui_scale_auto=%d", &v) == 1) auto_scale = v;
+                else if (sscanf(p, "ui_scale=%d", &v) == 1) manual = v;
+            }
+            fclose(f);
+        }
+    }
+
+    if (!auto_scale && manual >= 100 && manual <= 300) {
+        g_ui_percent = manual;
+    } else {
+        int h = g_h > 0 ? g_h : 720;
+        g_ui_percent = picker_nearest_ui_percent(h * 100 / 720);
+        if (g_ui_percent < 100) g_ui_percent = 100;
+    }
+    if (g_ui_percent < 100) g_ui_percent = 100;
+    if (g_ui_percent > 300) g_ui_percent = 300;
+    g_ui_scale = (float)g_ui_percent / 100.0f;
+    fprintf(stderr, "[armdeck-picker] ui scale=%d%% (auto=%d manual=%d)\n",
+            g_ui_percent, auto_scale, manual);
+}
+
 static int scaled(int px)
 {
-    float s = (float)g_h / 720.0f;
+    float s = g_ui_scale;
     if (s < 0.85f) s = 0.85f;
-    if (s > 2.20f) s = 2.20f;
+    if (s > 2.60f) s = 2.60f;
     return (int)((float)px * s + 0.5f);
+}
+
+static lv_font_t *picker_title_font(void)
+{
+    if (g_h < 420) return FONT_LG;
+    if (g_h < 560) return FONT_XL;
+    if (g_h < 680) return FONT_XXL;
+    return FONT_HERO;
+}
+
+typedef struct {
+    lv_obj_t *obj;
+    lv_timer_t *timer;
+    uint32_t last_scroll;
+} PickerScrollbar;
+
+static void picker_scrollbar_tick(lv_timer_t *t)
+{
+    PickerScrollbar *s = lv_timer_get_user_data(t);
+    if (!s || !s->obj) return;
+    if (lv_tick_get() - s->last_scroll < 900) return;
+    if (lv_obj_get_style_bg_opa(s->obj, LV_PART_SCROLLBAR) != LV_OPA_TRANSP)
+        lv_obj_set_style_bg_opa(s->obj, LV_OPA_TRANSP, LV_PART_SCROLLBAR);
+}
+
+static void picker_scrollbar_delete(lv_event_t *e)
+{
+    PickerScrollbar *s = lv_event_get_user_data(e);
+    if (!s) return;
+    if (s->timer) lv_timer_del(s->timer);
+    free(s);
+}
+
+static void picker_scrolled_cb(lv_event_t *e)
+{
+    g_last_scroll_ms = SDL_GetTicks();
+    PickerScrollbar *s = lv_event_get_user_data(e);
+    if (!s || !s->obj) return;
+    s->last_scroll = lv_tick_get();
+    lv_obj_set_style_bg_opa(s->obj, 120, LV_PART_SCROLLBAR);
+}
+
+static bool picker_scrolled_recently(void)
+{
+    return g_last_scroll_ms != 0 &&
+           (uint32_t)(SDL_GetTicks() - g_last_scroll_ms) < 300;
+}
+
+static void picker_style_scrollbar(lv_obj_t *obj)
+{
+    if (!obj) return;
+    int w = scaled(4);
+    if (w < 3) w = 3;
+    lv_obj_set_style_width(obj, w, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(obj, color_hex(COL_BORDER_FOCUS), LV_PART_SCROLLBAR);
+    /* Idle bars are invisible; picker_scrolled_cb fades them in for 900 ms. */
+    lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, LV_PART_SCROLLBAR);
+    lv_obj_set_style_border_width(obj, 0, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(obj, scaled(2), LV_PART_SCROLLBAR);
+
+    PickerScrollbar *s = calloc(1, sizeof(*s));
+    if (!s) return;
+    s->obj = obj;
+    lv_obj_add_event_cb(obj, picker_scrolled_cb, LV_EVENT_SCROLL, s);
+    lv_obj_add_event_cb(obj, picker_scrollbar_delete, LV_EVENT_DELETE, s);
+    s->timer = lv_timer_create(picker_scrollbar_tick, 200, s);
 }
 
 /* ── SDL display flush / rotation / screenshot ───────────────────────────── */
@@ -896,6 +1033,10 @@ static void select_user(int index, const char *trigger)
 static void user_menu_row_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (picker_scrolled_recently()) {
+        fprintf(stderr, "[armdeck-picker] user-menu click ignored after scroll\n");
+        return;
+    }
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
     select_user(idx, "pointer-user-menu");
 }
@@ -922,7 +1063,10 @@ static void build_user_menu(void)
     lv_obj_set_style_pad_row(g_user_menu, scaled(4), 0);
     lv_obj_set_flex_flow(g_user_menu, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scroll_dir(g_user_menu, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(g_user_menu, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_add_flag(g_user_menu, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(g_user_menu, LV_SCROLLBAR_MODE_ACTIVE);
+    picker_style_scrollbar(g_user_menu);
+    lv_obj_add_event_cb(g_user_menu, picker_scrolled_cb, LV_EVENT_SCROLL, NULL);
 
     g_user_menu_rows = calloc((size_t)(g_users.count > 0 ? g_users.count : 1),
                               sizeof(*g_user_menu_rows));
@@ -1233,13 +1377,20 @@ static void switch_tab_relative(int delta, const char *trigger)
 static void create_session_row(int session_index, int row_h)
 {
     Session *s = &g_sessions.items[session_index];
+    bool compact = g_h < 560;
+    bool tiny = g_h < 420;
+    lv_font_t *name_font = tiny ? FONT_MD : (compact ? FONT_LG : FONT_XL);
+    lv_font_t *comment_font = compact ? FONT_XS : FONT_SM;
+    int pad_h = compact ? scaled(14) : scaled(22);
+    int pad_v = compact ? scaled(4) : scaled(10);
+
     lv_obj_t *row = lv_obj_create(g_list);
     lv_obj_remove_style_all(row);
     lv_obj_set_width(row, lv_pct(100));
     lv_obj_set_height(row, row_h);
     lv_obj_set_style_radius(row, scaled(18), 0);
-    lv_obj_set_style_pad_hor(row, scaled(22), 0);
-    lv_obj_set_style_pad_ver(row, scaled(10), 0);
+    lv_obj_set_style_pad_hor(row, pad_h, 0);
+    lv_obj_set_style_pad_ver(row, pad_v, 0);
     lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(row, row_clicked_cb, LV_EVENT_CLICKED,
@@ -1247,7 +1398,7 @@ static void create_session_row(int session_index, int row_h)
 
     lv_obj_t *left = lv_obj_create(row);
     lv_obj_remove_style_all(left);
-    lv_obj_set_width(left, lv_pct(70));
+    lv_obj_set_width(left, lv_pct(compact ? 58 : 70));
     lv_obj_set_height(left, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(left, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
@@ -1262,17 +1413,17 @@ static void create_session_row(int session_index, int row_h)
     lv_obj_set_width(name, lv_pct(100));
     lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(name, FONT_XL, 0);
+    lv_obj_set_style_text_font(name, name_font, 0);
     lv_obj_set_style_text_color(name, color_hex(COL_TEXT), 0);
 
     lv_obj_t *comment = NULL;
-    if (s->comment[0]) {
+    if (s->comment[0] && !tiny) {
         comment = lv_label_create(left);
         lv_label_set_text(comment, s->comment);
         lv_obj_set_width(comment, lv_pct(100));
         lv_label_set_long_mode(comment, LV_LABEL_LONG_MODE_DOTS);
         lv_obj_set_style_text_align(comment, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_font(comment, FONT_SM, 0);
+        lv_obj_set_style_text_font(comment, comment_font, 0);
         lv_obj_set_style_text_color(comment, color_hex(COL_TEXT3), 0);
     }
 
@@ -1282,12 +1433,12 @@ static void create_session_row(int session_index, int row_h)
     lv_obj_set_flex_flow(right, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(right, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(right, scaled(8), 0);
+    lv_obj_set_style_pad_column(right, scaled(compact ? 4 : 8), 0);
     lv_obj_remove_flag(right, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(right, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_align(right, LV_ALIGN_RIGHT_MID, 0, 0);
 
-    if (session_index == resolve_default_session()) {
+    if (session_index == resolve_default_session() && !tiny) {
         lv_obj_t *def = lv_label_create(right);
         lv_label_set_text(def, "默认");
         lv_obj_set_style_text_font(def, FONT_XS, 0);
@@ -1297,14 +1448,14 @@ static void create_session_row(int session_index, int row_h)
 
     lv_obj_t *badge = lv_label_create(right);
     lv_label_set_text(badge, session_type_name(s->type));
-    lv_obj_set_style_text_font(badge, FONT_SM, 0);
+    lv_obj_set_style_text_font(badge, compact ? FONT_XS : FONT_SM, 0);
     lv_obj_set_style_text_color(badge,
         color_hex(s->type == SESSION_TYPE_WAYLAND ? COL_ACCENT2 : COL_WARNING), 0);
     lv_obj_set_style_bg_color(badge, color_hex(COL_ELEVATED), 0);
     lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(badge, scaled(9), 0);
-    lv_obj_set_style_pad_hor(badge, scaled(12), 0);
-    lv_obj_set_style_pad_ver(badge, scaled(5), 0);
+    lv_obj_set_style_pad_hor(badge, scaled(compact ? 7 : 12), 0);
+    lv_obj_set_style_pad_ver(badge, scaled(compact ? 3 : 5), 0);
 
     g_rows[session_index].row = row;
     g_rows[session_index].name = name;
@@ -1339,7 +1490,7 @@ static void rebuild_session_rows(void)
         lv_obj_set_width(empty, lv_pct(100));
         lv_obj_set_style_pad_top(empty, scaled(44), 0);
         lv_obj_set_style_text_align(empty, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_font(empty, FONT_XL, 0);
+        lv_obj_set_style_text_font(empty, g_h < 560 ? FONT_LG : FONT_XL, 0);
         lv_obj_set_style_text_color(empty, color_hex(COL_TEXT3), 0);
         fprintf(stderr, "[armdeck-picker] tab=%s sessions=0 empty\n", tab_name(g_tab));
     }
@@ -1355,6 +1506,10 @@ static void rebuild_session_rows(void)
 static void tab_clicked_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (picker_scrolled_recently()) {
+        fprintf(stderr, "[armdeck-picker] tab click ignored after scroll\n");
+        return;
+    }
     if (g_user_menu_open) {
         fprintf(stderr, "[armdeck-picker] tab click ignored while user menu open\n");
         return;
@@ -1366,7 +1521,7 @@ static void tab_clicked_cb(lv_event_t *e)
 static int picker_row_height(void)
 {
     int h = g_h * 92 / 1000;
-    int min_h = scaled(54);
+    int min_h = scaled(g_h < 420 ? 46 : 54);
     int max_h = scaled(104);
     if (h < min_h) h = min_h;
     if (h > max_h) h = max_h;
@@ -1396,40 +1551,60 @@ static void layout_picker_ui(void)
     int content_x = (g_w - col) / 2;
     int row_h = picker_row_height();
     int gap = scaled(12);
+    bool compact = g_h < 560;
+    bool tiny = g_h < 420;
 
     int safe_top = g_h * 4 / 100;
-    int min_top = scaled(16);
+    int min_top = scaled(tiny ? 8 : 16);
     if (safe_top < min_top) safe_top = min_top;
     int safe_bottom = g_h * 3 / 100;
-    int min_bottom = scaled(14);
+    int min_bottom = scaled(tiny ? 8 : 14);
     if (safe_bottom < min_bottom) safe_bottom = min_bottom;
 
-    int title_h = lv_font_get_line_height(FONT_HERO);
-    int user_h = lv_font_get_line_height(FONT_LG) + scaled(4);
-    int tab_h = lv_font_get_line_height(FONT_LG);
-    int footer_h = lv_font_get_line_height(FONT_SM);
-    int countdown_h = lv_font_get_line_height(FONT_MD);
+    lv_font_t *title_font = picker_title_font();
+    lv_font_t *aux_font = tiny ? FONT_SM : FONT_LG;
+    if (g_title) lv_obj_set_style_text_font(g_title, title_font, 0);
+    if (g_user_label) lv_obj_set_style_text_font(g_user_label, aux_font, 0);
+    for (int i = 0; i < TAB_COUNT; i++)
+        if (g_tab_label[i]) lv_obj_set_style_text_font(g_tab_label[i], aux_font, 0);
+
+    int title_gap = compact ? scaled(4) : scaled(10);
+    int underline_h = compact ? scaled(3) : scaled(5);
+    int after_title = compact ? scaled(10) : scaled(20);
+    int after_tabs = compact ? scaled(10) : scaled(22);
+    int title_h = lv_font_get_line_height(title_font);
+    int user_h = lv_font_get_line_height(aux_font) + scaled(4);
+    int tab_h = lv_font_get_line_height(aux_font);
+    int footer_font_h = lv_font_get_line_height(tiny ? FONT_XS : FONT_SM);
+    int footer_h = tiny ? 0 : footer_font_h;
+    int countdown_h = lv_font_get_line_height(tiny ? FONT_SM : FONT_MD);
     int tab_w = scaled(180);
+    int max_tab_w = col / TAB_COUNT;
+    if (tab_w > max_tab_w) tab_w = max_tab_w;
+    if (tab_w < scaled(70)) tab_w = scaled(70);
 
     int menu_gap = scaled(8);
-    int tab_gap = scaled(16);
-    int header_h = title_h + scaled(10) + scaled(5) + scaled(20) +
-                   user_h + tab_gap + tab_h + scaled(7) + scaled(22);
+    int tab_gap = compact ? scaled(10) : scaled(16);
+    int header_h = title_h + title_gap + underline_h + after_title +
+                   user_h + tab_gap + tab_h + scaled(7) + after_tabs;
     int footer_top = g_h - safe_bottom - footer_h;
     int countdown_top = footer_top - countdown_h - scaled(4);
     int block_limit = countdown_top - scaled(8);
     int available = block_limit - safe_top;
-    if (available < scaled(120)) available = scaled(120);
+    if (available < scaled(80)) available = scaled(80);
 
     int max_list_h = available - header_h;
-    if (max_list_h < scaled(90)) max_list_h = scaled(90);
-    /* Fixed list viewport: its size does not depend on the active tab, row
-     * count, or whether the user dropdown is open. */
+    if (max_list_h < scaled(40)) max_list_h = scaled(40);
+    /* On normal-height screens keep the old breathing room.  On a short
+     * display the list must consume all remaining height, otherwise the
+     * scroll viewport becomes too small to show even one row. */
     int list_h = max_list_h;
-    int preferred_list_h = g_h * 52 / 100;
-    if (preferred_list_h < scaled(180)) preferred_list_h = scaled(180);
-    if (list_h > preferred_list_h) list_h = preferred_list_h;
-    if (list_h < scaled(90)) list_h = scaled(90);
+    if (g_h >= 700) {
+        int preferred_list_h = g_h * 52 / 100;
+        if (preferred_list_h < scaled(180)) preferred_list_h = scaled(180);
+        if (list_h > preferred_list_h) list_h = preferred_list_h;
+    }
+    if (list_h < scaled(40)) list_h = scaled(40);
     int content_h = g_visible_count > 0
                         ? g_visible_count * (row_h + gap) - gap : 0;
     bool scrolls = content_h > list_h;
@@ -1449,10 +1624,11 @@ static void layout_picker_ui(void)
     }
     y += title_h;
     if (g_underline) {
-        int ul_w = scaled(92);
-        lv_obj_set_pos(g_underline, content_x + (col - ul_w) / 2, y + scaled(10));
+        int ul_w = scaled(compact ? 70 : 92);
+        lv_obj_set_size(g_underline, ul_w, underline_h);
+        lv_obj_set_pos(g_underline, content_x + (col - ul_w) / 2, y + title_gap);
     }
-    y += scaled(10) + scaled(5) + scaled(20);
+    y += title_gap + underline_h + after_title;
 
     int user_y = y;
     if (g_user_row) {
@@ -1477,7 +1653,7 @@ static void layout_picker_ui(void)
                            tab_y + tab_h + scaled(3));
         }
     }
-    y = tab_y + tab_h + scaled(7) + scaled(22);
+    y = tab_y + tab_h + scaled(7) + after_tabs;
 
     int list_y = y;
     if (g_list) {
@@ -1485,7 +1661,7 @@ static void layout_picker_ui(void)
         lv_obj_set_size(g_list, col, list_h);
         lv_obj_set_style_pad_row(g_list, gap, 0);
         lv_obj_set_scrollbar_mode(g_list,
-            scrolls ? LV_SCROLLBAR_MODE_ON : LV_SCROLLBAR_MODE_OFF);
+            scrolls ? LV_SCROLLBAR_MODE_ACTIVE : LV_SCROLLBAR_MODE_OFF);
     }
     fprintf(stderr,
             "[armdeck-picker] layout col=%d x=%d top=%d header=%d list_y=%d "
@@ -1507,13 +1683,19 @@ static void layout_picker_ui(void)
     g_user_menu_x = content_x + (col - menu_w) / 2;
 
     int safe_margin = g_w * 4 / 100;
-    int min_margin = scaled(16);
+    int min_margin = scaled(tiny ? 8 : 16);
     if (safe_margin < min_margin) safe_margin = min_margin;
     if (g_status) {
+        if (tiny) lv_obj_add_flag(g_status, LV_OBJ_FLAG_HIDDEN);
+        else {
+            lv_obj_remove_flag(g_status, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_text_font(g_status, compact ? FONT_XS : FONT_SM, 0);
+        }
         lv_obj_set_width(g_status, g_w - safe_margin * 2);
         lv_obj_align(g_status, LV_ALIGN_BOTTOM_MID, 0, -safe_bottom);
     }
     if (g_countdown_label) {
+        lv_obj_set_style_text_font(g_countdown_label, tiny ? FONT_SM : FONT_MD, 0);
         lv_obj_set_width(g_countdown_label, g_w - safe_margin * 2);
         lv_obj_set_style_text_align(g_countdown_label, LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_long_mode(g_countdown_label, LV_LABEL_LONG_MODE_DOTS);
@@ -1559,7 +1741,7 @@ static void build_picker_ui(void)
 
     g_title = lv_label_create(scr);
     lv_label_set_text(g_title, "选择桌面会话");
-    lv_obj_set_style_text_font(g_title, FONT_HERO, 0);
+    lv_obj_set_style_text_font(g_title, picker_title_font(), 0);
     lv_obj_set_style_text_color(g_title, color_hex(COL_TEXT), 0);
 
     g_underline = lv_obj_create(scr);
@@ -1575,20 +1757,22 @@ static void build_picker_ui(void)
     lv_obj_set_style_pad_ver(g_user_row, scaled(2), 0);
     lv_obj_set_style_pad_hor(g_user_row, scaled(2), 0);
     lv_obj_add_flag(g_user_row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(g_user_row, scaled(8));
     lv_obj_add_event_cb(g_user_row, user_row_cb, LV_EVENT_CLICKED, NULL);
 
     g_user_label = lv_label_create(g_user_row);
     lv_obj_set_width(g_user_label, lv_pct(100));
     lv_obj_set_style_text_align(g_user_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(g_user_label, FONT_LG, 0);
+    lv_obj_set_style_text_font(g_user_label, g_h < 420 ? FONT_SM : FONT_LG, 0);
     lv_obj_set_style_text_color(g_user_label, color_hex(COL_TEXT2), 0);
     update_user_label();
 
     for (int i = 0; i < TAB_COUNT; i++) {
         lv_obj_t *label = lv_label_create(scr);
         lv_label_set_text(label, tab_name((PickerTab)i));
-        lv_obj_set_style_text_font(label, FONT_LG, 0);
+        lv_obj_set_style_text_font(label, g_h < 420 ? FONT_SM : FONT_LG, 0);
         lv_obj_add_flag(label, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_ext_click_area(label, scaled(6));
         lv_obj_add_event_cb(label, tab_clicked_cb, LV_EVENT_CLICKED,
                             (void *)(intptr_t)i);
         g_tab_label[i] = label;
@@ -1612,10 +1796,10 @@ static void build_picker_ui(void)
     lv_obj_set_flex_align(g_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_START);
     lv_obj_set_scroll_dir(g_list, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(g_list, LV_SCROLLBAR_MODE_ON);
-    lv_obj_set_style_width(g_list, scaled(6), LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_color(g_list, color_hex(COL_BORDER), LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(g_list, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    lv_obj_add_flag(g_list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(g_list, LV_SCROLLBAR_MODE_ACTIVE);
+    picker_style_scrollbar(g_list);
+    lv_obj_add_event_cb(g_list, picker_scrolled_cb, LV_EVENT_SCROLL, NULL);
 
     g_status = lv_label_create(scr);
     lv_obj_set_style_text_align(g_status, LV_TEXT_ALIGN_CENTER, 0);
@@ -1625,7 +1809,8 @@ static void build_picker_ui(void)
 
     g_countdown_label = lv_label_create(scr);
     lv_obj_set_style_text_align(g_countdown_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(g_countdown_label, FONT_MD, 0);
+    lv_obj_set_style_text_font(g_countdown_label,
+        g_h < 420 ? FONT_SM : FONT_MD, 0);
     lv_obj_set_style_text_color(g_countdown_label, color_hex(COL_ACCENT2), 0);
     lv_label_set_text(g_countdown_label, "");
 
@@ -1635,6 +1820,8 @@ static void build_picker_ui(void)
     g_pointer = lv_indev_create();
     lv_indev_set_type(g_pointer, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(g_pointer, pointer_read_cb);
+    lv_indev_set_scroll_limit(g_pointer, 7);
+    lv_indev_set_scroll_throw(g_pointer, 14);
 
     rebuild_session_rows();
     update_tab_styles();
@@ -1870,6 +2057,10 @@ static void handle_key(SDL_KeyboardEvent *key)
 static void row_clicked_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (picker_scrolled_recently()) {
+        fprintf(stderr, "[armdeck-picker] session click ignored after scroll\n");
+        return;
+    }
     if (!input_ready()) {
         fprintf(stderr, "[armdeck-picker] ignoring pointer click during startup guard\n");
         return;
@@ -2223,6 +2414,12 @@ static void handle_finger(SDL_TouchFingerEvent *f, bool down, bool motion)
         x *= (float)g_phys_w;
         y *= (float)g_phys_h;
     }
+    if (down)
+        fprintf(stderr, "[armdeck-picker] finger down raw=%.3f,%.3f phys=%d,%d\n",
+                f->x, f->y, (int)x, (int)y);
+    else if (!motion)
+        fprintf(stderr, "[armdeck-picker] finger up raw=%.3f,%.3f phys=%d,%d\n",
+                f->x, f->y, (int)x, (int)y);
     set_pointer((int)x, (int)y, down || motion);
     if (!motion && !down) g_pointer_pressed = false;
 }
@@ -2690,10 +2887,12 @@ int main(int argc, char **argv)
     }
 
     load_font();
-    load_theme_fonts();
 
     session_list_discover(&g_sessions);
     g_user = picker_target_user();
+    /* Read Taiji's ui_scale_auto/ui_scale before creating fonts and the UI. */
+    picker_load_ui_scale(g_user);
+    load_theme_fonts();
     g_saved_default = picker_read_default_session();
     g_timeout_seconds = picker_config_timeout();
     fprintf(stderr,
