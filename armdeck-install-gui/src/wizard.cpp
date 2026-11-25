@@ -22,7 +22,6 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
-#include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProcess>
@@ -34,6 +33,7 @@
 #include <QScreen>
 #include <QGuiApplication>
 #include <QSpinBox>
+#include <QStyle>
 #include <QStackedWidget>
 #include <QTableWidget>
 #include <QTimer>
@@ -462,44 +462,27 @@ void Wizard::buildDiskPage()
     QVBoxLayout *v = nullptr;
     QWidget *p = pageShell(&v);
     auto *row = new QHBoxLayout();
-    m_showRemovableBox = new QCheckBox(QStringLiteral("显示可移除介质（SD / USB）"), p);
     auto *refresh = new QPushButton(QStringLiteral("刷新"), p);
-    row->addWidget(m_showRemovableBox);
     row->addStretch(1);
     row->addWidget(refresh);
     v->addLayout(row);
-    m_diskList = new QListWidget(p);
-    m_diskList->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_diskList->setUniformItemSizes(false);
-    m_diskList->setWordWrap(true);
-    m_diskList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_diskList->setTextElideMode(Qt::ElideRight);
-    m_diskList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    m_diskList->setMinimumHeight(qMax(56, px(80)));
-    QScroller::grabGesture(m_diskList->viewport(), QScroller::TouchGesture);
-    v->addWidget(m_diskList, 1);
+    m_diskCard = new QFrame(p);
+    m_diskCard->setObjectName("diskCard");
+    auto *card_layout = new QVBoxLayout(m_diskCard);
+    card_layout->setContentsMargins(px(18), px(14), px(18), px(14));
+    m_diskCardLabel = new QLabel(m_diskCard);
+    m_diskCardLabel->setWordWrap(true);
+    m_diskCardLabel->setTextFormat(Qt::PlainText);
+    card_layout->addWidget(m_diskCardLabel);
+    v->addWidget(m_diskCard, 0);
+    v->addStretch(1);
     m_diskHint = new QLabel(p);
     m_diskHint->setObjectName("hint");
     m_diskHint->setWordWrap(true);
     m_diskHint->setVisible(!m_tiny);
     v->addWidget(m_diskHint);
     m_stack->addWidget(p);
-    connect(m_showRemovableBox, &QCheckBox::toggled, this, [this](bool on) {
-        m_showRemovable = on;
-        loadDisks();
-    });
     connect(refresh, &QPushButton::clicked, this, [this] { loadDisks(); });
-    connect(m_diskList, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *, QListWidgetItem *) {
-        QListWidgetItem *it = m_diskList->currentItem();
-        m_selected = it ? it->data(Qt::UserRole).toInt() : -1;
-        if (m_selected >= 0 && !targetUsable(m_disks[m_selected])) m_selected = -1;
-        updateNav();
-    });
-    connect(m_diskList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *it) {
-        if (!it) return;
-        m_selected = it->data(Qt::UserRole).toInt();
-        if (m_selected >= 0 && targetUsable(m_disks[m_selected])) probeTarget();
-    });
 }
 
 void Wizard::buildProbePage()
@@ -773,6 +756,10 @@ void Wizard::applyStyle()
         QLabel#danger { color: #ff6b6b; font-size: %WARN%px; }
         QLabel#busy { color: #7fd1ff; font-size: %BUSY%px; }
         QFrame#line { color: #2a2f3d; }
+        QFrame#diskCard { background: #171a24; border: 2px solid #6ea2ff;
+                          border-radius: 10px; }
+        QFrame#diskCardEmpty { background: #171a24; border: 1px solid #2a2f3d;
+                               border-radius: 10px; }
         QSpinBox { padding-left: %PAD%px; padding-right: %SPINR%px; }
         QSpinBox QLineEdit { background: transparent; border: none; padding: 0 2px 0 %PAD%px; }
         QListWidget, QTableWidget, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox {
@@ -867,9 +854,9 @@ void Wizard::setPage(int page)
 
 void Wizard::updateHeader()
 {
-    static const char *titles[] = {"选择内置磁盘", "确认目标盘", "个性化设置", "分区大小", "危险确认", "安装到内置存储"};
+    static const char *titles[] = {"内部存储", "确认目标盘", "个性化设置", "分区大小", "危险确认", "安装到内置存储"};
     static const char *subs[] = {
-        "仅支持带 userdata 的内置存储；可移除介质默认不显示。",
+        "仅显示带 userdata 的内部存储。",
         "检查型号、序列号、SD 来源和系统镜像。",
         "所有选项都可以保持镜像默认；全部默认时安装器不会写任何个性化文件。",
         "默认 512 MiB / 3 GiB / 16 GiB；分区号以 plan 返回值为准。",
@@ -946,7 +933,6 @@ void Wizard::loadDisks()
     }
     m_disks.clear();
     m_selected = -1;
-    if (m_diskList) m_diskList->clear();
     const QJsonArray arr = out.value("disks").toArray();
     for (const QJsonValue &v : arr) {
         const QJsonObject o = v.toObject();
@@ -966,41 +952,48 @@ void Wizard::loadDisks()
         d.recommended = jsonBool(o, "recommended");
         m_disks.push_back(d);
     }
+    int chosen = -1;
+    /* Exactly one internal storage is the normal case: show it directly. */
     for (int i = 0; i < m_disks.size(); ++i) {
         const DiskInfo &d = m_disks[i];
-        if (!d.hasUserdata) continue;
-        if (d.removable && !m_showRemovable) continue;
+        if (!d.removable && d.hasUserdata && targetUsable(d)) { chosen = i; break; }
+    }
+    if (chosen < 0) {
+        for (int i = 0; i < m_disks.size(); ++i) {
+            const DiskInfo &d = m_disks[i];
+            if (!d.removable && d.hasUserdata) { chosen = i; break; }
+        }
+    }
+
+    if (chosen >= 0) {
+        const DiskInfo &d = m_disks[chosen];
         QString label = QStringLiteral("%1  ·  %2  ·  %3\n%4  ·  serial %5")
             .arg(d.model.isEmpty() ? d.path : d.model, d.bus.isEmpty() ? QStringLiteral("disk") : d.bus,
                  humanBytes(d.size), d.path,
                  d.serial.isEmpty() ? QStringLiteral("—") : d.serial);
-        if (!targetUsable(d)) label += QStringLiteral("\n不可选：") + disabledReason(d);
-        else if (d.recommended) label += QStringLiteral("\n推荐目标");
-        auto *it = new QListWidgetItem(label, m_diskList);
-        it->setData(Qt::UserRole, i);
-        if (!targetUsable(d)) {
-            it->setFlags(Qt::NoItemFlags);
-        }
+        if (!targetUsable(d))
+            label += QStringLiteral("\n不可选：") + disabledReason(d);
+        else if (d.recommended)
+            label += QStringLiteral("\n推荐目标");
+        m_diskCardLabel->setText(label);
+        m_diskCard->setObjectName(targetUsable(d) ? "diskCard" : "diskCardEmpty");
+        m_selected = targetUsable(d) ? chosen : -1;
+    } else {
+        m_diskCardLabel->setText(QStringLiteral(
+            "没有找到内部存储。\n请连接带 userdata 的内部磁盘。"));
+        m_diskCard->setObjectName("diskCardEmpty");
+        m_selected = -1;
     }
-    if (m_diskList->count() == 0) {
-        auto *it = new QListWidgetItem(QStringLiteral(
-            "没有找到带 userdata 的磁盘。请从 ArmDeck SD 启动，并连接带 userdata 的目标盘。"), m_diskList);
-        it->setFlags(Qt::NoItemFlags);
-    }
-    m_diskHint->setText(QStringLiteral(
-        "只有 内置、未挂载、非当前系统盘、带 userdata 且未安装 的磁盘可选。\n"
-        "勾选「显示可移除介质」后，选择 SD/USB 会在安装命令中加 --allow-removable。"));
+    m_diskCard->style()->unpolish(m_diskCard);
+    m_diskCard->style()->polish(m_diskCard);
+    m_diskHint->hide();
     setBusy(false);
     updateNav();
 }
 
 bool Wizard::targetUsable(const DiskInfo &d) const
 {
-    // Removable media stays locked unless the operator explicitly enabled
-    // "show removable media"; a selected removable target then makes the GUI
-    // pass --allow-removable to the installer.
-    return (!d.removable || m_showRemovable)
-           && d.hasUserdata && !d.isRoot && !d.mounted && !d.installed;
+    return !d.removable && d.hasUserdata && !d.isRoot && !d.mounted && !d.installed;
 }
 
 QString Wizard::disabledReason(const DiskInfo &d) const
@@ -1074,9 +1067,6 @@ void Wizard::probeTarget()
         warn += QStringLiteral("缺少工具：%1\n").arg(missing);
     if (sd.isEmpty())
         warn += QStringLiteral("没有检测到 ArmDeck SD；请先插卡并从 SD 启动。\n");
-    if (m_selected >= 0 && m_selected < m_disks.size() && m_disks[m_selected].removable)
-        warn += QStringLiteral("警告：目标是可移除介质；安装会加 --allow-removable，"
-                               "写入期间拔出会导致安装失败。\n");
     if (!m_serial.isEmpty())
         warn += QStringLiteral("安装时需输入 serial：%1\n").arg(m_serial);
     m_probeWarn->setText(warn);
@@ -1217,11 +1207,9 @@ void Wizard::startInstall()
     const QString target = selectedTarget();
     const QString token = m_confirmEdit->text().trimmed();
     if (target.isEmpty() || token.isEmpty()) return;
-    const bool allowRemovable = m_selected >= 0 && m_disks[m_selected].removable;
     QStringList args = {QStringLiteral("install"), QStringLiteral("--target"), target,
                         QStringLiteral("--yes"), QStringLiteral("--confirm-wipe"), token,
                         QStringLiteral("--json-events")};
-    if (allowRemovable) args << QStringLiteral("--allow-removable");
     args << sizeArgs();
     args << personalArgs();
     m_installing = true;
@@ -1335,7 +1323,6 @@ void Wizard::retryInstall()
                         QStringLiteral("--yes"), QStringLiteral("--confirm-wipe"),
                         m_confirmEdit->text().trimmed(), QStringLiteral("--json-events"),
                         QStringLiteral("--resume")};
-    if (m_selected >= 0 && m_disks[m_selected].removable) args << QStringLiteral("--allow-removable");
     args << sizeArgs();
     args << personalArgs();
     m_installing = true;
@@ -1396,24 +1383,7 @@ void Wizard::initGamepad()
     m_padTimer->start();
 }
 
-void Wizard::stepDiskSelection(int delta)
-{
-    if (!m_diskList) return;
-    const int count = m_diskList->count();
-    if (count <= 0) return;
-    int row = m_diskList->currentRow();
-    if (row < 0) row = delta > 0 ? -1 : count;
-    for (int n = 0; n < count; ++n) {
-        row += delta;
-        if (row < 0) row = count - 1;
-        if (row >= count) row = 0;
-        QListWidgetItem *it = m_diskList->item(row);
-        if (it && (it->flags() & Qt::ItemIsEnabled)) {
-            m_diskList->setCurrentRow(row);
-            return;
-        }
-    }
-}
+
 
 void Wizard::pollGamepad()
 {
@@ -1430,8 +1400,6 @@ void Wizard::pollGamepad()
                         if (QWidget *fw = QApplication::focusWidget())
                             QApplication::sendEvent(fw, new QKeyEvent(QEvent::KeyPress,
                                 Qt::Key_Return, Qt::NoModifier));
-                    } else if (m_page == PageDisk && m_selected < 0) {
-                        stepDiskSelection(1);
                     } else if (m_nextBtn && m_nextBtn->isVisible() && m_nextBtn->isEnabled()) {
                         m_nextBtn->click();
                     }
@@ -1444,9 +1412,7 @@ void Wizard::pollGamepad()
                 case SDL_CONTROLLER_BUTTON_DPAD_UP:
                 case SDL_CONTROLLER_BUTTON_DPAD_DOWN: {
                     const bool up = e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP;
-                    if (m_page == PageDisk) {
-                        stepDiskSelection(up ? -1 : 1);
-                    } else {
+                    if (m_page != PageDisk) {
                         QWidget *fw = QApplication::focusWidget();
                         if (fw)
                             QApplication::sendEvent(fw, new QKeyEvent(QEvent::KeyPress,
@@ -1460,9 +1426,7 @@ void Wizard::pollGamepad()
             const int v = e.caxis.value;
             if (std::abs(v) > 24000 && now - (Uint32)m_lastPadMs > 180) {
                 m_lastPadMs = now;
-                if (m_page == PageDisk) {
-                    stepDiskSelection(v < 0 ? -1 : 1);
-                } else {
+                if (m_page != PageDisk) {
                     QWidget *fw = QApplication::focusWidget();
                     if (fw)
                         QApplication::sendEvent(fw, new QKeyEvent(QEvent::KeyPress,

@@ -9,7 +9,6 @@
 class QStackedWidget;
 class QLabel;
 class QPushButton;
-class QListWidget;
 class QComboBox;
 class QLineEdit;
 class QCheckBox;
@@ -18,6 +17,7 @@ class QProgressBar;
 class QPlainTextEdit;
 class QTableWidget;
 class QTimer;
+class QFrame;
 class QHBoxLayout;
 class QVBoxLayout;
 class QResizeEvent;
@@ -84,12 +84,10 @@ private:
     QString disabledReason(const DiskInfo &d) const;
     void initGamepad();
     void pollGamepad();
-    void stepDiskSelection(int delta);
 
     int m_page = PageDisk;
     QVector<DiskInfo> m_disks;
     int m_selected = -1;
-    bool m_showRemovable = false;
     QJsonObject m_probe;
     QJsonObject m_plan;
     QString m_serial;
@@ -116,8 +114,8 @@ private:
     QPushButton *m_nextBtn = nullptr;
     QLabel *m_busyLabel = nullptr;
 
-    QCheckBox *m_showRemovableBox = nullptr;
-    QListWidget *m_diskList = nullptr;
+    QFrame *m_diskCard = nullptr;
+    QLabel *m_diskCardLabel = nullptr;
     QLabel *m_diskHint = nullptr;
 
     QLabel *m_probeSummary = nullptr;
