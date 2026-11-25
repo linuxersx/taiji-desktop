@@ -90,6 +90,8 @@ static bool g_render_error_logged;
 static int g_ui_percent = 100;
 static float g_ui_scale = 1.0f;
 static uint32_t g_last_scroll_ms;
+static int g_pointer_start_x, g_pointer_start_y;
+static bool g_pointer_dragged;
 static lv_indev_t *g_pointer;
 static lv_point_t g_pointer_pos;
 static bool g_pointer_pressed;   /* physical button/touch state */
@@ -797,7 +799,17 @@ static void set_pointer(int x, int y, bool pressed)
     if (uy >= g_h) uy = g_h - 1;
     g_pointer_pos.x = ux;
     g_pointer_pos.y = uy;
-    if (pressed && !g_pointer_pressed) g_pointer_latched = true;
+    if (pressed && !g_pointer_pressed) {
+        g_pointer_latched = true;
+        g_pointer_start_x = ux;
+        g_pointer_start_y = uy;
+        g_pointer_dragged = false;
+    } else if (pressed) {
+        int dx = abs(ux - g_pointer_start_x);
+        int dy = abs(uy - g_pointer_start_y);
+        int threshold = scaled(10);
+        if (dx > threshold || dy > threshold) g_pointer_dragged = true;
+    }
     g_pointer_pressed = pressed;
     g_pointer_valid = true;
 }
@@ -1033,8 +1045,8 @@ static void select_user(int index, const char *trigger)
 static void user_menu_row_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    if (picker_scrolled_recently()) {
-        fprintf(stderr, "[armdeck-picker] user-menu click ignored after scroll\n");
+    if (g_pointer_dragged || picker_scrolled_recently()) {
+        fprintf(stderr, "[armdeck-picker] user-menu click ignored after drag/scroll\n");
         return;
     }
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
@@ -1506,8 +1518,8 @@ static void rebuild_session_rows(void)
 static void tab_clicked_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    if (picker_scrolled_recently()) {
-        fprintf(stderr, "[armdeck-picker] tab click ignored after scroll\n");
+    if (g_pointer_dragged || picker_scrolled_recently()) {
+        fprintf(stderr, "[armdeck-picker] tab click ignored after drag/scroll\n");
         return;
     }
     if (g_user_menu_open) {
@@ -2057,8 +2069,8 @@ static void handle_key(SDL_KeyboardEvent *key)
 static void row_clicked_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    if (picker_scrolled_recently()) {
-        fprintf(stderr, "[armdeck-picker] session click ignored after scroll\n");
+    if (g_pointer_dragged || picker_scrolled_recently()) {
+        fprintf(stderr, "[armdeck-picker] session click ignored after drag/scroll\n");
         return;
     }
     if (!input_ready()) {
