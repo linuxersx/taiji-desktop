@@ -459,7 +459,7 @@ static QWidget *pageShell(QVBoxLayout **out)
 void Wizard::buildDiskPage()
 {
     QVBoxLayout *v = nullptr;
-    QWidget *p = scrollPageShell(&v);
+    QWidget *p = pageShell(&v);
     auto *row = new QHBoxLayout();
     m_showRemovableBox = new QCheckBox(QStringLiteral("显示可移除介质（SD / USB）"), p);
     auto *refresh = new QPushButton(QStringLiteral("刷新"), p);
@@ -470,8 +470,11 @@ void Wizard::buildDiskPage()
     m_diskList = new QListWidget(p);
     m_diskList->setSelectionMode(QAbstractItemView::SingleSelection);
     m_diskList->setUniformItemSizes(false);
+    m_diskList->setWordWrap(true);
+    m_diskList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_diskList->setTextElideMode(Qt::ElideRight);
     m_diskList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    m_diskList->setMinimumHeight(qMax(100, px(160)));
+    m_diskList->setMinimumHeight(qMax(56, px(80)));
     QScroller::grabGesture(m_diskList->viewport(), QScroller::TouchGesture);
     v->addWidget(m_diskList, 1);
     m_diskHint = new QLabel(p);
@@ -622,9 +625,10 @@ void Wizard::buildSizesPage()
     m_partTable->verticalHeader()->hide();
     m_partTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_partTable->setSelectionMode(QAbstractItemView::NoSelection);
-    m_partTable->setMinimumHeight(px(120));
+    m_partTable->setMinimumHeight(px(140));
+    m_partTable->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_partTable->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_partTable->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    QScroller::grabGesture(m_partTable->viewport(), QScroller::TouchGesture);
     v->addWidget(m_partTable, 1);
     m_stack->addWidget(p);
 
@@ -963,7 +967,7 @@ void Wizard::loadDisks()
     for (int i = 0; i < m_disks.size(); ++i) {
         const DiskInfo &d = m_disks[i];
         if (d.removable && !m_showRemovable) continue;
-        QString label = QStringLiteral("%1  ·  %2  ·  %3\n%4  ·  %5  ·  serial %6")
+        QString label = QStringLiteral("%1  ·  %2  ·  %3\n%4\n%5  ·  serial %6")
             .arg(d.model.isEmpty() ? d.path : d.model, d.bus.isEmpty() ? QStringLiteral("disk") : d.bus,
                  humanBytes(d.size), d.path,
                  d.hasUserdata ? QStringLiteral("有 userdata") : QStringLiteral("无 userdata"),
@@ -1169,6 +1173,11 @@ void Wizard::refreshPlan()
             .arg(o.value("end").toDouble(), 0, 'f', 0)));
     }
     m_partTable->resizeColumnsToContents();
+    m_partTable->resizeRowsToContents();
+    int table_h = m_partTable->horizontalHeader()->height() + 4;
+    for (int i = 0; i < parts.size(); ++i)
+        table_h += m_partTable->rowHeight(i);
+    m_partTable->setFixedHeight(qMax(px(120), table_h));
     const qint64 userdata = jsonInt(out, "userdata_size_bytes");
     const QJsonObject con = m_probe.value("constraints").toObject();
     const qint64 minUd = jsonInt(con, "min_userdata_bytes");
