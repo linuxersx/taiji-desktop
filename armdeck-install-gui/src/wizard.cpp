@@ -649,7 +649,8 @@ void Wizard::buildConfirmPage()
     v->addWidget(m_confirmSummary);
     auto *warn = new QLabel(QStringLiteral(
         "将清空 userdata 之后的空间并创建 ARMDECK 分区。\n"
-        "现有 userdata 内容保留，但请确认目标盘正确。此操作不可撤销。"), p);
+        "安装器会对 userdata 保留区做写入测试；不能保证原有数据完整，请先备份。\n"
+        "此操作不可撤销。"), p);
     warn->setObjectName("danger");
     warn->setWordWrap(true);
     v->addWidget(warn);
@@ -1002,7 +1003,7 @@ void Wizard::loadDisks()
     m_diskCard->style()->polish(m_diskCard);
     if (m_selected >= 0) {
         m_diskHint->setText(QStringLiteral(
-            "安装会保留现有 userdata 内容，并重新划分其后的空间。"));
+            "会在 userdata 保留区做写入测试；原有数据可能损坏，请先备份。"));
         m_diskHint->setVisible(!m_tiny);
     } else {
         m_diskHint->hide();
