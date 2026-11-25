@@ -288,12 +288,6 @@ void Wizard::buildUi()
     m_busyLabel->hide();
     root->addWidget(m_busyLabel);
 
-    m_keyHint = new QLabel(central);
-    m_keyHint->setObjectName("keyhint");
-    m_keyHint->setAlignment(Qt::AlignCenter);
-    m_keyHint->setVisible(!m_tiny);
-    root->addWidget(m_keyHint);
-
     auto *nav = new QHBoxLayout();
     m_backBtn = new QPushButton(QStringLiteral("返回"), central);
     m_nextBtn = new QPushButton(QStringLiteral("下一步"), central);
@@ -709,8 +703,8 @@ void Wizard::buildInstallPage()
     confirmText->setObjectName("danger");
     confirmText->setWordWrap(true);
     confirmRow->addWidget(confirmText, 1);
-    m_cancelYesBtn = new QPushButton(QStringLiteral("取消安装"), m_cancelConfirm);
-    m_cancelNoBtn = new QPushButton(QStringLiteral("继续安装"), m_cancelConfirm);
+    m_cancelYesBtn = new QPushButton(QStringLiteral("取消安装  (A / Enter)"), m_cancelConfirm);
+    m_cancelNoBtn = new QPushButton(QStringLiteral("继续安装  (B / Esc)"), m_cancelConfirm);
     confirmRow->addWidget(m_cancelYesBtn);
     confirmRow->addWidget(m_cancelNoBtn);
     m_cancelConfirm->hide();
@@ -718,7 +712,7 @@ void Wizard::buildInstallPage()
 
     auto *row = new QHBoxLayout();
     row->addStretch(1);
-    m_cancelBtn = new QPushButton(QStringLiteral("取消安装"), p);
+    m_cancelBtn = new QPushButton(QStringLiteral("取消安装  (B / Esc)"), p);
     row->addWidget(m_cancelBtn);
     v->addLayout(row);
 
@@ -778,7 +772,6 @@ void Wizard::applyStyle()
         QLabel#warn { color: #f2c94c; font-size: %WARN%px; }
         QLabel#danger { color: #ff6b6b; font-size: %WARN%px; }
         QLabel#busy { color: #7fd1ff; font-size: %BUSY%px; }
-        QLabel#keyhint { color: #7f879c; font-size: %HINT%px; }
         QFrame#line { color: #2a2f3d; }
         QSpinBox { padding-left: %PAD%px; padding-right: %SPINR%px; }
         QSpinBox QLineEdit { background: transparent; border: none; padding: 0 2px 0 %PAD%px; }
@@ -892,20 +885,7 @@ void Wizard::updateHeader()
 void Wizard::updateNav()
 {
     const bool install = m_page == PageInstall;
-    if (m_keyHint) {
-        QString hint;
-        if (m_page == PageInstall) {
-            if (m_done) hint = QStringLiteral("安装完成，请选择重启或稍后");
-            else if (m_installing) hint = QStringLiteral("B / Esc 取消安装");
-            else hint = QStringLiteral("A / Enter 确认    B / Esc 返回");
-        } else if (m_page == PageDisk) {
-            hint = QStringLiteral("↑↓ 选择磁盘    A / Enter 确认    B / Esc 返回");
-        } else {
-            hint = QStringLiteral("A / Enter 确认    B / Esc 返回");
-        }
-        m_keyHint->setText(hint);
-        m_keyHint->setVisible(!m_tiny);
-    }
+    m_backBtn->setText(QStringLiteral("返回  (B / Esc)"));
     m_backBtn->setVisible(!install);
     m_nextBtn->setVisible(!install);
     m_nextBtn->setEnabled(!m_busy && !m_installing);
@@ -914,24 +894,24 @@ void Wizard::updateNav()
 
     switch (m_page) {
         case PageDisk:
-            m_nextBtn->setText(QStringLiteral("下一步"));
+            m_nextBtn->setText(QStringLiteral("下一步  (A / Enter)"));
             m_nextBtn->setEnabled(!m_busy && m_selected >= 0 && targetUsable(m_disks[m_selected]));
             break;
         case PageProbe:
-            m_nextBtn->setText(QStringLiteral("下一步"));
+            m_nextBtn->setText(QStringLiteral("下一步  (A / Enter)"));
             m_nextBtn->setEnabled(!m_busy && !jsonString(m_probe, "missing_tools").size()
                                  && !jsonBool(m_probe, "installed")
                                  && !m_probe.value("sd").toObject().isEmpty());
             break;
         case PagePersonal:
-            m_nextBtn->setText(QStringLiteral("下一步"));
+            m_nextBtn->setText(QStringLiteral("下一步  (A / Enter)"));
             break;
         case PageSizes:
-            m_nextBtn->setText(QStringLiteral("下一步"));
+            m_nextBtn->setText(QStringLiteral("下一步  (A / Enter)"));
             m_nextBtn->setEnabled(!m_busy && m_planOk);
             break;
         case PageConfirm: {
-            m_nextBtn->setText(QStringLiteral("开始安装"));
+            m_nextBtn->setText(QStringLiteral("开始安装  (A / Enter)"));
             const QString want = m_serial.isEmpty() ? QString() : m_serial;
             const QString text = m_confirmEdit ? m_confirmEdit->text().trimmed() : QString();
             m_nextBtn->setEnabled(!m_busy && !text.isEmpty()

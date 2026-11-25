@@ -115,7 +115,6 @@ private:
     QPushButton *m_backBtn = nullptr;
     QPushButton *m_nextBtn = nullptr;
     QLabel *m_busyLabel = nullptr;
-    QLabel *m_keyHint = nullptr;
 
     QCheckBox *m_showRemovableBox = nullptr;
     QListWidget *m_diskList = nullptr;
