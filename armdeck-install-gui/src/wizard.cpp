@@ -291,6 +291,7 @@ void Wizard::buildUi()
     auto *nav = new QHBoxLayout();
     m_backBtn = new QPushButton(QStringLiteral("返回"), central);
     m_nextBtn = new QPushButton(QStringLiteral("下一步"), central);
+    m_nextBtn->setObjectName("primary");
     m_backBtn->setMinimumWidth(140);
     m_nextBtn->setMinimumWidth(180);
     nav->addWidget(m_backBtn);
@@ -462,10 +463,14 @@ void Wizard::buildDiskPage()
     QVBoxLayout *v = nullptr;
     QWidget *p = pageShell(&v);
     auto *row = new QHBoxLayout();
+    auto *section = new QLabel(QStringLiteral("检测到的内部存储"), p);
+    section->setObjectName("section");
     auto *refresh = new QPushButton(QStringLiteral("刷新"), p);
+    row->addWidget(section);
     row->addStretch(1);
     row->addWidget(refresh);
     v->addLayout(row);
+    v->addStretch(1);
     m_diskCard = new QFrame(p);
     m_diskCard->setObjectName("diskCard");
     auto *card_layout = new QVBoxLayout(m_diskCard);
@@ -474,13 +479,17 @@ void Wizard::buildDiskPage()
     m_diskCardLabel->setWordWrap(true);
     m_diskCardLabel->setTextFormat(Qt::PlainText);
     card_layout->addWidget(m_diskCardLabel);
-    v->addWidget(m_diskCard, 0);
-    v->addStretch(1);
+    int card_min = qMin(px(820), qMax(px(260), m_winW - px(96)));
+    m_diskCard->setMinimumWidth(card_min);
+    m_diskCard->setMaximumWidth(px(820));
+    v->addWidget(m_diskCard, 0, Qt::AlignHCenter);
     m_diskHint = new QLabel(p);
     m_diskHint->setObjectName("hint");
     m_diskHint->setWordWrap(true);
+    m_diskHint->setAlignment(Qt::AlignHCenter);
     m_diskHint->setVisible(!m_tiny);
     v->addWidget(m_diskHint);
+    v->addStretch(1);
     m_stack->addWidget(p);
     connect(refresh, &QPushButton::clicked, this, [this] { loadDisks(); });
 }
@@ -752,6 +761,7 @@ void Wizard::applyStyle()
         QLabel#title { font-size: %TITLE%px; font-weight: 700; }
         QLabel#sub { color: #9aa2b8; font-size: %SUB%px; }
         QLabel#hint { color: #8f97ad; font-size: %HINT%px; }
+        QLabel#section { color: #9aa2b8; font-size: %SUB%px; }
         QLabel#warn { color: #f2c94c; font-size: %WARN%px; }
         QLabel#danger { color: #ff6b6b; font-size: %WARN%px; }
         QLabel#busy { color: #7fd1ff; font-size: %BUSY%px; }
@@ -773,6 +783,9 @@ void Wizard::applyStyle()
                       padding: %BTNV%px %BTNH%px; }
         QPushButton:hover { background: #2c3247; }
         QPushButton:disabled { color: #5b6274; background: #171a24; }
+        QPushButton#primary { background: #2d4a7a; border-color: #4a8cff; }
+        QPushButton#primary:hover { background: #365b93; }
+        QPushButton#primary:disabled { background: #171a24; border-color: #2a2f3d; }
         QProgressBar { border: 1px solid #2a2f3d; border-radius: 8px; text-align: center;
                        background: #171a24; height: %PROG%px; }
         QProgressBar::chunk { background: #4a8cff; border-radius: 7px; }
@@ -856,7 +869,7 @@ void Wizard::updateHeader()
 {
     static const char *titles[] = {"内部存储", "确认目标盘", "个性化设置", "分区大小", "危险确认", "安装到内置存储"};
     static const char *subs[] = {
-        "仅显示带 userdata 的内部存储。",
+        "将安装到检测到的内部存储；请确认目标盘正确。",
         "检查型号、序列号、SD 来源和系统镜像。",
         "所有选项都可以保持镜像默认；全部默认时安装器不会写任何个性化文件。",
         "默认 512 MiB / 3 GiB / 16 GiB；分区号以 plan 返回值为准。",
@@ -986,7 +999,13 @@ void Wizard::loadDisks()
     }
     m_diskCard->style()->unpolish(m_diskCard);
     m_diskCard->style()->polish(m_diskCard);
-    m_diskHint->hide();
+    if (m_selected >= 0) {
+        m_diskHint->setText(QStringLiteral(
+            "安装会保留现有 userdata 内容，并重新划分其后的空间。"));
+        m_diskHint->setVisible(!m_tiny);
+    } else {
+        m_diskHint->hide();
+    }
     setBusy(false);
     updateNav();
 }
