@@ -2986,7 +2986,9 @@ static const char *renderer_display_name(const char *raw)
     if (!raw || !*raw) return "自动";
     if (strstr(raw, "vulkan") || strstr(raw, "Vulkan")) return "VULKAN";
     if (strstr(raw, "gles") || strstr(raw, "GLES")) return "OpenGL ES";
-    if (strstr(raw, "opengl") || strstr(raw, "OpenGL")) return "OpenGL";
+    if (strstr(raw, "opengl") || strstr(raw, "OpenGL") ||
+        strstr(raw, "Core Profile") || strncmp(raw, "GL ", 3) == 0)
+        return "OpenGL";
     if (strstr(raw, "software") || strstr(raw, "Software")) return "软件";
     return raw;
 }
