@@ -893,8 +893,8 @@ void Wizard::updateNav()
         confirm_key = "×";
         back_key = "○";
     } else if (m_padFamily == PadFamily::Switch) {
-        confirm_key = "B";
-        back_key = "A";
+        confirm_key = "A";
+        back_key = "B";
     }
     const QString confirm = QString::fromUtf8(confirm_key);
     const QString back = QString::fromUtf8(back_key);
@@ -1417,9 +1417,8 @@ void Wizard::initGamepad()
 {
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-    /* Physical positions: A is south, B is east on every pad.  The button
-     * caption then follows the printed label for the detected family. */
-    SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
+    /* Use the controller's printed labels: Switch Pro A/B stay A/B instead of
+     * being remapped to physical south/east positions. */
     if (SDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) {
         fprintf(stderr, "[armdeck-install-gui] SDL gamepad init failed: %s\n",
                 SDL_GetError());
