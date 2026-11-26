@@ -572,6 +572,20 @@ static void handle_touch(Backend *b, const SDL_TouchFingerEvent *f,
     }
 }
 
+static void map_mouse_to_render(Backend *b, int x, int y, int *rx, int *ry)
+{
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(b->window, &ww, &wh);
+    if (ww > 0 && wh > 0 && b->width > 0 && b->height > 0 &&
+        (ww != b->width || wh != b->height)) {
+        *rx = (int)((long long)x * b->width / ww);
+        *ry = (int)((long long)y * b->height / wh);
+    } else {
+        *rx = x;
+        *ry = y;
+    }
+}
+
 void backend_poll(Backend *b)
 {
     SDL_Event e;
@@ -606,11 +620,10 @@ void backend_poll(Backend *b)
                 break;
             case SDL_MOUSEMOTION:
                 if (e.motion.which == SDL_TOUCH_MOUSEID) break;
-                /* SDL_RenderSetLogicalSize already converts window mouse
-                 * coordinates into renderer logical coordinates.  Do not
-                 * scale them a second time. */
-                b->mouse_x = e.motion.x;
-                b->mouse_y = e.motion.y;
+                /* The GL path has no SDL_Renderer logical size; map window
+                 * coordinates into the (possibly reduced) render target. */
+                { int mx, my; map_mouse_to_render(b, e.motion.x, e.motion.y, &mx, &my);
+                  b->mouse_x = mx; b->mouse_y = my; }
                 b->mouse_last = SDL_GetTicks();
                 b->mouse_seen = true;
                 if (getenv("TAIJI_MOUSE_DEBUG"))
@@ -619,8 +632,10 @@ void backend_poll(Backend *b)
             case SDL_MOUSEBUTTONDOWN:
                 if (e.button.which == SDL_TOUCH_MOUSEID) break;
                 if (e.button.button == SDL_BUTTON_LEFT) {
-                    b->mouse_x = e.button.x;
-                    b->mouse_y = e.button.y;
+                    int mx, my;
+                    map_mouse_to_render(b, e.button.x, e.button.y, &mx, &my);
+                    b->mouse_x = mx;
+                    b->mouse_y = my;
                     b->mouse_down = true;
                     b->mouse_pressed = true;
                     if (getenv("TAIJI_MOUSE_DEBUG"))
@@ -630,8 +645,10 @@ void backend_poll(Backend *b)
             case SDL_MOUSEBUTTONUP:
                 if (e.button.which == SDL_TOUCH_MOUSEID) break;
                 if (e.button.button == SDL_BUTTON_LEFT) {
-                    b->mouse_x = e.button.x;
-                    b->mouse_y = e.button.y;
+                    int mx, my;
+                    map_mouse_to_render(b, e.button.x, e.button.y, &mx, &my);
+                    b->mouse_x = mx;
+                    b->mouse_y = my;
                     b->mouse_down = false;
                     b->mouse_released = true;
                     if (getenv("TAIJI_MOUSE_DEBUG"))

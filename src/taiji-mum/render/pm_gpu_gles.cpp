@@ -567,7 +567,11 @@ public:
         blit();
 
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glViewport(0, 0, w_, h_);
+        /* Upscale the reduced render target to the full drawable. */
+        int dw = 0, dh = 0;
+        SDL_GL_GetDrawableSize(win_, &dw, &dh);
+        if (dw <= 0 || dh <= 0) { dw = w_; dh = h_; }
+        glViewport(0, 0, dw, dh);
         glUseProgram(composite_prog_);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, scene_tex_);

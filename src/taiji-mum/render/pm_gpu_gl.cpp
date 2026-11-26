@@ -684,7 +684,13 @@ public:
 
         /* Composite to the window backbuffer. */
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glViewport(0, 0, w_, h_);
+        /* The scene/UI targets are the (possibly reduced) render size; the
+         * final composite must cover the whole drawable, otherwise a lower
+         * "render resolution" only draws a smaller image in the corner. */
+        int dw = 0, dh = 0;
+        SDL_GL_GetDrawableSize(win_, &dw, &dh);
+        if (dw <= 0 || dh <= 0) { dw = w_; dh = h_; }
+        glViewport(0, 0, dw, dh);
         glUseProgram(composite_prog_);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, scene_tex_);
