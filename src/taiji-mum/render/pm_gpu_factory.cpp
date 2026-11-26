@@ -79,10 +79,11 @@ GpuRenderer* create_gpu_renderer(GpuApi pref, void* sdl_window, std::string* err
         return r;
     }
 
-    /* Auto: desktop GL first, GLES as the fallback. */
-    if (GpuRenderer* r = try_gl()) return r;
+    /* Auto: OpenGL ES is the default on handhelds; desktop GL is only a
+     * fallback (PM_GPU=gl still forces it for debugging). */
     if (GpuRenderer* r = try_gles()) return r;
-    if (err) *err = "no GPU backend could be initialised: GL=[" + e1 + "] GLES=[" + e2 + "]";
+    if (GpuRenderer* r = try_gl()) return r;
+    if (err) *err = "no GPU backend could be initialised: GLES=[" + e2 + "] GL=[" + e1 + "]";
     return nullptr;
 }
 
