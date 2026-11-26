@@ -217,6 +217,15 @@ void main() {
 }
 )GLSL";
 
+const char* kFSCopy = R"GLSL(
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_tex;
+out vec4 o_color;
+void main() { o_color = texture(u_tex, v_uv); }
+)GLSL";
+
 GLuint compile(GLenum type, const char* src, std::string* err)
 {
     GLuint s = glCreateShader(type);
@@ -295,6 +304,7 @@ public:
         bright_prog_ = link(kVSFull, kFSBright, err);
         blur_prog_ = link(kVSFull, kFSBlur, err);
         composite_prog_ = link(kVSFull, kFSComposite, err);
+        copy_prog_ = link(kVSFull, kFSCopy, err);
         if (!scene_prog_ || !bright_prog_ || !blur_prog_ || !composite_prog_) return false;
 
         static const float tri[] = {-1.f, -1.f, 3.f, -1.f, -1.f, 3.f};
@@ -566,12 +576,8 @@ public:
         glUniform2f(glGetUniformLocation(blur_prog_, "u_dir"), 0.0f, 1.0f / (float)bh_);
         blit();
 
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        /* Upscale the reduced render target to the full drawable. */
-        int dw = 0, dh = 0;
-        SDL_GL_GetDrawableSize(win_, &dw, &dh);
-        if (dw <= 0 || dh <= 0) { dw = w_; dh = h_; }
-        glViewport(0, 0, dw, dh);
+        glBindFramebuffer(GL_FRAMEBUFFER, final_fbo_);
+        glViewport(0, 0, w_, h_);
         glUseProgram(composite_prog_);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, scene_tex_);
@@ -588,6 +594,18 @@ public:
         glUniform1f(glGetUniformLocation(composite_prog_, "u_has_overlay"),
                     (has_overlay_ && ui_tex_) ? 1.0f : 0.0f);
         blit();
+        {
+            int dw = 0, dh = 0;
+            SDL_GL_GetDrawableSize(win_, &dw, &dh);
+            if (dw <= 0 || dh <= 0) { dw = w_; dh = h_; }
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(0, 0, dw, dh);
+            glUseProgram(copy_prog_);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, final_tex_);
+            glUniform1i(glGetUniformLocation(copy_prog_, "u_tex"), 0);
+            blit();
+        }
         SDL_GL_SwapWindow(win_);
 
         last_ms_ = (double)(SDL_GetPerformanceCounter() - t0_) * 1000.0 /
@@ -649,6 +667,7 @@ private:
         make(&bloom_fbo_, &bloom_tex_, bw_, bh_);
         make(&blur_fbo_, &blur_tex_, bw_, bh_);
         make(&blur2_fbo_, &blur2_tex_, bw_, bh_);
+        make(&final_fbo_, &final_tex_, w_, h_);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         return true;
     }
@@ -664,8 +683,12 @@ private:
         if (bloom_fbo_) glDeleteFramebuffers(1, &bloom_fbo_);
         if (blur_fbo_) glDeleteFramebuffers(1, &blur_fbo_);
         if (blur2_fbo_) glDeleteFramebuffers(1, &blur2_fbo_);
+        if (final_fbo_) glDeleteFramebuffers(1, &final_fbo_);
+        if (final_tex_) glDeleteTextures(1, &final_tex_);
         scene_tex_ = bloom_tex_ = blur_tex_ = blur2_tex_ = 0;
         fbo_ = bloom_fbo_ = blur_fbo_ = blur2_fbo_ = 0;
+        final_fbo_ = 0;
+        final_tex_ = 0;
         depth_rb_ = 0;
     }
 
@@ -674,8 +697,9 @@ private:
     std::string name_;
     std::string err_;
     int w_ = 0, h_ = 0, bw_ = 0, bh_ = 0;
-    GLuint scene_prog_ = 0, bright_prog_ = 0, blur_prog_ = 0, composite_prog_ = 0;
+    GLuint scene_prog_ = 0, bright_prog_ = 0, blur_prog_ = 0, composite_prog_ = 0, copy_prog_ = 0;
     GLuint fbo_ = 0, bloom_fbo_ = 0, blur_fbo_ = 0, blur2_fbo_ = 0;
+    GLuint final_fbo_ = 0, final_tex_ = 0;
     GLuint scene_tex_ = 0, bloom_tex_ = 0, blur_tex_ = 0, blur2_tex_ = 0, depth_rb_ = 0;
     GLuint fs_vao_ = 0, fs_vbo_ = 0;
     GLuint ui_tex_ = 0;

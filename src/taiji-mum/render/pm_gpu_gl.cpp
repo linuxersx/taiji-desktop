@@ -255,6 +255,14 @@ void main() {
 }
 )GLSL";
 
+const char* kFSCopy = R"GLSL(
+#version 330 core
+in vec2 v_uv;
+uniform sampler2D u_tex;
+out vec4 o_color;
+void main() { o_color = texture(u_tex, v_uv); }
+)GLSL";
+
 /* ------------------------------------------------------------------ helpers */
 
 GLuint compile(GLenum type, const char* src, std::string* err)
@@ -348,6 +356,7 @@ public:
         if (!bright_prog_) bright_prog_ = link(kVSFullscreen, kFSBright, err);
         if (!blur_prog_) blur_prog_ = link(kVSFullscreen, kFSBlur, err);
         if (!composite_prog_) composite_prog_ = link(kVSFullscreen, kFSComposite, err);
+        if (!copy_prog_) copy_prog_ = link(kVSFullscreen, kFSCopy, err);
         if (!scene_prog_ || !bright_prog_ || !blur_prog_ || !composite_prog_) {
             if (err && err->empty()) *err = "GL program creation failed";
             return false;
@@ -683,14 +692,11 @@ public:
         blit_fullscreen();
 
         /* Composite to the window backbuffer. */
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        /* The scene/UI targets are the (possibly reduced) render size; the
-         * final composite must cover the whole drawable, otherwise a lower
-         * "render resolution" only draws a smaller image in the corner. */
-        int dw = 0, dh = 0;
-        SDL_GL_GetDrawableSize(win_, &dw, &dh);
-        if (dw <= 0 || dh <= 0) { dw = w_; dh = h_; }
-        glViewport(0, 0, dw, dh);
+        /* Composite scene + UI at the reduced render resolution, then
+         * upscale that whole frame to the window.  The UI is laid out at the
+         * full logical size, so only sharpness changes, not element size. */
+        glBindFramebuffer(GL_FRAMEBUFFER, final_fbo_);
+        glViewport(0, 0, w_, h_);
         glUseProgram(composite_prog_);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, scene_tex_);
@@ -708,6 +714,18 @@ public:
         glUniform1f(glGetUniformLocation(composite_prog_, "u_has_overlay"),
                     (has_overlay_ && ui_tex_) ? 1.0f : 0.0f);
         blit_fullscreen();
+        {
+            int dw = 0, dh = 0;
+            SDL_GL_GetDrawableSize(win_, &dw, &dh);
+            if (dw <= 0 || dh <= 0) { dw = w_; dh = h_; }
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(0, 0, dw, dh);
+            glUseProgram(copy_prog_);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, final_tex_);
+            glUniform1i(glGetUniformLocation(copy_prog_, "u_tex"), 0);
+            blit_fullscreen();
+        }
         SDL_GL_SwapWindow(win_);
 
         static int frames = 0;
@@ -867,6 +885,8 @@ private:
         make(&bloom_fbo_, &bloom_tex_, bw_, bh_);
         make(&blur_fbo_, &blur_tex_, bw_, bh_);
         make(&blur2_fbo_, &blur2_tex_, bw_, bh_);
+        /* Final low-resolution composite target (upscaled to the window). */
+        make(&final_fbo_, &final_tex_, w_, h_);
         /* Debug only: RGBA8 target for PM_DUMP_FRAME readback. */
         if (std::getenv("PM_DUMP_FRAME")) {
             make(&dump_fbo_, &dump_tex_, w_, h_);
@@ -910,10 +930,14 @@ private:
         if (blur2_fbo_) glDeleteFramebuffers(1, &blur2_fbo_);
         if (dump_fbo_) glDeleteFramebuffers(1, &dump_fbo_);
         if (dump_tex_) glDeleteTextures(1, &dump_tex_);
+        if (final_fbo_) glDeleteFramebuffers(1, &final_fbo_);
+        if (final_tex_) glDeleteTextures(1, &final_tex_);
         scene_tex_ = bloom_tex_ = blur_tex_ = blur2_tex_ = 0;
         fbo_ = bloom_fbo_ = blur_fbo_ = blur2_fbo_ = 0;
         dump_fbo_ = 0;
         dump_tex_ = 0;
+        final_fbo_ = 0;
+        final_tex_ = 0;
         depth_rb_ = 0;
     }
 
@@ -923,12 +947,13 @@ private:
     std::string err_;
     int w_ = 0, h_ = 0, bw_ = 0, bh_ = 0;
 
-    GLuint scene_prog_ = 0, bright_prog_ = 0, blur_prog_ = 0, composite_prog_ = 0;
+    GLuint scene_prog_ = 0, bright_prog_ = 0, blur_prog_ = 0, composite_prog_ = 0, copy_prog_ = 0;
     GLuint fbo_ = 0, bloom_fbo_ = 0, blur_fbo_ = 0, blur2_fbo_ = 0;
     GLuint ms_fbo_ = 0, ms_color_rb_ = 0, ms_depth_rb_ = 0;
     int samples_ = 0;
     GLuint scene_tex_ = 0, bloom_tex_ = 0, blur_tex_ = 0, blur2_tex_ = 0, depth_rb_ = 0;
     GLuint dump_fbo_ = 0, dump_tex_ = 0;
+    GLuint final_fbo_ = 0, final_tex_ = 0;
     GLuint fs_vao_ = 0;
     GLuint ui_tex_ = 0;
     GLuint white_tex_ = 0;
