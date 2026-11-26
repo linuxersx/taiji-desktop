@@ -42,8 +42,10 @@ struct Backend {
     lv_indev_t *pointer;
 
     uint32_t *framebuffer;
-    int width;
+    int width;         /* logical UI size (full layout) */
     int height;
+    int render_width;  /* 3D scene render size (render scale) */
+    int render_height;
     bool needs_present;
     bool running;
     bool resized;

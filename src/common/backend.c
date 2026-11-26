@@ -778,21 +778,26 @@ bool backend_init(Backend *b, int width, int height, BackendInputCb cb, void *us
     SDL_SetRelativeMouseMode(SDL_FALSE);
     SDL_SetWindowGrab(b->window, SDL_FALSE);
 
-    int draw_w = width, draw_h = height;
-    backend_output_size(b, &draw_w, &draw_h);
+    int ui_w = width, ui_h = height;
+    backend_output_size(b, &ui_w, &ui_h);
+    if (ui_w < 320) ui_w = 320;
+    if (ui_h < 240) ui_h = 240;
+    int draw_w = ui_w, draw_h = ui_h;
     scale_size(&draw_w, &draw_h);
     if (draw_w < 320) draw_w = 320;
     if (draw_h < 240) draw_h = 240;
-    b->width = draw_w;
-    b->height = draw_h;
-    b->mouse_x = draw_w / 2;
-    b->mouse_y = draw_h / 2;
+    b->width = ui_w;
+    b->height = ui_h;
+    b->render_width = draw_w;
+    b->render_height = draw_h;
+    b->mouse_x = ui_w / 2;
+    b->mouse_y = ui_h / 2;
 
     {
         const char *mum_data = getenv("TAIJI_MUM_DATA");
         if (!mum_data || !*mum_data) mum_data = "/usr/share/taiji/taiji-mum";
         char err[256] = "";
-        b->mum = taiji_mum_create(b->window, b->width, b->height, mum_data,
+        b->mum = taiji_mum_create(b->window, b->render_width, b->render_height, mum_data,
                                   err, sizeof(err));
         if (!b->mum) {
             fprintf(stderr, "[taiji] taiji-mum init failed: %s\n",
@@ -846,31 +851,43 @@ bool backend_init(Backend *b, int width, int height, BackendInputCb cb, void *us
 
 static void backend_apply_size(Backend *b, int w, int h)
 {
-    scale_size(&w, &h);
+    /* w/h are the full logical UI size.  Render scale only affects the 3D
+     * scene target; the UI keeps its layout and pixel size, so lowering the
+     * render resolution changes sharpness, not element size. */
     if (w < 320) w = 320;
     if (h < 240) h = 240;
-    if (w == b->width && h == b->height) return;
+    int rw = w, rh = h;
+    scale_size(&rw, &rh);
+    if (rw < 320) rw = 320;
+    if (rh < 240) rh = 240;
 
-    size_t fb_bytes = (size_t)w * (size_t)h * 4u;
-    uint32_t *fb = (uint32_t *)malloc(fb_bytes);
-    if (!fb) return;
-    memset(fb, 0, fb_bytes);
-
-    uint32_t *old = b->framebuffer;
-    b->framebuffer = fb;
-    b->width = w;
-    b->height = h;
-    if (b->mum) taiji_mum_resize((TaijiMum *)b->mum, w, h);
-
-    if (b->display) {
-        lv_display_set_resolution(b->display, w, h);
-        lv_display_set_buffers(b->display, b->framebuffer, NULL, fb_bytes,
-                               LV_DISPLAY_RENDER_MODE_DIRECT);
+    bool ui_changed = (w != b->width || h != b->height);
+    if (ui_changed) {
+        size_t fb_bytes = (size_t)w * (size_t)h * 4u;
+        uint32_t *fb = (uint32_t *)malloc(fb_bytes);
+        if (!fb) return;
+        memset(fb, 0, fb_bytes);
+        uint32_t *old = b->framebuffer;
+        b->framebuffer = fb;
+        b->width = w;
+        b->height = h;
+        if (b->display) {
+            lv_display_set_resolution(b->display, w, h);
+            lv_display_set_buffers(b->display, b->framebuffer, NULL, fb_bytes,
+                                   LV_DISPLAY_RENDER_MODE_DIRECT);
+        }
+        free(old);
     }
-    free(old);
+    bool render_changed = (rw != b->render_width || rh != b->render_height);
+    if (render_changed) {
+        b->render_width = rw;
+        b->render_height = rh;
+        if (b->mum) taiji_mum_resize((TaijiMum *)b->mum, rw, rh);
+    }
+    if (!ui_changed && !render_changed) return;
     b->needs_present = true;
     b->resized = true;
-    fprintf(stderr, "[taiji] display size: %dx%d\n", w, h);
+    fprintf(stderr, "[taiji] display size: %dx%d (render %dx%d)\n", w, h, rw, rh);
 }
 
 void backend_refresh_size(Backend *b)
