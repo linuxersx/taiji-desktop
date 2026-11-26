@@ -3054,14 +3054,17 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
             if (pct < 50 || pct > 100) pct = 100;
             snprintf(title, title_size, "渲染分辨率");
             snprintf(value, value_size, "%d%% (%dx%d)", pct,
-                     app->backend.width, app->backend.height);
+                     app->backend.render_width, app->backend.render_height);
             *kind = 3;
             return true;
         }
         if (row == 2) {
-            snprintf(title, title_size, "SDL 渲染器");
-            snprintf(value, value_size, "%s",
-                     renderer_display_name(app->renderer_name));
+            snprintf(title, title_size, "渲染后端");
+            const char *gpu = backend_museum_gpu_name(&app->backend);
+            const char *label = renderer_display_name(gpu);
+            if (strcmp(label, "自动") == 0 && app->renderer_name[0])
+                label = renderer_display_name(app->renderer_name);
+            snprintf(value, value_size, "%s", label);
             *kind = 1;
             return true;
         }

@@ -1132,6 +1132,12 @@ void backend_museum_set_settings_mode(Backend *b, bool on)
     if (b && b->mum) taiji_mum_set_settings_mode((TaijiMum *)b->mum, on);
 }
 
+const char *backend_museum_gpu_name(Backend *b)
+{
+    if (!b || !b->mum) return "";
+    return taiji_mum_gpu_name((TaijiMum *)b->mum);
+}
+
 void backend_museum_set_side_dim(Backend *b, float amount)
 {
     if (b && b->mum) taiji_mum_set_side_dim((TaijiMum *)b->mum, amount);

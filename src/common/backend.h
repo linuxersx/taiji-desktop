@@ -120,6 +120,8 @@ void backend_museum_set_layout(Backend *b, int mode);
 void backend_museum_set_settings_mode(Backend *b, bool on);
 /* 0..1 dimming of the right-hand part of the scene behind the menu column. */
 void backend_museum_set_side_dim(Backend *b, float amount);
+/* Human-readable name of the active 3D backend (OpenGL/GLES/Vulkan). */
+const char *backend_museum_gpu_name(Backend *b);
 void backend_museum_set_hide_satellites(Backend *b, bool on);
 void backend_museum_set_shelf_mode(Backend *b, bool on);
 /* Empty 收藏 / 最近 hall: keep the room and floor ring, hide the exhibit. */
