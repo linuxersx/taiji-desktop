@@ -33,3 +33,6 @@ docs/liquid-glass-round/
 # macOS
 .DS_Store
 ._*
+
+# Local archive of the pre-rewrite tree
+old-backup/
