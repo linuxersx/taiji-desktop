@@ -14,6 +14,7 @@
 #include "config.h"
 #include "launcher.h"
 #include "gpu.h"
+#include "fan.h"
 #include "network.h"
 #include "perf.h"
 #include "system_status.h"
@@ -317,11 +318,17 @@ typedef struct App {
     int control_focus;
     int control_col;
     int control_radio;
+    int control_row;
     bool control_expanded;
+    bool control_subview;
     int active_theme;
     uint32_t theme_auto_check;
     int power_module;
     int power_focus;
+    FanState fan;
+    bool power_adv_open;
+    int power_row;
+    int adv_focus;
     int control_view;
     bool control_closing;
     bool control_osd;
@@ -652,6 +659,9 @@ double app_output_scale_factor(App *app);
 void app_control_toggle_wifi(App *app);
 void app_control_toggle_bluetooth(App *app);
 void app_control_select_radio(App *app, int radio);
+void app_control_open_section(App *app, int row);
+void app_save_tuning_config(App *app);
+void app_apply_saved_tuning(App *app);
 void app_control_rescan_wifi(App *app);
 void app_control_activate(App *app);
 void app_control_connect(App *app, int index);

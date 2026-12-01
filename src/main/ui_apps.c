@@ -203,7 +203,7 @@ static void category_nav_clicked(lv_event_t *e)
 {
     AppCatNavCtx *ctx = lv_event_get_user_data(e);
     if (!ctx) return;
-    app_input(ctx->app, ctx->dir > 0 ? IN_RT : IN_LT, NULL);
+    app_input(ctx->app, ctx->dir > 0 ? IN_RB : IN_LB, NULL);
 }
 
 static lv_obj_t *build_category_nav(App *app, int x, int w, const char *label, bool right)
@@ -507,8 +507,8 @@ void ui_build_apps(App *app)
     int nav_inset = 0;
     int nav_lx = L->app_inset;
     int nav_rx = L->w - L->app_inset - nav_w;
-    build_category_nav(app, nav_lx, nav_w, backend_trigger_left_label(&app->backend), false);
-    build_category_nav(app, nav_rx, nav_w, backend_trigger_right_label(&app->backend), true);
+    build_category_nav(app, nav_lx, nav_w, backend_shoulder_left_label(&app->backend), false);
+    build_category_nav(app, nav_rx, nav_w, backend_shoulder_right_label(&app->backend), true);
 
     /* Keep "+ 新增" clear of the right shoulder pill, and end the category
      * strip before it.  Previously the chip sat on top of ZR and the last

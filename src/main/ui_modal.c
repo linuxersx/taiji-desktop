@@ -655,11 +655,6 @@ void ui_build_modal_choice(App *app)
                                 PAL.card);
         lv_obj_set_style_bg_opa(row, 80, 0);
         modal_glass_fill(row, sel, false);
-        if (sel) {
-            lv_obj_set_style_border_width(row, 2, 0);
-            lv_obj_set_style_border_color(row, lv_color_hex(PAL.border_focus), 0);
-            lv_obj_set_style_border_opa(row, 255, 0);
-        }
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(row, choice_row_pressed_cb, LV_EVENT_PRESSED, app);
         int text_x = 18;
@@ -1020,8 +1015,9 @@ void ui_build_modal_help(App *app)
         {"{B} / Esc", "关闭弹窗或退一层"},
         {"{X}", "搜索 / 编辑应用"},
         {"{Y} / {START}", "工具菜单 / 新增应用"},
-        {"{L1} / {R1}", "切换顶部栏目"},
-        {"{L2} / {R2}", "切换应用分类 / 文件页隐藏与刷新"},
+        {"{L1} / {R1}", "应用/游戏库切换分类，其他页切换栏目"},
+        {"{L2}", "应用库收藏当前应用"},
+        {"{R2}", "打开控制中心"},
         {"{BACK}", "显示本帮助"},
         {"首行 / 侧栏首项", "按上进入顶部导航，再进状态栏"},
         {"长按电源键", "打开电源菜单"},

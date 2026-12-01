@@ -2,6 +2,7 @@
 #include "app.h"
 #include "i18n.h"
 #include "theme.h"
+#include "ui_glass_backdrop.h"
 #include "system_brightness.h"
 #include "util.h"
 
@@ -213,10 +214,11 @@ static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
                               bool compact, bool tiny)
 {
     int col = bt ? 1 : 0;
-    bool selected = app->control_radio == col;
+    bool selected = app->control_row == col;
     bool expanded = selected && app->control_expanded;
     bool on = bt ? app->bt.enabled : app->wifi.enabled;
     bool available = bt ? app->bt.available : app->wifi.available;
+    (void)tiny;
 
     lv_obj_t *row = ui_rect(panel, x, y, w, h, 12,
                             expanded ? PAL.accent : PAL.card);
@@ -236,17 +238,16 @@ static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
         ui_set_focus_ring(row, true, PAL.accent);
 
     int pad = 8;
-    int icon = compact ? 18 : 22;
+    int icon = compact ? 20 : 24;
     ui_label(row, bt ? LV_SYMBOL_BLUETOOTH : LV_SYMBOL_WIFI,
-             compact ? FONT_SM : FONT_MD,
-             on ? PAL.success : PAL.text3, pad, 6, icon, icon + 4);
+             compact ? FONT_MD : FONT_LG, PAL.text, pad, 5, icon, icon + 4);
 
     int title_x = pad + icon + 6;
     int chev_w = 14;
     int toggle_w = compact ? 30 : 36;
     ui_label(row, bt ? "蓝牙" : "Wi-Fi",
-             compact ? FONT_XS : FONT_SM, PAL.text,
-             title_x, 5, w - title_x - chev_w - pad, 18);
+             compact ? FONT_SM : FONT_MD, PAL.text,
+             title_x, 3, w - title_x - chev_w - pad, 22);
     ui_label(row, expanded ? LV_SYMBOL_DOWN : LV_SYMBOL_RIGHT, FONT_XS,
              selected ? PAL.accent2 : PAL.text3,
              w - chev_w - pad, 7, chev_w, 16);
@@ -283,11 +284,12 @@ static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
             snprintf(sub, sizeof(sub), "未连接");
         }
     }
-    lv_obj_t *value = ui_label(row, sub,
-                               compact || tiny ? FONT_XS : FONT_XS,
+    bool show_sub = h >= 50;
+    lv_obj_t *value = ui_label(row, show_sub ? sub : "",
+                               FONT_SM,
                                on ? PAL.text2 : PAL.text3,
-                               pad, h - 19,
-                               w - pad * 2 - toggle_w - 4, 16);
+                               pad, h - 28,
+                               w - pad * 2 - toggle_w - 4, 24);
     lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
 
     int toggle_h = 18;
@@ -341,6 +343,213 @@ static void volume_slider_drag(lv_event_t *e)
     app_control_volume_set(app, val);
 }
 
+typedef enum { TUNE_FAN = 0, TUNE_CPU_MAX, TUNE_GPU_MAX } TuneKind;
+
+typedef struct {
+    App *app;
+    TuneKind kind;
+    int index;
+    int vmin;
+    int vmax;
+    int value;
+    int track_x;
+    int track_w;
+    int knob_size;
+    lv_obj_t *fill;
+    lv_obj_t *knob;
+} TuneSliderCtx;
+
+static void tune_ctx_free(lv_event_t *e)
+{
+    free(lv_event_get_user_data(e));
+}
+
+static void tune_refresh_async(void *p)
+{
+    App *app = p;
+    if (!app || app->modal != MODAL_CONTROL || !app->ui.modal_panel) return;
+    ui_refresh_control_modal(app);
+}
+
+static void tune_slider_update_visual(TuneSliderCtx *ctx, int value)
+{
+    if (!ctx) return;
+    if (value < ctx->vmin) value = ctx->vmin;
+    if (value > ctx->vmax) value = ctx->vmax;
+    ctx->value = value;
+    int span = ctx->vmax - ctx->vmin;
+    int pct = span > 0 ? (value - ctx->vmin) * 100 / span : 0;
+    int fill_w = ctx->track_w * pct / 100;
+    int knob_x = ctx->track_x + fill_w - ctx->knob_size / 2;
+    if (ctx->fill && lv_obj_is_valid(ctx->fill))
+        lv_obj_set_width(ctx->fill, fill_w);
+    if (ctx->knob && lv_obj_is_valid(ctx->knob))
+        lv_obj_set_x(ctx->knob, knob_x);
+}
+
+static void tune_slider_apply(TuneSliderCtx *ctx)
+{
+    if (!ctx || !ctx->app) return;
+    char err[160] = {0};
+    App *app = ctx->app;
+    bool ok = false;
+    if (ctx->kind == TUNE_FAN) {
+        ok = fan_set_percent(&app->fan, ctx->value, err, sizeof(err));
+        if (ok && app->config.fan_persist) {
+            app->config.fan_percent = ctx->value;
+            config_save(&app->config);
+        }
+    } else if (ctx->kind == TUNE_CPU_MAX) {
+        const PerfCluster *c = perf_cluster_at(&app->perf, ctx->index);
+        if (c) ok = perf_set_cluster_max(&app->perf, ctx->index,
+                                         c->freqs[ctx->value], err, sizeof(err));
+        if (ok && app->config.freq_persist) app_save_tuning_config(app);
+    } else if (ctx->kind == TUNE_GPU_MAX) {
+        ok = gpu_set_max_freq(&app->gpu, ctx->value, err, sizeof(err));
+        if (ok && app->config.freq_persist) app_save_tuning_config(app);
+    }
+    if (err[0]) ui_toast(app, err);
+    lv_async_call(tune_refresh_async, app);
+}
+
+static void tune_slider_event(lv_event_t *e)
+{
+    TuneSliderCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx) return;
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_obj_t *hit = lv_event_get_target(e);
+    lv_area_t a;
+    lv_obj_get_coords(hit, &a);
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    int w = a.x2 - a.x1 - ctx->knob_size;
+    if (w <= 0) w = 1;
+    int x = p.x - a.x1 - ctx->knob_size / 2;
+    int val = ctx->vmin + (int)((long)(ctx->vmax - ctx->vmin) * x / w);
+    tune_slider_update_visual(ctx, val);
+    if (code == LV_EVENT_RELEASED) tune_slider_apply(ctx);
+}
+
+static void draw_tune_slider(App *app, lv_obj_t *parent, int x, int y, int w,
+                             TuneKind kind, int index, int vmin, int vmax,
+                             int value)
+{
+    int bar_h = 6;
+    int knob = 18;
+    if (value < vmin) value = vmin;
+    if (value > vmax) value = vmax;
+    int span = vmax - vmin;
+    int pct = span > 0 ? (value - vmin) * 100 / span : 0;
+    lv_obj_t *track = ui_rect(parent, x, y, w, bar_h, bar_h / 2, PAL.elevated);
+    lv_obj_set_style_bg_opa(track, 235, 0);
+    int fill_w = w * pct / 100;
+    lv_obj_t *fill = ui_rect(parent, x, y, fill_w, bar_h, bar_h / 2, PAL.accent2);
+    lv_obj_t *knob_obj = ui_rect(parent, x + fill_w - knob / 2,
+                                 y + bar_h / 2 - knob / 2, knob, knob,
+                                 knob / 2, 0xFFFFFF);
+    lv_obj_set_style_bg_opa(knob_obj, 255, 0);
+    lv_obj_set_style_shadow_width(knob_obj, 8, 0);
+    lv_obj_set_style_shadow_color(knob_obj, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_shadow_opa(knob_obj, 80, 0);
+
+    lv_obj_t *hit = ui_rect(parent, x - knob / 2, y - 10, w + knob, bar_h + 20,
+                            16, 0x000000);
+    lv_obj_set_style_bg_opa(hit, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(hit, LV_OBJ_FLAG_CLICKABLE);
+    TuneSliderCtx *ctx = xmalloc(sizeof(*ctx));
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->app = app;
+    ctx->kind = kind;
+    ctx->index = index;
+    ctx->vmin = vmin;
+    ctx->vmax = vmax;
+    ctx->value = value;
+    ctx->track_x = ui_scale_x(x);
+    ctx->track_w = ui_scale_x(w);
+    ctx->knob_size = ui_scale_x(knob);
+    ctx->fill = fill;
+    ctx->knob = knob_obj;
+    lv_obj_add_event_cb(hit, tune_slider_event, LV_EVENT_PRESSED, ctx);
+    lv_obj_add_event_cb(hit, tune_slider_event, LV_EVENT_PRESSING, ctx);
+    lv_obj_add_event_cb(hit, tune_slider_event, LV_EVENT_RELEASED, ctx);
+    lv_obj_add_event_cb(hit, tune_ctx_free, LV_EVENT_DELETE, ctx);
+}
+
+static void fan_toggle_clicked(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    if (!app) return;
+    char err[160] = {0};
+    if (app->fan.manual) {
+        if (!fan_set_auto(&app->fan, err, sizeof(err)) && err[0]) ui_toast(app, err);
+    } else {
+        int pct = app->fan.percent >= 5 ? app->fan.percent : 30;
+        if (!fan_set_percent(&app->fan, pct, err, sizeof(err)) && err[0])
+            ui_toast(app, err);
+    }
+    if (app->config.fan_persist) {
+        app->config.fan_percent = app->fan.percent;
+        app->config.fan_auto = !app->fan.manual;
+        config_save(&app->config);
+    }
+    ui_refresh_control_modal(app);
+}
+
+static void fan_persist_clicked(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    if (!app) return;
+    app->config.fan_persist = !app->config.fan_persist;
+    if (app->config.fan_persist) {
+        app->config.fan_percent = app->fan.available ? app->fan.percent : 30;
+        app->config.fan_auto = app->fan.available ? !app->fan.manual : false;
+    }
+    config_save(&app->config);
+    ui_refresh_control_modal(app);
+}
+
+static void adv_toggle_clicked(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    if (!app) return;
+    app->power_adv_open = !app->power_adv_open;
+    app->adv_focus = -1;
+    ui_refresh_control_modal(app);
+}
+
+static void tune_restore_clicked(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    if (!app) return;
+    char err[160] = {0};
+    bool ok = true;
+    for (int i = 0; i < perf_cluster_count(&app->perf); i++)
+        if (!perf_restore_cluster_max(&app->perf, i, err, sizeof(err))) ok = false;
+    if (gpu_has_freq_control(&app->gpu))
+        if (!gpu_restore_max_freq(&app->gpu, err, sizeof(err))) ok = false;
+    if (!ok && err[0]) ui_toast(app, err);
+    app->config.freq_limits[0] = '\0';
+    if (app->config.freq_persist) app_save_tuning_config(app);
+    else config_save(&app->config);
+    ui_refresh_control_modal(app);
+}
+
+static void freq_persist_clicked(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    if (!app) return;
+    app->config.freq_persist = !app->config.freq_persist;
+    if (app->config.freq_persist) {
+        app_save_tuning_config(app);
+    } else {
+        app->config.freq_limits[0] = '\0';
+        config_save(&app->config);
+    }
+    ui_refresh_control_modal(app);
+}
+
 void ui_update_volume_modal(App *app)
 {
     if (!app) return;
@@ -348,11 +557,10 @@ void ui_update_volume_modal(App *app)
     if (vol < 0) vol = 0;
     if (vol > 100) vol = 100;
     bool muted = !app->sysvol.available || app->sysvol.muted || vol <= 0;
-    uint32_t color = muted ? PAL.text3 : PAL.text2;
     if (app->ui.control_volume_icon) {
         lv_label_set_text(app->ui.control_volume_icon, volume_symbol(vol, muted));
         lv_obj_set_style_text_color(app->ui.control_volume_icon,
-                                    lv_color_hex(color), 0);
+                                    lv_color_hex(PAL.text), 0);
     }
     if (app->ui.control_volume_value) {
         char buf[16];
@@ -520,6 +728,75 @@ static const char *battery_health_text(const char *raw)
 
 typedef struct {
     App *app;
+    int row;
+} SectionClickCtx;
+
+static void section_row_clicked(lv_event_t *e)
+{
+    SectionClickCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx || !ctx->app) return;
+    app_control_open_section(ctx->app, ctx->row);
+}
+
+static void control_option_row(App *app, lv_obj_t *panel, int x, int y,
+                               int w, int h, int row, bool power,
+                               float cs, bool compact, bool tiny)
+{
+    bool selected = app->control_row == row;
+    lv_obj_t *r = ui_rect(panel, x, y, w, h, 12,
+                          selected ? PAL.accent : PAL.card);
+    lv_obj_set_style_bg_opa(r, selected ? 65 : 45, 0);
+    lv_obj_set_style_border_width(r, 1, 0);
+    lv_obj_set_style_border_color(r, lv_color_hex(
+        selected ? PAL.accent : PAL.border), 0);
+    lv_obj_set_style_border_opa(r, selected ? 150 : 55, 0);
+    control_card_glow(app, r, false, cs * 0.8f);
+    lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+    SectionClickCtx *ctx = xmalloc(sizeof(*ctx));
+    ctx->app = app;
+    ctx->row = row;
+    lv_obj_add_event_cb(r, section_row_clicked, LV_EVENT_CLICKED, ctx);
+    lv_obj_add_event_cb(r, ctx_free, LV_EVENT_DELETE, ctx);
+    if (app->control_col == 0 && selected)
+        ui_set_focus_ring(r, true, PAL.accent);
+
+    int pad = 8;
+    int icon = compact ? 20 : 24;
+    int pct = app->sys.battery;
+    int vol = app->sysvol.percent;
+    bool muted = !app->sysvol.available || app->sysvol.muted || vol <= 0;
+    const char *sym = power ? (pct >= 0 ? battery_icon(pct) : LV_SYMBOL_CHARGE)
+                            : volume_symbol(vol, muted);
+    ui_label(r, sym, compact ? FONT_MD : FONT_LG, PAL.text,
+             pad, 5, icon, icon + 4);
+
+    int title_x = pad + icon + 6;
+    int chev_w = 14;
+    ui_label(r, power ? "电源" : "音量", compact ? FONT_SM : FONT_MD, PAL.text,
+             title_x, 3, w - title_x - chev_w - pad, 22);
+    ui_label(r, LV_SYMBOL_RIGHT, FONT_XS, selected ? PAL.accent2 : PAL.text3,
+             w - chev_w - pad, 7, chev_w, 16);
+
+    char sub[96];
+    if (power) {
+        if (pct < 0) snprintf(sub, sizeof(sub), "没有检测到电池");
+        else snprintf(sub, sizeof(sub), "%d%%  /  %s", pct,
+                      app->sys.charging ? "充电中" : "使用电池");
+    } else {
+        if (!app->sysvol.available) snprintf(sub, sizeof(sub), "不可用");
+        else if (muted) snprintf(sub, sizeof(sub), "静音");
+        else snprintf(sub, sizeof(sub), "%d%%", vol);
+    }
+    bool show_sub = h >= 50;
+    lv_obj_t *value = ui_label(r, show_sub ? sub : "", FONT_SM,
+                               selected ? PAL.text2 : PAL.text3,
+                               pad, h - 28, w - pad * 2 - chev_w - 4, 24);
+    lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
+    (void)tiny;
+}
+
+typedef struct {
+    App *app;
     int mode;
     bool gpu;
 } PowerClickCtx;
@@ -544,9 +821,11 @@ static void draw_power_module(App *app, lv_obj_t *card, int y, int cw,
     const bool *modes = gpu ? app->gpu.modes : app->perf.modes;
     int count = gpu ? gpu_mode_count(&app->gpu) : perf_mode_count(&app->perf);
     if (count <= 0) return;
-    bool active = app->power_module == (gpu ? 1 : 0);
-    int title_h = (compact || very_compact) ? 16 : 18;
-    lv_font_t *title_font = (compact || very_compact) ? FONT_XS : FONT_SM;
+    bool active = app->control_row == 2 ?
+        (app->power_row == (gpu ? 1 : 0)) :
+        (app->power_module == (gpu ? 1 : 0));
+    int title_h = (compact || very_compact) ? 18 : 20;
+    lv_font_t *title_font = (compact || very_compact) ? FONT_SM : FONT_MD;
     uint32_t title_color = active ? PAL.accent2 : PAL.text2;
     ui_label(card, gpu ? "GPU" : "CPU", title_font, title_color,
              14, y, 46, title_h);
@@ -556,16 +835,24 @@ static void draw_power_module(App *app, lv_obj_t *card, int y, int cw,
     }
 
     int row_y = y + title_h + ((compact || very_compact) ? 2 : 4);
-    int pill_h = very_compact ? 18 : (compact ? 22 : 34);
+    int pill_h = very_compact ? 22 : (compact ? 26 : 38);
     int gapw = 6;
-    int bw = (cw - 24 - (count - 1) * gapw) / count;
-    lv_font_t *pill_font = (compact || very_compact) ? FONT_XS : FONT_SM;
+    int avail = cw - 24;
+    if (avail < count * 40) avail = count * 40;
+    int bw = (avail - (count - 1) * gapw) / count;
+    int max_bw = (compact || very_compact) ? 82 : 100;
+    if (bw > max_bw) bw = max_bw;
+    if (bw < 36) bw = 36;
+    int total = count * bw + (count - 1) * gapw;
+    int start_x = 12 + (avail - total) / 2;
+    if (start_x < 8) start_x = 8;
+    lv_font_t *pill_font = (compact || very_compact) ? FONT_SM : FONT_MD;
     for (int i = 0; i < count; i++) {
         int mode = gpu ? gpu_mode_at(&app->gpu, i) : perf_mode_at(&app->perf, i);
         if (mode < 0) continue;
         int current_mode = gpu ? app->gpu.mode : app->perf.mode;
         bool current = current_mode == mode;
-        int px = 12 + i * (bw + gapw);
+        int px = start_x + i * (bw + gapw);
         lv_obj_t *btn = ui_rect(card, px, row_y, bw, pill_h, pill_h / 2,
                                 current ? PAL.accent : PAL.surface);
         lv_obj_set_style_bg_opa(btn, current ? 55 : 80, 0);
@@ -592,6 +879,11 @@ static void draw_power_module(App *app, lv_obj_t *card, int y, int cw,
 }
 
 static bool g_control_refresh = false;
+static lv_obj_t *g_power_card = NULL;
+static int g_power_scroll_y = 0;
+static lv_obj_t *g_control_list = NULL;
+static int g_control_list_scroll_y = 0;
+static int g_control_list_radio = -1;
 
 void ui_refresh_control_modal(App *app)
 {
@@ -600,8 +892,15 @@ void ui_refresh_control_modal(App *app)
         lv_anim_del(app->ui.modal_anim_target, NULL);
         app->ui.modal_anim_target = NULL;
     }
+    if (g_power_card && lv_obj_is_valid(g_power_card))
+        g_power_scroll_y = lv_obj_get_scroll_y(g_power_card);
+    if (g_control_list && lv_obj_is_valid(g_control_list))
+        g_control_list_scroll_y = lv_obj_get_scroll_y(g_control_list);
+    g_power_card = NULL;
+    g_control_list = NULL;
     lv_obj_t *old = app->ui.modal_panel;
     app->ui.modal_panel = NULL;
+    ui_focus_clear();
     lv_obj_del(old);
     g_control_refresh = true;
     ui_build_modal_control(app);
@@ -611,6 +910,13 @@ void ui_refresh_control_modal(App *app)
 
 void ui_build_modal_control(App *app)
 {
+    if (!g_control_refresh) {
+        g_power_scroll_y = 0;
+        g_power_card = NULL;
+        g_control_list_scroll_y = 0;
+        g_control_list_radio = -1;
+        g_control_list = NULL;
+    }
     UiLayout *L = &app->layout;
     app->ui.control_row_count = 0;
     app->ui.control_wifi_value = NULL;
@@ -709,27 +1015,31 @@ void ui_build_modal_control(App *app)
         if (ph < target) ph = target;
     }
 
-    /* Every control-center card is centred in the free window area (above
-     * the persistent bottom bar), independent of the page slot. */
+    /* Control centre is a quick panel: anchor it under the status icons in
+     * the top-right corner instead of centring it like a dialog. */
     {
         int fx, fy, fw, fh;
         ui_modal_free_rect(app, &fx, &fy, &fw, &fh);
         if (pw > fw) pw = fw;
         if (ph > fh) ph = fh;
-        px = fx + (fw - pw) / 2;
-        py = fy + (fh - ph) / 2;
+        px = fx + fw - pw;
+        py = fy;
     }
 
-    /* 外层面板保持原始大小，不乘 cs；内部内容再按 cs 缩放。 */
+    /* 外层面板保持原始大小，不乘 cs；内部内容再按 cs 缩放。
+     * Use the same baked liquid glass as other dialogs so the control centre
+     * samples the page behind it instead of being an opaque sheet. */
     ui_set_draw_scale(1.0f);
-    lv_obj_t *panel = ui_rect(app->ui.modal, px, py, pw, ph,
-                              ui_clamp((int)(22.0f * cs), 14, 40), PAL.surface);
-    lv_obj_set_style_bg_opa(panel, 245, 0);
-    lv_obj_set_style_border_width(panel, 1, 0);
-    lv_obj_set_style_border_color(panel, lv_color_hex(PAL.border_focus), 0);
-    lv_obj_set_style_border_opa(panel, 100, 0);
-    control_card_glow(app, panel, false, cs);
-    lv_obj_set_style_shadow_opa(panel, 38, 0);
+    int ppx = ui_scale_x(px);
+    int ppy = ui_scale_y(py);
+    int ppw = ui_scale_x(pw);
+    int pph = ui_scale_y(ph);
+    int prad = ui_scale_y(ui_clamp((int)(22.0f * cs), 14, 40));
+    lv_obj_t *panel = backdrop_glass(app->ui.modal, ppx, ppy, ppw, pph,
+                                     prad, PAL.is_light ? 155 : 205,
+                                     GLASS_PANEL);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(panel, 0, 0);
     lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(panel, panel_clicked, LV_EVENT_CLICKED, NULL);
     app->ui.modal_panel = panel;
@@ -743,10 +1053,10 @@ void ui_build_modal_control(App *app)
     int inner = ui_clamp(content_w * 4 / 100, 12, 24);
     int cw = content_w - inner * 2;
     int header_h = tiny ? 26 : ui_clamp(content_h * 9 / 100, 32, 48);
-    const char *heading = app->control_view == STATUS_BATTERY ? "电池" :
+    const char *heading = app->control_view == STATUS_BATTERY ? "电源" :
                           app->control_view == STATUS_VOLUME ? "音量" :
                           app->control_view == STATUS_CLOCK ? "时间" :
-                          app->control_view == STATUS_PAD ? "手柄" : "网络与蓝牙";
+                          app->control_view == STATUS_PAD ? "手柄" : "控制中心";
     lv_font_t *hfont = tiny ? FONT_MD : (L->w < 600 ? FONT_LG : FONT_XL);
     while (hfont != FONT_XS && lv_font_get_line_height(hfont) > header_h - 2) {
         if (hfont == FONT_XL) hfont = FONT_LG;
@@ -850,10 +1160,7 @@ void ui_build_modal_control(App *app)
 
             if (icon_size > 0) {
                 ui_label_center(card, pct >= 0 ? battery_icon(pct) : LV_SYMBOL_CHARGE,
-                                icon_font,
-                                pct >= 0 && pct <= 15 ? PAL.danger :
-                                (app->sys.charging ? PAL.success : PAL.text2),
-                                0, top, cw, h_icon);
+                                icon_font, PAL.text, 0, top, cw, h_icon);
             }
             char big[64];
             if (pct >= 0) snprintf(big, sizeof(big), "%d%%", pct);
@@ -873,8 +1180,8 @@ void ui_build_modal_control(App *app)
             }
 
             if (modules > 0) {
-                lv_obj_t *divider = ui_rect(card, 12, body_y + hero_h, cw - 24, 1, 0, PAL.border);
-                lv_obj_set_style_bg_opa(divider, 120, 0);
+                lv_obj_t *divider = ui_rect(card, 12, body_y + hero_h, cw - 24, 1, 0, PAL.text2);
+                lv_obj_set_style_bg_opa(divider, 190, 0);
                 int my = body_y + hero_h + 4;
                 if (has_cpu) {
                     draw_power_module(app, card, my, cw, module_h, false,
@@ -915,8 +1222,7 @@ void ui_build_modal_control(App *app)
             if (show_icon) {
                 app->ui.control_volume_icon =
                     ui_label_center(card, volume_symbol(vol, muted), big,
-                                    muted ? PAL.text3 : PAL.text2,
-                                    0, top, cw, h_big);
+                                    PAL.text, 0, top, cw, h_big);
                 top += h_big + 2;
             }
             char pbuf[16];
@@ -1073,23 +1379,272 @@ void ui_build_modal_control(App *app)
     int area_bottom = content_h - bottom_h - 8;
     if (area_bottom < y + 40) area_bottom = y + 40;
 
-    int radio_h = tiny ? 46 : ui_clamp(content_h * 18 / 100, 54, 72);
-    control_radio_row(app, panel, inner, y, side_w, radio_h, false,
+    int row_gap = 8;
+    int avail_rows = area_bottom - y;
+    int radio_h = ui_clamp((avail_rows - row_gap * 3) / 4, 52, 72);
+    int row_y = y;
+    control_radio_row(app, panel, inner, row_y, side_w, radio_h, false,
                       cs, compact, tiny);
-    control_radio_row(app, panel, inner, y + radio_h + 8, side_w, radio_h,
+    row_y += radio_h + row_gap;
+    control_radio_row(app, panel, inner, row_y, side_w, radio_h,
                       true, cs, compact, tiny);
+    row_y += radio_h + row_gap;
+    control_option_row(app, panel, inner, row_y, side_w, radio_h, 2,
+                       true, cs, compact, tiny);
+    row_y += radio_h + row_gap;
+    control_option_row(app, panel, inner, row_y, side_w, radio_h, 3,
+                       false, cs, compact, tiny);
 
     lv_obj_t *divider = ui_rect(panel, inner + side_w + gap / 2, y, 1,
-                                area_bottom - y, 0, PAL.border);
-    lv_obj_set_style_bg_opa(divider, 120, 0);
+                                area_bottom - y, 0, PAL.text3);
+    lv_obj_set_style_bg_opa(divider, 190, 0);
+
+    /* Power is an inline right-hand section, just like the Wi-Fi/Bluetooth
+     * device list.  CPU, GPU and brightness all live here. */
+    if (app->control_row == 2) {
+        int ch = area_bottom - y;
+        if (ch < 120) ch = 120;
+        lv_obj_t *card = ui_rect(panel, right_x, y, right_w, ch, 12, PAL.card);
+        lv_obj_set_style_bg_opa(card, 45, 0);
+        lv_obj_set_style_border_width(card, 1, 0);
+        lv_obj_set_style_border_color(card, lv_color_hex(PAL.border), 0);
+        lv_obj_set_style_border_opa(card, 55, 0);
+        lv_obj_set_style_pad_all(card, 0, 0);
+        lv_obj_set_scroll_dir(card, LV_DIR_VER);
+        ui_scrollbar_style(card);
+        lv_obj_add_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+        control_card_glow(app, card, false, cs);
+
+        lv_obj_t *focus_obj = NULL;
+        bool pcompact = right_w < 360 || ch < 300;
+        bool pvery = ch < 240;
+        bool has_cpu = app->perf.available;
+        bool has_gpu = app->gpu.available;
+        int py = 10;
+        if (!has_cpu && !has_gpu) {
+            ui_label_center(card, "当前平台未提供 CPU/GPU 性能调节",
+                            FONT_XS, PAL.text3, 8, 24, right_w - 16, 40);
+            py = 72;
+        } else {
+            if (has_cpu) {
+                draw_power_module(app, card, py, right_w, 0, false,
+                                  pcompact, pvery);
+                py += pcompact ? 52 : 62;
+            }
+            if (has_cpu && has_gpu) {
+                lv_obj_t *div = ui_rect(card, 12, py - 8, right_w - 24, 1,
+                                        0, PAL.text3);
+                lv_obj_set_style_bg_opa(div, 190, 0);
+            }
+            if (has_gpu) {
+                draw_power_module(app, card, py, right_w, 0, true,
+                                  pcompact, pvery);
+                py += pcompact ? 52 : 62;
+            }
+        }
+        lv_obj_t *div = ui_rect(card, 12, py - 6, right_w - 24, 1, 0, PAL.text2);
+        lv_obj_set_style_bg_opa(div, 190, 0);
+        ui_label(card, "亮度", FONT_XS, PAL.text2, 14, py + 2, right_w - 28, 18);
+        draw_brightness_strip(app, card, py + 24, right_w, 44, pcompact);
+        py += 70;
+
+        /* Fan */
+        lv_obj_t *divf = ui_rect(card, 12, py - 8, right_w - 24, 1, 0, PAL.text2);
+        lv_obj_set_style_bg_opa(divf, 190, 0);
+        lv_obj_t *fan_head = ui_rect(card, 8, py, right_w - 16, 22, 9, 0x000000);
+        lv_obj_set_style_bg_opa(fan_head, LV_OPA_TRANSP, 0);
+        lv_obj_add_flag(fan_head, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(fan_head, fan_toggle_clicked, LV_EVENT_CLICKED, app);
+        if (app->power_row == 2) {
+            ui_set_focus_ring(fan_head, true, PAL.accent2);
+            focus_obj = fan_head;
+        }
+        ui_label(card, "风扇", FONT_SM, PAL.text2, 14, py + 1, 60, 20);
+        char fan_s[64];
+        if (!app->fan.available) snprintf(fan_s, sizeof(fan_s), "不可用");
+        else if (!app->fan.manual) snprintf(fan_s, sizeof(fan_s), "自动");
+        else snprintf(fan_s, sizeof(fan_s), "手动 %d%%", app->fan.percent);
+        if (app->fan.temp_c > 0) {
+            char t[32];
+            snprintf(t, sizeof(t), "  %d°C", app->fan.temp_c);
+            strncat(fan_s, t, sizeof(fan_s) - strlen(fan_s) - 1);
+        }
+        ui_label(card, fan_s, FONT_SM, PAL.text3, 60, py + 1,
+                 right_w - 150, 20);
+        lv_obj_t *fan_mode = ui_rect(card, right_w - 84, py - 1, 76, 22, 11,
+                                     app->fan.manual ? PAL.accent : PAL.elevated);
+        lv_obj_set_style_bg_opa(fan_mode, 90, 0);
+        lv_obj_set_style_border_width(fan_mode, 1, 0);
+        lv_obj_set_style_border_color(fan_mode, lv_color_hex(
+            app->fan.manual ? PAL.accent : PAL.border), 0);
+        lv_obj_set_style_border_opa(fan_mode, 150, 0);
+        lv_obj_add_flag(fan_mode, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(fan_mode, fan_toggle_clicked, LV_EVENT_CLICKED, app);
+        ui_label_center(fan_mode, app->fan.manual ? "手动" : "自动",
+                        FONT_XS, PAL.text, 0, 2, 76, 18);
+
+        int fan_min = 5;
+        int fan_val = app->fan.available ? app->fan.percent : 30;
+        if (fan_val < fan_min) fan_val = fan_min;
+        draw_tune_slider(app, card, 18, py + 30, right_w - 36,
+                         TUNE_FAN, 0, fan_min, 100, fan_val);
+
+        lv_obj_t *fan_persist = ui_rect(card, 14, py + 50, right_w - 28, 22, 9, 0x000000);
+        lv_obj_set_style_bg_opa(fan_persist, LV_OPA_TRANSP, 0);
+        lv_obj_add_flag(fan_persist, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(fan_persist, fan_persist_clicked, LV_EVENT_CLICKED, app);
+        if (app->power_row == 3) {
+            ui_set_focus_ring(fan_persist, true, PAL.accent2);
+            focus_obj = fan_persist;
+        }
+        char fph[64];
+        snprintf(fph, sizeof(fph), "持久化风扇: %s", app->config.fan_persist ? "开" : "关");
+        ui_label(card, fph, FONT_SM, app->config.fan_persist ? PAL.accent2 : PAL.text3,
+                 14, py + 51, right_w - 28, 20);
+        py += 78;
+
+        /* Advanced frequency, collapsed by default. */
+        lv_obj_t *adv_head = ui_rect(card, 8, py, right_w - 16, 22, 9, 0x000000);
+        lv_obj_set_style_bg_opa(adv_head, LV_OPA_TRANSP, 0);
+        lv_obj_add_flag(adv_head, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(adv_head, adv_toggle_clicked, LV_EVENT_CLICKED, app);
+        if (app->power_row == 4 && (!app->power_adv_open || app->adv_focus < 0)) {
+            ui_set_focus_ring(adv_head, true, PAL.accent2);
+            focus_obj = adv_head;
+        }
+        ui_label(card, "高级频率", FONT_SM, PAL.text2, 14, py + 1, 110, 20);
+        ui_label(card, app->power_adv_open ? LV_SYMBOL_UP : LV_SYMBOL_DOWN,
+                 FONT_XS, PAL.text3, right_w - 30, py + 2, 16, 16);
+        py += 26;
+
+        if (app->power_adv_open) {
+            int ncpu = perf_cluster_count(&app->perf);
+            int af = 0;
+            for (int i = 0; i < ncpu; i++) {
+                const PerfCluster *c = perf_cluster_at(&app->perf, i);
+                if (!c || c->freq_count <= 0) continue;
+                int vidx = 0;
+                for (int k = 0; k < c->freq_count; k++)
+                    if (c->freqs[k] <= c->max_freq) vidx = k;
+                lv_obj_t *fr = ui_rect(card, 8, py - 2, right_w - 16, 46, 9, 0x000000);
+                lv_obj_set_style_bg_opa(fr, LV_OPA_TRANSP, 0);
+                if (app->power_row == 4 && app->adv_focus == af) {
+                    ui_set_focus_ring(fr, true, PAL.accent2);
+                    focus_obj = fr;
+                }
+                char lab[64];
+                snprintf(lab, sizeof(lab), "%s  %ld MHz", c->label,
+                         c->max_freq / 1000);
+                ui_label(card, lab, FONT_SM, PAL.text2, 14, py, right_w - 28, 20);
+                draw_tune_slider(app, card, 18, py + 24, right_w - 36,
+                                 TUNE_CPU_MAX, i, 0, c->freq_count - 1, vidx);
+                py += 52;
+                af++;
+            }
+            if (gpu_has_freq_control(&app->gpu)) {
+                int gc = gpu_freq_count(&app->gpu);
+                int gidx = gpu_freq_current_index(&app->gpu);
+                lv_obj_t *fr = ui_rect(card, 8, py - 2, right_w - 16, 46, 9, 0x000000);
+                lv_obj_set_style_bg_opa(fr, LV_OPA_TRANSP, 0);
+                if (app->power_row == 4 && app->adv_focus == af) {
+                    ui_set_focus_ring(fr, true, PAL.accent2);
+                    focus_obj = fr;
+                }
+                char lab[64];
+                if (gpu_freq_is_level(&app->gpu))
+                    snprintf(lab, sizeof(lab), "GPU 最高  档位 %d/%d", gidx + 1, gc);
+                else
+                    snprintf(lab, sizeof(lab), "GPU 最高  %ld MHz",
+                             gpu_freq_at(&app->gpu, gidx) / 1000000);
+                ui_label(card, lab, FONT_SM, PAL.text2, 14, py, right_w - 28, 20);
+                draw_tune_slider(app, card, 18, py + 24, right_w - 36,
+                                 TUNE_GPU_MAX, 0, 0, gc - 1, gidx);
+                py += 52;
+                af++;
+            }
+            lv_obj_t *rst = ui_rect(card, 14, py, (right_w - 36) / 2, 22, 11, PAL.elevated);
+            lv_obj_set_style_bg_opa(rst, 70, 0);
+            lv_obj_add_flag(rst, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_event_cb(rst, tune_restore_clicked, LV_EVENT_CLICKED, app);
+            if (app->power_row == 4 && app->adv_focus == af) {
+                ui_set_focus_ring(rst, true, PAL.accent2);
+                focus_obj = rst;
+            }
+            ui_label_center(rst, "恢复自动", FONT_XS, PAL.text2, 0, 2,
+                            (right_w - 36) / 2, 18);
+            lv_obj_t *freqp = ui_rect(card, 14 + (right_w - 36) / 2 + 8, py,
+                                      (right_w - 36) / 2, 22, 11, PAL.elevated);
+            lv_obj_set_style_bg_opa(freqp, 70, 0);
+            lv_obj_add_flag(freqp, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_event_cb(freqp, freq_persist_clicked, LV_EVENT_CLICKED, app);
+            if (app->power_row == 4 && app->adv_focus == af + 1) {
+                ui_set_focus_ring(freqp, true, PAL.accent2);
+                focus_obj = freqp;
+            }
+            char fpl[64];
+            snprintf(fpl, sizeof(fpl), "持久化: %s", app->config.freq_persist ? "开" : "关");
+            ui_label_center(freqp, fpl, FONT_XS,
+                            app->config.freq_persist ? PAL.accent2 : PAL.text2,
+                            0, 2, (right_w - 36) / 2, 18);
+            py += 30;
+        }
+
+        g_power_card = card;
+        lv_obj_update_layout(card);
+        lv_obj_scroll_to_y(card, g_power_scroll_y, LV_ANIM_OFF);
+        lv_obj_update_layout(card);
+        if (focus_obj) ui_scroll_into_view(focus_obj, false);
+        lv_obj_update_layout(card);
+
+        char phint[160];
+        ui_button_hint(app, phint, sizeof(phint),
+                       compact ? "{A} 应用  {B} 返回"
+                               : "上下 切换 CPU/GPU   左右 选择    {A} 应用    {B} 返回");
+        int hy = content_h - bottom_h - 2;
+        ui_label_center(panel, phint, FONT_XS, PAL.text3,
+                        inner, hy, cw - 8, bottom_h);
+        return;
+    }
+
+    /* Volume still opens as a compact sub-page of the same control centre. */
+    if (app->control_row == 3) {
+        const char *title = "音量";
+        char big[48];
+        int vol = app->sysvol.percent;
+        bool muted = !app->sysvol.available || app->sysvol.muted || vol <= 0;
+        if (!app->sysvol.available) snprintf(big, sizeof(big), "--");
+        else if (muted) snprintf(big, sizeof(big), "静音");
+        else snprintf(big, sizeof(big), "%d%%", vol);
+        int top = y + (area_bottom - y) / 5;
+        ui_label(panel, title, FONT_SM, PAL.text3, right_x, top, right_w, 20);
+        ui_label_center(panel, big, FONT_HERO, PAL.text,
+                        right_x, top + 24, right_w, 56);
+        ui_label_center(panel, "调节系统音量", FONT_XS, PAL.text2,
+                        right_x, top + 84, right_w, 22);
+        char openhint[96];
+        ui_button_hint(app, openhint, sizeof(openhint),
+                       compact ? "{A} 打开  {B} 返回" : "按 {A} 打开  /  {B} 返回");
+        ui_label_center(panel, openhint, FONT_XS, PAL.text3,
+                        right_x, top + 112, right_w, 22);
+        char phint[160];
+        ui_button_hint(app, phint, sizeof(phint),
+                       compact ? "{A} 打开  {B} 返回"
+                               : "上下 选择    {A} 打开    {B} 返回");
+        int hy = content_h - bottom_h - 2;
+        ui_label_center(panel, phint, FONT_XS, PAL.text3,
+                        inner, hy, cw - 8, bottom_h);
+        return;
+    }
 
     int section_h = tiny ? 16 : 20;
+    lv_obj_t *list_focus_row = NULL;
     bool bt = app->control_radio == 1;
     int count = bt ? app->bt.count : app->wifi.count;
     char section[64];
     if (bt) snprintf(section, sizeof(section), "蓝牙设备  %d", count);
     else snprintf(section, sizeof(section), "可用网络  %d", count);
-    ui_label(panel, section, FONT_XS, PAL.text3,
+    ui_label(panel, section, FONT_SM, PAL.text3,
              right_x, y, right_w - 66, section_h);
     lv_obj_t *refresh = ui_rect(panel, right_x + right_w - 64, y - 2,
                                 64, section_h + 4, 9, PAL.card);
@@ -1161,16 +1716,15 @@ void ui_build_modal_control(App *app)
                 lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
                 if (app->control_col == 1 && app->control_focus == i) {
                     ui_set_focus_ring(row, true, PAL.accent);
-                    lv_obj_scroll_to_view(row, LV_ANIM_OFF);
+                    list_focus_row = row;
                 }
 
-                ui_label(row, LV_SYMBOL_WIFI, FONT_XS,
-                         n->signal >= 60 ? PAL.success : PAL.warning,
-                         7, (row_h - 18) / 2, 18, 18);
+                ui_label(row, LV_SYMBOL_WIFI, FONT_SM, PAL.text,
+                         7, (row_h - 20) / 2, 20, 20);
                 int name_w = right_w - 26 - meta_w - 8;
                 if (name_w < 24) name_w = 24;
-                lv_obj_t *name = ui_label(row, n->ssid, FONT_XS, PAL.text,
-                                          26, (row_h - 18) / 2, name_w, 18);
+                lv_obj_t *name = ui_label(row, n->ssid, FONT_SM, PAL.text,
+                                          28, (row_h - 20) / 2, name_w, 20);
                 lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
                 char meta[64];
                 if (compact) {
@@ -1180,10 +1734,10 @@ void ui_build_modal_control(App *app)
                              n->secure ? " 加密" : "",
                              n->active ? " 已连接" : "");
                 }
-                lv_obj_t *m = ui_label(row, meta, FONT_XS,
+                lv_obj_t *m = ui_label(row, meta, FONT_SM,
                                        n->active ? PAL.accent2 : PAL.text3,
                                        right_w - meta_w - 6,
-                                       (row_h - 16) / 2, meta_w, 16);
+                                       (row_h - 18) / 2, meta_w, 18);
                 lv_obj_set_style_text_align(m, LV_TEXT_ALIGN_RIGHT, 0);
 
                 WifiClickCtx *ctx = xmalloc(sizeof(*ctx));
@@ -1210,26 +1764,25 @@ void ui_build_modal_control(App *app)
                 lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
                 if (app->control_col == 1 && app->control_focus == i) {
                     ui_set_focus_ring(row, true, PAL.accent);
-                    lv_obj_scroll_to_view(row, LV_ANIM_OFF);
+                    list_focus_row = row;
                 }
 
-                ui_label(row, LV_SYMBOL_BLUETOOTH, FONT_XS,
-                         d->connected ? PAL.success : PAL.text3,
-                         7, (row_h - 18) / 2, 18, 18);
+                ui_label(row, LV_SYMBOL_BLUETOOTH, FONT_SM, PAL.text,
+                         7, (row_h - 20) / 2, 20, 20);
                 int name_w = right_w - 26 - meta_w - 8;
                 if (name_w < 24) name_w = 24;
                 const char *label = d->name[0] ? d->name :
                                    (d->address[0] ? d->address : "未知设备");
-                lv_obj_t *name = ui_label(row, label, FONT_XS, PAL.text,
-                                          26, (row_h - 18) / 2, name_w, 18);
+                lv_obj_t *name = ui_label(row, label, FONT_SM, PAL.text,
+                                          28, (row_h - 20) / 2, name_w, 20);
                 lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
                 const char *meta = d->connected ?
                     (compact ? "已连" : "已连接") :
                     (d->paired ? (compact ? "配对" : "已配对") : "");
-                lv_obj_t *m = ui_label(row, meta, FONT_XS,
+                lv_obj_t *m = ui_label(row, meta, FONT_SM,
                                        d->connected ? PAL.accent2 : PAL.text3,
                                        right_w - meta_w - 6,
-                                       (row_h - 16) / 2, meta_w, 16);
+                                       (row_h - 18) / 2, meta_w, 18);
                 lv_obj_set_style_text_align(m, LV_TEXT_ALIGN_RIGHT, 0);
 
                 BtClickCtx *ctx = xmalloc(sizeof(*ctx));
@@ -1241,6 +1794,16 @@ void ui_build_modal_control(App *app)
                     app->ui.control_rows[app->ui.control_row_count++] = row;
             }
         }
+        if (g_control_list_radio != app->control_radio) {
+            g_control_list_radio = app->control_radio;
+            g_control_list_scroll_y = 0;
+        }
+        g_control_list = list;
+        lv_obj_update_layout(list);
+        lv_obj_scroll_to_y(list, g_control_list_scroll_y, LV_ANIM_OFF);
+        lv_obj_update_layout(list);
+        if (list_focus_row) ui_scroll_into_view(list_focus_row, false);
+        lv_obj_update_layout(list);
     }
     y = content_h - bottom_h - 2;
     /* 底部按键提示；网络面板不显示电量，避免底边与背景大卡片边框重叠。 */

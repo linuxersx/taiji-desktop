@@ -19,6 +19,9 @@
 #include "protocol/wlr-layer-shell-unstable-v1-client-protocol.h"
 
 /* Capability global: the compositor's backdrop glass pass is available. */
+static void shot_show(const char *path);
+static void shot_hide(void);
+
 static const struct wl_interface taiji_glass_interface = {
     .name = "taiji_glass_v1",
     .version = 1,
@@ -32,6 +35,7 @@ static const struct wl_interface taiji_glass_interface = {
 #include <errno.h>
 #include <fcntl.h>
 #include <lvgl.h>
+#include <png.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -787,7 +791,18 @@ static void handle_message(const char *msg)
         osd_apply_theme_tokens(msg + 4 + used);
         ui_apply_palette();
         osd_show();
+    } else if (strncmp(msg, "shotpreview", 11) == 0) {
+        /* The interactive preview is opening in Taiji: drop the thumbnail
+         * immediately instead of waiting for the 3 s timeout. */
+        shot_hide();
+        osd_hide();
+    } else if (strncmp(msg, "shot", 4) == 0) {
+        char a[512] = {0}, b[512] = {0};
+        if (sscanf(msg + 4, "%511s %511s", a, b) >= 1) {
+            shot_show(b[0] ? b : a);
+        }
     } else if (strncmp(msg, "hide", 4) == 0) {
+        shot_hide();
         osd_hide();
     }
 }
@@ -817,6 +832,169 @@ static bool pick_backend(int *sw, int *sh)
         }
     }
     return false;
+}
+
+
+/* ── screenshot thumbnail (bottom-right, 3 s) ─────────────────────────────── */
+
+static struct wl_surface *shot_surface;
+static struct zwlr_layer_surface_v1 *shot_layer;
+static bool shot_configured;
+static bool shot_visible;
+static int64_t shot_until;
+
+static void shot_layer_configure(void *data, struct zwlr_layer_surface_v1 *layer,
+                                 uint32_t serial, uint32_t width, uint32_t height)
+{
+    (void)data; (void)width; (void)height;
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    shot_configured = true;
+}
+
+static void shot_layer_closed(void *data, struct zwlr_layer_surface_v1 *layer)
+{
+    (void)data; (void)layer;
+    shot_configured = false;
+}
+
+static const struct zwlr_layer_surface_v1_listener shot_layer_listener = {
+    .configure = shot_layer_configure,
+    .closed = shot_layer_closed,
+};
+
+static void shot_draw(uint32_t *dst, int w, int h, const uint8_t *src,
+                      int sw, int sh)
+{
+    const int radius = 24;
+    const float cx = (float)w * 0.5f, cy = (float)h * 0.5f;
+    const int iw = w - 24, ih = 200;
+    const int ix = 12, iy = (h - ih) / 2;
+    float scale = (float)iw / (float)sw;
+    float sy2 = (float)ih / (float)sh;
+    if (sy2 < scale) scale = sy2;
+    int dw = (int)((float)sw * scale), dh = (int)((float)sh * scale);
+    int dx = (w - dw) / 2, dy = (h - dh) / 2;
+    uint32_t bg_surface = PAL.surface & 0xFFFFFFu;
+    uint32_t border = PAL.border_focus & 0xFFFFFFu;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            float qx = fabsf((float)x + 0.5f - cx) - (cx - radius);
+            float qy = fabsf((float)y + 0.5f - cy) - (cy - radius);
+            float ax = qx > 0 ? qx : 0, ay = qy > 0 ? qy : 0;
+            float d = sqrtf(ax * ax + ay * ay) +
+                (qx > qy ? qx : qy) - radius;
+            if (d > 0.0f) { dst[(size_t)y * w + x] = 0; continue; }
+            uint32_t c;
+            if (x >= dx && x < dx + dw && y >= dy && y < dy + dh) {
+                int sx = (int)((float)(x - dx) * (float)sw / (float)dw);
+                int sy = (int)((float)(y - dy) * (float)sh / (float)dh);
+                if (sx < 0) sx = 0; if (sx >= sw) sx = sw - 1;
+                if (sy < 0) sy = 0; if (sy >= sh) sy = sh - 1;
+                const uint8_t *p = src + ((size_t)sy * sw + sx) * 4u;
+                c = 0xFF000000u | ((uint32_t)p[0] << 16) |
+                    ((uint32_t)p[1] << 8) | p[2];
+            } else {
+                c = 0xE6000000u | bg_surface;
+            }
+            if (d > -2.5f) c = 0xFF000000u | border;
+            dst[(size_t)y * w + x] = c;
+        }
+    }
+}
+
+static void shot_show(const char *path)
+{
+    if (g_backend != BACKEND_WAYLAND || !wl_dpy || !wl_compositor ||
+        !wl_shm || !wl_layer_shell || !path || !*path) {
+        return;
+    }
+    png_image img;
+    memset(&img, 0, sizeof(img));
+    img.version = PNG_IMAGE_VERSION;
+    if (!png_image_begin_read_from_file(&img, path)) {
+        fprintf(stderr, "[taiji-osd] shot decode failed: %s\n", path);
+        return;
+    }
+    img.format = PNG_FORMAT_RGBA;
+    uint8_t *rgba = malloc(PNG_IMAGE_SIZE(img));
+    if (!rgba || !png_image_finish_read(&img, NULL, rgba, 0, NULL)) {
+        fprintf(stderr, "[taiji-osd] shot read failed: %s\n", path);
+        free(rgba);
+        png_image_free(&img);
+        return;
+    }
+    int sw = (int)img.width, sh = (int)img.height;
+    int w = 380, h = 250;
+    uint32_t *px = calloc((size_t)w * h, 4);
+    if (!px) { free(rgba); png_image_free(&img); return; }
+    shot_draw(px, w, h, rgba, sw, sh);
+    free(rgba);
+    png_image_free(&img);
+
+    if (!shot_surface) {
+        shot_surface = wl_compositor_create_surface(wl_compositor);
+        shot_layer = zwlr_layer_shell_v1_get_layer_surface(
+            wl_layer_shell, shot_surface, NULL,
+            ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "taiji-osd");
+        zwlr_layer_surface_v1_add_listener(shot_layer, &shot_layer_listener,
+                                           NULL);
+        zwlr_layer_surface_v1_set_anchor(shot_layer,
+            ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+            ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+        zwlr_layer_surface_v1_set_margin(shot_layer, 0, 24, 24, 0);
+        zwlr_layer_surface_v1_set_size(shot_layer, (uint32_t)w, (uint32_t)h);
+        zwlr_layer_surface_v1_set_exclusive_zone(shot_layer, 0);
+        zwlr_layer_surface_v1_set_keyboard_interactivity(shot_layer,
+            ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+        struct wl_region *empty = wl_compositor_create_region(wl_compositor);
+        wl_surface_set_input_region(shot_surface, empty);
+        wl_region_destroy(empty);
+        shot_configured = false;
+        wl_surface_commit(shot_surface);
+        wl_display_flush(wl_dpy);
+        for (int i = 0; i < 4 && !shot_configured; ++i) {
+            if (wl_display_roundtrip(wl_dpy) < 0) break;
+        }
+    }
+    size_t sz = (size_t)w * (size_t)h * 4u;
+    int fd = memfd_create("taiji-osd-shot", MFD_CLOEXEC);
+    if (fd < 0) { free(px); return; }
+    if (ftruncate(fd, (off_t)sz) != 0) { close(fd); free(px); return; }
+    void *data = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (data == MAP_FAILED) { close(fd); free(px); return; }
+    memcpy(data, px, sz);
+    free(px);
+    struct wl_shm_pool *pool = wl_shm_create_pool(wl_shm, fd, (int32_t)sz);
+    struct wl_buffer *buffer = wl_shm_pool_create_buffer(
+        pool, 0, w, h, w * 4, WL_SHM_FORMAT_ARGB8888);
+    wl_shm_pool_destroy(pool);
+    close(fd);
+    if (!buffer) { munmap(data, sz); return; }
+    ShmBuffer *b = calloc(1, sizeof(*b));
+    if (b) {
+        b->buffer = buffer;
+        b->data = data;
+        b->size = sz;
+        wl_buffer_add_listener(buffer, &wl_buffer_listener, b);
+    } else {
+        munmap(data, sz);
+    }
+    wl_surface_attach(shot_surface, buffer, 0, 0);
+    wl_surface_damage_buffer(shot_surface, 0, 0, w, h);
+    wl_surface_commit(shot_surface);
+    wl_display_flush(wl_dpy);
+    shot_until = now_ms() + 3000;
+    shot_visible = true;
+    fprintf(stderr, "[taiji-osd] shot thumbnail -> %s\n", path);
+}
+
+static void shot_hide(void)
+{
+    if (shot_layer) { zwlr_layer_surface_v1_destroy(shot_layer); shot_layer = NULL; }
+    if (shot_surface) { wl_surface_destroy(shot_surface); shot_surface = NULL; }
+    shot_configured = false;
+    shot_visible = false;
+    if (wl_dpy) wl_display_flush(wl_dpy);
 }
 
 int main(int argc, char **argv)
@@ -901,6 +1079,11 @@ int main(int argc, char **argv)
             int64_t left = g_deadline - now_ms();
             timeout = left > 0 ? (int)left : 0;
         }
+        if (shot_visible) {
+            int64_t left = shot_until - now_ms();
+            if (left < 0) left = 0;
+            if (left < timeout) timeout = (int)left;
+        }
 
         int rc = poll(fds, (nfds_t)n, timeout);
         if (rc < 0 && errno != EINTR) break;
@@ -926,6 +1109,7 @@ int main(int argc, char **argv)
         if (g_backend == BACKEND_X11) SDL_PumpEvents();
 
         if (g_visible && now_ms() >= g_deadline) osd_hide();
+        if (shot_visible && now_ms() >= shot_until) shot_hide();
     }
 
     osd_hide();

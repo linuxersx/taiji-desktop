@@ -242,6 +242,7 @@ lv_obj_t *ui_image(lv_obj_t *parent, const char *path, int x, int y, int w, int 
                    int radius, bool cover);
 lv_obj_t *ui_round_panel(lv_obj_t *parent, int x, int y, int w, int h, int radius, uint32_t color);
 void ui_set_focus_ring(lv_obj_t *obj, bool focused, uint32_t accent);
+void ui_focus_clear(void);
 void ui_focus_rainbow(lv_obj_t *obj, bool focused, int width);
 void ui_focus_rainbow_animate(lv_obj_t *obj);
 uint32_t ui_focus_accent(int index);

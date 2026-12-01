@@ -352,10 +352,17 @@ void app_init(App *app)
     app->sys.battery_health_label[0] = '\0';
     perf_init(&app->perf);
     gpu_init(&app->gpu);
+    fan_init(&app->fan);
     app->power_module = 0;
+    app->power_row = 0;
+    app->power_adv_open = false;
+    app->adv_focus = -1;
     system_volume_init(&app->sysvol);
     memset(&app->wifi, 0, sizeof(app->wifi));
     app->control_focus = 0;
+    app->control_row = 0;
+    app->control_radio = 0;
+    app->control_subview = false;
     app->control_view = STATUS_WIFI;
     app->control_closing = false;
     app->status_on_bar = false;
@@ -1425,7 +1432,13 @@ void app_open_control_center_view(App *app, int view)
     if (app->ui_suspended) return;
     app->control_return_status = false;
     app->control_osd = false;
-    if (view == STATUS_WIFI) {
+
+    /* The R2 control centre is the single home for connectivity, power and
+     * volume.  The old battery/volume entry points now select their row in
+     * this panel instead of opening separate dialogs. */
+    bool main_view = view == STATUS_WIFI || view == STATUS_BATTERY ||
+                     view == STATUS_VOLUME;
+    if (main_view) {
         /* Detect both radio switches first, then scan asynchronously so the
          * panel opens immediately even when Bluetooth/Wi-Fi scans are slow. */
         bool w_enabled = app->wifi.enabled;
@@ -1433,7 +1446,7 @@ void app_open_control_center_view(App *app, int view)
         network_wifi_radio(&w_enabled, &w_available);
         app->wifi.enabled = w_enabled;
         app->wifi.available = w_available;
-        bluetooth_radio(&app->bt);
+        if (!app->bt.available) bluetooth_radio(&app->bt);
         if (app->wifi.count == 0) {
             snprintf(app->wifi.message, sizeof(app->wifi.message), "正在扫描 Wi-Fi...");
         }
@@ -1444,24 +1457,20 @@ void app_open_control_center_view(App *app, int view)
         /* 只有列表为空时才真正 discovery；否则先显示 BlueZ 缓存，避免每次
          * 打开面板都等待 7 秒扫描。 */
         bluetooth_scan_async(app->bt.count == 0);
+        app->control_view = STATUS_WIFI;
+        app->control_row = view == STATUS_BATTERY ? 2 :
+                           view == STATUS_VOLUME ? 3 : 0;
         app->control_radio = 0;
         app->control_col = 0;
         app->control_focus = 0;
         app->control_expanded = true;
+        app->control_subview = false;
+        if (view == STATUS_VOLUME) system_volume_poll(&app->sysvol);
+    } else {
+        app->control_view = view;
+        app->control_focus = 0;
     }
-    if (view == STATUS_VOLUME) system_volume_poll(&app->sysvol);
-    app->control_view = view;
-    app->control_focus = 0;
-    if (view == STATUS_BATTERY) {
-        if (app->power_module == 0 && !app->perf.available && app->gpu.available)
-            app->power_module = 1;
-        if (app->power_module == 1 && !app->gpu.available && app->perf.available)
-            app->power_module = 0;
-        if (app->power_module == 1 && app->gpu.available)
-            app->control_focus = mode_index_of(app->gpu.modes, app->gpu.mode);
-        else if (app->perf.available)
-            app->control_focus = mode_index_of(app->perf.modes, app->perf.mode);
-    }
+
     app->status_on_bar = false;
     app->control_opened_at = lv_tick_get();
     app->modal = MODAL_CONTROL;
@@ -2490,15 +2499,157 @@ void app_control_rescan_wifi(App *app)
     }
 }
 
+static int tuning_cluster_index(App *app, const char *policy)
+{
+    for (int i = 0; i < perf_cluster_count(&app->perf); i++) {
+        const PerfCluster *c = perf_cluster_at(&app->perf, i);
+        if (c && strcmp(c->policy, policy) == 0) return i;
+    }
+    return -1;
+}
+
+static int tuning_gpu_index_for_hz(App *app, long hz)
+{
+    if (!gpu_has_freq_control(&app->gpu)) return -1;
+    int best = 0;
+    long best_delta = -1;
+    for (int i = 0; i < gpu_freq_count(&app->gpu); i++) {
+        long f = gpu_freq_at(&app->gpu, i);
+        long d = f > hz ? f - hz : hz - f;
+        if (best_delta < 0 || d < best_delta) { best_delta = d; best = i; }
+    }
+    return best;
+}
+
+void app_save_tuning_config(App *app)
+{
+    if (!app) return;
+    char limits[1024];
+    size_t used = 0;
+    limits[0] = '\0';
+    if (app->config.freq_persist) {
+        for (int i = 0; i < perf_cluster_count(&app->perf); i++) {
+            const PerfCluster *c = perf_cluster_at(&app->perf, i);
+            if (!c) continue;
+            int n = snprintf(limits + used, sizeof(limits) - used, "%s%s=%ld",
+                             used ? ";" : "", c->policy, c->max_freq);
+            if (n < 0 || (size_t)n >= sizeof(limits) - used) break;
+            used += (size_t)n;
+        }
+        if (gpu_has_freq_control(&app->gpu)) {
+            int idx = gpu_freq_current_index(&app->gpu);
+            int n;
+            if (gpu_freq_is_level(&app->gpu))
+                n = snprintf(limits + used, sizeof(limits) - used, "%sgpulevel=%d",
+                             used ? ";" : "", idx);
+            else
+                n = snprintf(limits + used, sizeof(limits) - used, "%sgpuhz=%ld",
+                             used ? ";" : "", gpu_freq_at(&app->gpu, idx));
+            if (n > 0 && (size_t)n < sizeof(limits) - used) used += (size_t)n;
+        }
+        snprintf(app->config.freq_limits, sizeof(app->config.freq_limits), "%s", limits);
+    } else {
+        app->config.freq_limits[0] = '\0';
+    }
+    if (app->config.fan_persist) {
+        app->config.fan_percent = app->fan.available ? app->fan.percent : app->config.fan_percent;
+        app->config.fan_auto = app->fan.available ? !app->fan.manual : app->config.fan_auto;
+    }
+    config_save(&app->config);
+}
+
+void app_apply_saved_tuning(App *app)
+{
+    if (!app) return;
+    if (app->config.freq_persist && app->config.freq_limits[0]) {
+        char *copy = xstrdup(app->config.freq_limits);
+        char *save = NULL;
+        for (char *tok = strtok_r(copy, ";", &save); tok;
+             tok = strtok_r(NULL, ";", &save)) {
+            char *eq = strchr(tok, '=');
+            if (!eq) continue;
+            *eq = '\0';
+            const char *key = tok;
+            const char *val = eq + 1;
+            char err[160] = {0};
+            if (strncmp(key, "policy", 6) == 0) {
+                int idx = tuning_cluster_index(app, key);
+                if (idx >= 0)
+                    perf_set_cluster_max(&app->perf, idx, atol(val), err, sizeof(err));
+            } else if (strcmp(key, "gpulevel") == 0) {
+                gpu_set_max_freq(&app->gpu, atoi(val), err, sizeof(err));
+            } else if (strcmp(key, "gpuhz") == 0) {
+                int idx = tuning_gpu_index_for_hz(app, atol(val));
+                if (idx >= 0) gpu_set_max_freq(&app->gpu, idx, err, sizeof(err));
+            }
+        }
+        free(copy);
+    }
+    if (app->config.fan_persist && app->fan.available) {
+        char err[160] = {0};
+        if (app->config.fan_auto)
+            fan_set_auto(&app->fan, err, sizeof(err));
+        else
+            fan_set_percent(&app->fan, app->config.fan_percent, err, sizeof(err));
+    }
+    fan_poll(&app->fan);
+}
+
+void app_control_open_section(App *app, int row)
+{
+    if (!app) return;
+    if (row < 0 || row > 3) row = 0;
+    app->control_row = row;
+    app->control_col = 0;
+    app->control_focus = 0;
+    app->control_subview = false;
+    if (row < 2) {
+        app->control_view = STATUS_WIFI;
+        app->control_radio = row;
+        app->control_expanded = true;
+        app->control_subview = false;
+        if (row == 1) {
+            snprintf(app->bt.message, sizeof(app->bt.message), "正在扫描蓝牙...");
+            bluetooth_scan_async(true);
+            ui_toast(app, "正在扫描蓝牙...");
+        }
+    } else if (row == 2) {
+        /* Power is rendered in the right-hand pane of the same control
+         * centre; selecting the row just moves focus there. */
+        app->control_view = STATUS_WIFI;
+        app->control_subview = false;
+        app->control_col = 1;
+        app->power_row = 0;
+        app->adv_focus = -1;
+        if (app->power_module == 0 && !app->perf.available && app->gpu.available)
+            app->power_module = 1;
+        if (app->power_module == 1 && !app->gpu.available && app->perf.available)
+            app->power_module = 0;
+        if (app->power_module == 1 && app->gpu.available)
+            app->control_focus = mode_index_of(app->gpu.modes, app->gpu.mode);
+        else if (app->perf.available)
+            app->control_focus = mode_index_of(app->perf.modes, app->perf.mode);
+    } else {
+        app->control_view = STATUS_VOLUME;
+        app->control_subview = true;
+        system_volume_poll(&app->sysvol);
+    }
+    app->modal = MODAL_CONTROL;
+    ui_refresh_control_modal(app);
+}
+
 void app_control_select_radio(App *app, int radio)
 {
     if (radio != 0 && radio != 1) return;
-    if (app->control_radio == radio) {
+    if (app->control_row == radio) {
         app->control_expanded = !app->control_expanded;
     } else {
+        app->control_row = radio;
         app->control_radio = radio;
         app->control_expanded = true;
     }
+    app->control_view = STATUS_WIFI;
+    app->control_subview = false;
     app->control_col = 0;
     app->control_focus = 0;
     if (radio == 1) {
@@ -2548,10 +2699,7 @@ void app_control_connect_bluetooth(App *app, int index)
 void app_control_activate(App *app)
 {
     if (app->control_col == 0) {
-        app->control_expanded = !app->control_expanded;
-        app->control_focus = 0;
-        app->modal = MODAL_CONTROL;
-        ui_refresh_control_modal(app);
+        app_control_open_section(app, app->control_row);
     } else if (app->control_radio == 1) {
         app_control_connect_bluetooth(app, app->control_focus);
     } else {
@@ -2658,6 +2806,19 @@ int app_effective_ui_scale(App *app)
     return pct;
 }
 
+static void app_clear_advanced_freq(App *app)
+{
+    if (!app) return;
+    char err[160] = {0};
+    for (int i = 0; i < perf_cluster_count(&app->perf); i++)
+        perf_restore_cluster_max(&app->perf, i, err, sizeof(err));
+    if (gpu_has_freq_control(&app->gpu))
+        gpu_restore_max_freq(&app->gpu, err, sizeof(err));
+    app->config.freq_limits[0] = '\0';
+    if (app->config.freq_persist) app_save_tuning_config(app);
+    else config_save(&app->config);
+}
+
 void app_control_set_perf(App *app, int mode)
 {
     if (!app->perf.available) {
@@ -2667,6 +2828,7 @@ void app_control_set_perf(App *app, int mode)
     char error[256] = {0};
     bool ok = perf_set(&app->perf, mode, error, sizeof(error));
     if (ok) {
+        app_clear_advanced_freq(app);
         app->power_module = 0;
         int idx = 0;
         for (int i = 0; i < 3; i++) {
@@ -2694,6 +2856,7 @@ void app_control_set_gpu(App *app, int mode)
     char error[256] = {0};
     bool ok = gpu_set(&app->gpu, mode, error, sizeof(error));
     if (ok) {
+        app_clear_advanced_freq(app);
         app->power_module = 1;
         app->control_focus = mode_index_of(app->gpu.modes, mode);
         char msg[96];
@@ -4609,6 +4772,31 @@ static void modal_input(App *app, InputAction action, const char *text)
     if (app->modal == MODAL_APP) { modal_app_input(app, action); return; }
     if (app->modal == MODAL_CONTROL) {
         if (action == IN_CANCEL || action == IN_B || action == IN_START) {
+            if (app->control_view == STATUS_WIFI && app->control_col == 1) {
+                if (app->control_row == 2 && app->power_adv_open) {
+                    app->power_adv_open = false;
+                    app->adv_focus = -1;
+                } else {
+                    app->control_col = 0;
+                }
+                ui_refresh_control_modal(app);
+                return;
+            }
+            /* Battery/volume are sub-pages of the R2 control centre now: B
+             * returns to the Wi-Fi/Bluetooth/power/volume row list instead of
+             * closing the whole panel. */
+            if (app->control_subview &&
+                (app->control_view == STATUS_BATTERY ||
+                 app->control_view == STATUS_VOLUME)) {
+                int ret_row = app->control_view == STATUS_BATTERY ? 2 : 3;
+                app->control_view = STATUS_WIFI;
+                app->control_subview = false;
+                app->control_row = ret_row;
+                app->control_col = 0;
+                app->control_focus = 0;
+                ui_refresh_control_modal(app);
+                return;
+            }
             app_close_modal(app);
             return;
         }
@@ -4662,27 +4850,267 @@ static void modal_input(App *app, InputAction action, const char *text)
         if (app->control_view == STATUS_WIFI) {
             int count = app->control_expanded ?
                 (app->control_radio == 1 ? app->bt.count : app->wifi.count) : 0;
-            if (action == IN_LEFT || action == IN_RIGHT) {
-                /* 左右切换左侧无线列表 / 右侧设备列表的焦点。 */
-                app->control_col = app->control_col ? 0 : 1;
-                if (app->control_col == 1) {
-                    if (app->control_focus >= count)
-                        app->control_focus = count > 0 ? count - 1 : 0;
-                    if (count > 0) app->control_expanded = true;
-                    if (app->control_radio == 1)
-                        bluetooth_scan_async(true);
+            if (app->control_row == 2 && app->control_col == 1) {
+                bool has_cpu = app->perf.available;
+                bool has_gpu = app->gpu.available;
+                int ncpu = 0;
+                for (int i = 0; i < perf_cluster_count(&app->perf); i++) {
+                    const PerfCluster *c = perf_cluster_at(&app->perf, i);
+                    if (c && c->freq_count > 0) ncpu++;
                 }
-                ui_refresh_control_modal(app);
+                int adv_count = ncpu + (gpu_has_freq_control(&app->gpu) ? 1 : 0) + 2;
+                if (action == IN_LEFT) {
+                    bool at_left = false;
+                    if (app->power_row == 0 || app->power_row == 1)
+                        at_left = app->control_focus <= 0;
+                    else if (app->power_row == 2)
+                        at_left = app->fan.percent <= 5;
+                    else if (app->power_row == 3)
+                        at_left = true;
+                    else if (app->power_row == 4) {
+                        if (!app->power_adv_open || app->adv_focus < 0)
+                            at_left = true;
+                        else {
+                            int af = 0;
+                            at_left = true;
+                            for (int i = 0; i < perf_cluster_count(&app->perf); i++) {
+                                const PerfCluster *c = perf_cluster_at(&app->perf, i);
+                                if (!c || c->freq_count <= 0) continue;
+                                if (app->adv_focus == af) {
+                                    int idx = 0;
+                                    for (int k = 0; k < c->freq_count; k++)
+                                        if (c->freqs[k] <= c->max_freq) idx = k;
+                                    at_left = idx <= 0;
+                                    break;
+                                }
+                                af++;
+                            }
+                            if (gpu_has_freq_control(&app->gpu) && app->adv_focus == af) {
+                                at_left = gpu_freq_current_index(&app->gpu) <= 0;
+                            } else if (app->adv_focus > af) {
+                                at_left = true;
+                            }
+                        }
+                    }
+                    if (at_left) {
+                        app->control_col = 0;
+                        ui_refresh_control_modal(app);
+                        return;
+                    }
+                }
+                if (action == IN_UP || action == IN_DOWN) {
+                    int step = action == IN_DOWN ? 1 : -1;
+                    if (app->power_row == 4 && app->power_adv_open && adv_count > 0) {
+                        if (app->adv_focus < 0) {
+                            if (step > 0) app->adv_focus = 0;
+                            else app->power_row = 3;
+                        } else {
+                            app->adv_focus += step;
+                            if (app->adv_focus < 0) app->adv_focus = -1;
+                            else if (app->adv_focus >= adv_count) app->adv_focus = adv_count - 1;
+                        }
+                    } else {
+                        app->power_row = (app->power_row + step + 5) % 5;
+                        if (app->power_row == 0) app->power_module = 0;
+                        if (app->power_row == 1) {
+                            if (!has_gpu) app->power_row = 0;
+                            else app->power_module = 1;
+                        }
+                        if (app->power_row == 4 && app->power_adv_open)
+                            app->adv_focus = -1;
+                    }
+                    if (app->power_row == 0)
+                        app->control_focus = mode_index_of(app->perf.modes, app->perf.mode);
+                    if (app->power_row == 1)
+                        app->control_focus = mode_index_of(app->gpu.modes, app->gpu.mode);
+                    ui_refresh_control_modal(app);
+                    return;
+                }
+                if (app->power_row == 0 || app->power_row == 1) {
+                    int modes = app->power_row == 1 ? gpu_mode_count(&app->gpu)
+                                                    : perf_mode_count(&app->perf);
+                    if (action == IN_LEFT && app->control_focus > 0) {
+                        app->control_focus--;
+                        ui_refresh_control_modal(app);
+                        return;
+                    }
+                    if (action == IN_RIGHT && app->control_focus + 1 < modes) {
+                        app->control_focus++;
+                        ui_refresh_control_modal(app);
+                        return;
+                    }
+                    if (action == IN_CONFIRM || action == IN_A) {
+                        if (app->power_row == 1) {
+                            int mode = gpu_mode_at(&app->gpu, app->control_focus);
+                            if (mode != GPU_MODE_NONE) app_control_set_gpu(app, mode);
+                        } else {
+                            int mode = perf_mode_at(&app->perf, app->control_focus);
+                            if (mode != PERF_MODE_NONE) app_control_set_perf(app, mode);
+                        }
+                    }
+                    return;
+                }
+                if (app->power_row == 2) {
+                    if (action == IN_LEFT || action == IN_RIGHT) {
+                        int pct = app->fan.percent + (action == IN_RIGHT ? 5 : -5);
+                        if (pct < 5) pct = 5;
+                        if (pct > 100) pct = 100;
+                        char err[160] = {0};
+                        if (!fan_set_percent(&app->fan, pct, err, sizeof(err)) && err[0])
+                            ui_toast(app, err);
+                        if (app->config.fan_persist) {
+                            app->config.fan_percent = app->fan.percent;
+                            app->config.fan_auto = !app->fan.manual;
+                            config_save(&app->config);
+                        }
+                        ui_refresh_control_modal(app);
+                    } else if (action == IN_CONFIRM || action == IN_A) {
+                        char err[160] = {0};
+                        if (app->fan.manual) {
+                            if (!fan_set_auto(&app->fan, err, sizeof(err)) && err[0])
+                                ui_toast(app, err);
+                        } else if (!fan_set_percent(&app->fan, app->fan.percent >= 5 ?
+                                                   app->fan.percent : 30, err, sizeof(err)) && err[0]) {
+                            ui_toast(app, err);
+                        }
+                        if (app->config.fan_persist) {
+                            app->config.fan_percent = app->fan.percent;
+                            app->config.fan_auto = !app->fan.manual;
+                            config_save(&app->config);
+                        }
+                        ui_refresh_control_modal(app);
+                    }
+                    return;
+                }
+                if (app->power_row == 3) {
+                    if (action == IN_CONFIRM || action == IN_A) {
+                        app->config.fan_persist = !app->config.fan_persist;
+                        if (app->config.fan_persist) {
+                            app->config.fan_percent = app->fan.percent;
+                            app->config.fan_auto = !app->fan.manual;
+                        }
+                        config_save(&app->config);
+                        ui_refresh_control_modal(app);
+                    }
+                    return;
+                }
+                if (app->power_row == 4) {
+                    if (!app->power_adv_open) {
+                        if (action == IN_CONFIRM || action == IN_A || action == IN_RIGHT) {
+                            app->power_adv_open = true;
+                            app->adv_focus = -1;
+                            ui_refresh_control_modal(app);
+                        }
+                        return;
+                    }
+                    if (app->adv_focus < 0 &&
+                        (action == IN_CONFIRM || action == IN_A)) {
+                        app->power_adv_open = false;
+                        app->adv_focus = -1;
+                        ui_refresh_control_modal(app);
+                        return;
+                    }
+                    int af = 0;
+                    for (int i = 0; i < perf_cluster_count(&app->perf); i++) {
+                        const PerfCluster *c = perf_cluster_at(&app->perf, i);
+                        if (!c || c->freq_count <= 0) continue;
+                        if (app->adv_focus == af) {
+                            int idx = 0;
+                            for (int k = 0; k < c->freq_count; k++)
+                                if (c->freqs[k] <= c->max_freq) idx = k;
+                            if (action == IN_LEFT) idx--;
+                            else if (action == IN_RIGHT) idx++;
+                            if (idx < 0) idx = 0;
+                            if (idx >= c->freq_count) idx = c->freq_count - 1;
+                            char err[160] = {0};
+                            if (!perf_set_cluster_max(&app->perf, i, c->freqs[idx],
+                                                      err, sizeof(err)) && err[0])
+                                ui_toast(app, err);
+                            if (app->config.freq_persist) app_save_tuning_config(app);
+                            ui_refresh_control_modal(app);
+                            return;
+                        }
+                        af++;
+                    }
+                    if (gpu_has_freq_control(&app->gpu) && app->adv_focus == af) {
+                        int idx = gpu_freq_current_index(&app->gpu);
+                        if (action == IN_LEFT) idx--;
+                        else if (action == IN_RIGHT) idx++;
+                        if (idx < 0) idx = 0;
+                        if (idx >= gpu_freq_count(&app->gpu)) idx = gpu_freq_count(&app->gpu) - 1;
+                        char err[160] = {0};
+                        if (!gpu_set_max_freq(&app->gpu, idx, err, sizeof(err)) && err[0])
+                            ui_toast(app, err);
+                        if (app->config.freq_persist) app_save_tuning_config(app);
+                        ui_refresh_control_modal(app);
+                        return;
+                    }
+                    if (gpu_has_freq_control(&app->gpu)) af++;
+                    if (app->adv_focus == af &&
+                        (action == IN_CONFIRM || action == IN_A)) {
+                        char err[160] = {0};
+                        bool ok = true;
+                        for (int i = 0; i < perf_cluster_count(&app->perf); i++)
+                            if (!perf_restore_cluster_max(&app->perf, i, err, sizeof(err)))
+                                ok = false;
+                        if (gpu_has_freq_control(&app->gpu))
+                            if (!gpu_restore_max_freq(&app->gpu, err, sizeof(err)))
+                                ok = false;
+                        if (!ok && err[0]) ui_toast(app, err);
+                        app->config.freq_limits[0] = '\0';
+                        if (app->config.freq_persist) app_save_tuning_config(app);
+                        else config_save(&app->config);
+                        ui_refresh_control_modal(app);
+                        return;
+                    }
+                    if (app->adv_focus == af + 1 &&
+                        (action == IN_CONFIRM || action == IN_A)) {
+                        app->config.freq_persist = !app->config.freq_persist;
+                        if (app->config.freq_persist) app_save_tuning_config(app);
+                        else {
+                            app->config.freq_limits[0] = '\0';
+                            config_save(&app->config);
+                        }
+                        ui_refresh_control_modal(app);
+                        return;
+                    }
+                    return;
+                }
+                return;
+            }
+            if (action == IN_LEFT || action == IN_RIGHT) {
+                if (app->control_row < 2) {
+                    if (action == IN_RIGHT) {
+                        /* Right enters the device list; Left returns to the
+                         * option column, matching the home-screen logic. */
+                        app->control_col = 1;
+                        if (app->control_focus >= count)
+                            app->control_focus = count > 0 ? count - 1 : 0;
+                        if (count > 0) app->control_expanded = true;
+                        if (app->control_radio == 1)
+                            bluetooth_scan_async(true);
+                        ui_refresh_control_modal(app);
+                    } else if (action == IN_LEFT && app->control_col == 1) {
+                        app->control_col = 0;
+                        ui_refresh_control_modal(app);
+                    }
+                } else if (action == IN_RIGHT) {
+                    app_control_open_section(app, app->control_row);
+                }
             }
             else if (action == IN_UP || action == IN_DOWN) {
                 if (app->control_col == 0) {
-                    /* 左侧列表：上下切换 Wi-Fi / 蓝牙，右侧同步换列表。 */
-                    app->control_radio = app->control_radio ? 0 : 1;
+                    /* 左侧四行：Wi-Fi / 蓝牙 / 电源 / 音量。 */
+                    int step = action == IN_DOWN ? 1 : -1;
+                    app->control_row = (app->control_row + step + 4) % 4;
                     app->control_focus = 0;
-                    app->control_expanded = true;
-                    if (app->control_radio == 1) {
-                        snprintf(app->bt.message, sizeof(app->bt.message), "正在扫描蓝牙...");
-                        bluetooth_scan_async(true);
+                    if (app->control_row < 2) {
+                        app->control_radio = app->control_row;
+                        app->control_expanded = true;
+                        if (app->control_radio == 1) {
+                            snprintf(app->bt.message, sizeof(app->bt.message), "正在扫描蓝牙...");
+                            bluetooth_scan_async(true);
+                        }
                     }
                 } else if (count > 0) {
                     if (action == IN_UP) {
@@ -4695,10 +5123,13 @@ static void modal_input(App *app, InputAction action, const char *text)
             }
             else if (action == IN_CONFIRM || action == IN_A) app_control_activate(app);
             else if (action == IN_X) {
-                if (app->control_radio == 1) app_control_toggle_bluetooth(app);
-                else app_control_toggle_wifi(app);
+                if (app->control_row == 1) app_control_toggle_bluetooth(app);
+                else if (app->control_row == 0) app_control_toggle_wifi(app);
+                else app_control_open_section(app, app->control_row);
             }
-            else if (action == IN_Y) app_control_rescan_wifi(app);
+            else if (action == IN_Y) {
+                if (app->control_row < 2) app_control_rescan_wifi(app);
+            }
         }
         return;
     }
@@ -5192,8 +5623,12 @@ static void input_games(App *app, InputAction action)
     else if (action == IN_RIGHT) move_game_focus(app, 1);
     else if (action == IN_UP) move_game_focus(app, -cols);
     else if (action == IN_DOWN) move_game_focus(app, cols);
-    else if (action == IN_LT) cycle_collection(app, -1);
-    else if (action == IN_RT) cycle_collection(app, 1);
+    else if (action == IN_LB || action == IN_LT) cycle_collection(app, -1);
+    else if (action == IN_RB) cycle_collection(app, 1);
+    else if (action == IN_RT) {
+        app_open_control_center_view(app, STATUS_WIFI);
+        audio_play(SND_ENTER);
+    }
     else if (action == IN_CONFIRM || action == IN_A) {
         if (count == 0) {
             audio_play(SND_ENTER);
@@ -5237,7 +5672,7 @@ static int app_category_count(App *app, const char *id)
 
 static void input_apps(App *app, InputAction action)
 {
-    if (action == IN_LB && !app->app_on_categories &&
+    if (action == IN_LT && !app->app_on_categories &&
         app->app_filter_count > 0 && app->app_focus >= 0 &&
         app->app_focus < app->app_filter_count) {
         int idx = app->app_filter[app->app_focus];
@@ -5278,6 +5713,34 @@ static void input_apps(App *app, InputAction action)
         }
     int cats = apps_category_count();
     int focus_before = app->app_focus;
+
+    if (action == IN_RT) {
+        app_open_control_center_view(app, STATUS_WIFI);
+        audio_play(SND_ENTER);
+        return;
+    }
+    if (action == IN_LB || action == IN_RB) {
+        /* One switch per 220 ms: holding the shoulder used to queue a full
+         * page rebuild per event and the UI felt stuck. */
+        static int64_t last_cat_ms;
+        int64_t now = lv_tick_get();
+        if (now - last_cat_ms < 220 && last_cat_ms != 0) return;
+        last_cat_ms = now;
+        int step = action == IN_LB ? -1 : 1;
+        int cat = apps_category_index(app->app_cat);
+        int chosen = cat;
+        for (int i = 0; i < cats; i++) {
+            cat = (cat + step + cats) % cats;
+            if (app_category_count(app, apps_category_id(cat)) > 0) {
+                chosen = cat;
+                break;
+            }
+        }
+        app_set_app_category(app, apps_category_id(chosen));
+        app->app_on_categories = false;
+        audio_play(SND_NAV);
+        return;
+    }
 
     if (app->app_on_categories) {
         if (action == IN_LEFT) {
@@ -5334,27 +5797,6 @@ static void input_apps(App *app, InputAction action)
             return;
         }
         app->app_focus -= cols;
-    }
-    if (action == IN_LT || action == IN_RT) {
-        /* One switch per 220 ms: holding/shaking L2/R2 used to queue a full
-         * page rebuild per event and the UI felt stuck. */
-        static int64_t last_cat_ms;
-        int64_t now = lv_tick_get();
-        if (now - last_cat_ms < 220 && last_cat_ms != 0) return;
-        last_cat_ms = now;
-        int step = action == IN_LT ? -1 : 1;
-        int cat = apps_category_index(app->app_cat);
-        int chosen = cat;
-        for (int i = 0; i < cats; i++) {
-            cat = (cat + step + cats) % cats;
-            if (app_category_count(app, apps_category_id(cat)) > 0) {
-                chosen = cat;
-                break;
-            }
-        }
-        app_set_app_category(app, apps_category_id(chosen));
-        audio_play(SND_NAV);
-        return;
     }
     if (action == IN_LEFT) {
         if (cols > 0 && (app->app_focus % cols) == 0) {
@@ -5943,9 +6385,22 @@ void app_input(App *app, InputAction action, const char *text)
         return;
     }
     if (action == IN_LB || action == IN_RB) {
-        int dir = action == IN_LB ? -1 : 1;
-        taiji_debug_log("shoulder %s", dir < 0 ? "L" : "R");
-        switch_tab(app, dir);
+        bool library = (app->screen == SCREEN_GAMES ||
+                        app->screen == SCREEN_APPS) &&
+                       !app->menu_bar_focus && !app->status_on_bar &&
+                       !app->nav_on_bar;
+        if (!library) {
+            int dir = action == IN_LB ? -1 : 1;
+            taiji_debug_log("shoulder %s", dir < 0 ? "L" : "R");
+            switch_tab(app, dir);
+            return;
+        }
+    }
+    /* R2 opens the control centre from every page.  Modals and OOBE keep
+     * priority so R2 never closes an unfinished dialog. */
+    if (action == IN_RT && app->modal == MODAL_NONE && !app->oobe) {
+        app_open_control_center_view(app, STATUS_WIFI);
+        audio_play(SND_ENTER);
         return;
     }
     if (action == IN_GUIDE && app->modal == MODAL_NONE && !app->oobe) {
@@ -6232,8 +6687,14 @@ void app_run(App *app)
 
     system_status_poll(&app->sys);
     system_volume_poll(&app->sysvol);
+    /* The status bar uses the radio switch state (not just whether a network
+     * is associated) to draw the "off" slash.  Seed it before the first frame
+     * so an enabled radio never starts out looking disabled. */
+    network_wifi_radio(&app->wifi.enabled, &app->wifi.available);
+    bluetooth_radio(&app->bt);
     perf_poll(&app->perf);
     gpu_poll(&app->gpu);
+    fan_poll(&app->fan);
 
     /* Kiosk / fullscreen session startup is kept in the application layer so the
      * SDL display backend itself stays unchanged. */
@@ -6301,6 +6762,7 @@ void app_run(App *app)
     /* The glass home focuses a game inside the grid, not a collection. */
     app->home_focus = 0;
     app_rebuild(app);
+    app_apply_saved_tuning(app);
     const char *start_screen = app->oobe ? NULL : getenv("TAIJI_START_SCREEN");
     if (start_screen) {
         if (strcmp(start_screen, "settings") == 0) app_goto_screen(app, SCREEN_SETTINGS);
@@ -6480,8 +6942,12 @@ void app_run(App *app)
                         app->bt.count : app->wifi.count;
                     if (app->control_focus >= count)
                         app->control_focus = count > 0 ? count - 1 : 0;
+                    /* Do not rebuild the device list while the user is
+                     * navigating it: a background Wi-Fi scan would reorder
+                     * rows and yank the scroll position around. */
                     if (app->modal == MODAL_CONTROL && !app->modal_closing &&
-                        app->control_view == STATUS_WIFI)
+                        app->control_view == STATUS_WIFI &&
+                        app->control_col == 0)
                         ui_refresh_control_modal(app);
                     ui_update_status(app);
                 }
@@ -6690,6 +7156,8 @@ void app_run(App *app)
         if (lv_tick_get() - last_status_poll > 10000) {
             last_status_poll = lv_tick_get();
             system_status_poll(&app->sys);
+            network_wifi_radio(&app->wifi.enabled, &app->wifi.available);
+            fan_poll(&app->fan);
             perf_poll(&app->perf);
             gpu_poll(&app->gpu);
             ui_update_status(app);

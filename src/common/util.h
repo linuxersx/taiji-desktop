@@ -31,6 +31,7 @@ bool dir_exists(const char *path);
 bool mkdir_p(const char *path);
 char *read_file(const char *path, size_t *out_len);
 bool write_file_atomic(const char *path, const char *data, size_t len);
+bool hwctl_write(const char *path, const char *value);
 
 /* 用桌面默认程序打开文件（xdg-open / gio open）。 */
 bool fs_open_default(const char *path);

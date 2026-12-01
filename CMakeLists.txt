@@ -130,6 +130,7 @@ add_executable(taiji
   src/main/system_brightness.c
   src/main/perf.c
   src/main/gpu.c
+  src/main/fan.c
   src/main/network.c
   src/main/bluetooth.c
   src/main/audio.c
@@ -349,6 +350,10 @@ target_compile_definitions(taiji-store PRIVATE
   TAIJI_VERSION="${TAIJI_VERSION}")
 target_compile_options(taiji-store PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare)
 install(TARGETS taiji-store RUNTIME DESTINATION libexec/taiji)
+
+add_executable(taiji-hwctl src/main/hwctl.c)
+target_compile_options(taiji-hwctl PRIVATE -Wall -Wextra)
+install(TARGETS taiji-hwctl RUNTIME DESTINATION libexec/taiji)
 
 add_executable(taiji-smb-helper src/files/smb_helper.c)
 target_compile_options(taiji-smb-helper PRIVATE -Wall -Wextra)

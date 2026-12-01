@@ -255,6 +255,11 @@ static void rainbow_start(lv_obj_t *obj)
     lv_anim_start(&a);
 }
 
+void ui_focus_clear(void)
+{
+    g_focus_obj = NULL;
+}
+
 void ui_focus_rainbow_animate(lv_obj_t *obj)
 {
     if (!obj || !lv_obj_is_valid(obj)) return;
@@ -2184,10 +2189,7 @@ void ui_tick(App *app)
         /* A modal/popup owns the screen; the rainbow focus frame is painted
          * by the backend presenter above the app surface, so it would cut
          * across the dialog.  Hide it while any modal is open. */
-        if (app->modal != MODAL_NONE || app->ui.modal != NULL ||
-            gallery_preview_active()) {
-            backend_set_focus_rect(&app->backend, 0, 0, 0, 0, 0, false);
-        } else if (g_focus_obj && lv_obj_is_valid(g_focus_obj)) {
+        if (g_focus_obj && lv_obj_is_valid(g_focus_obj)) {
             lv_area_t a;
             lv_obj_get_coords(g_focus_obj, &a);
             if (a.x2 > a.x1 + 4 && a.y2 > a.y1 + 4)

@@ -10,6 +10,7 @@ extern void present_resize(int width, int height);
 extern void present_frame(const uint32_t *fb, int width, int height, int stride,
                           int x, int y, int rw, int rh);
 extern void present_set_focus_rect(int x, int y, int w, int h, int radius, int on);
+static void note_activity(void);
 
 #include "util.h"
 #include "theme.h"
@@ -656,6 +657,7 @@ void backend_poll(Backend *b)
     if (!b) return;
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
+        note_activity();
         switch (e.type) {
             case SDL_QUIT:
                 b->running = false;
@@ -775,6 +777,10 @@ void backend_text_input(bool enabled)
 /* ── Init / present / shutdown ─────────────────────────────────────────────── */
 
 static float g_render_scale = 1.0f;
+static bool g_focus_on;
+static uint32_t g_active_until;
+static void note_activity(void) { g_active_until = SDL_GetTicks() + 1500u; }
+
 
 static void scale_size(int *w, int *h)
 {
@@ -995,6 +1001,8 @@ void backend_set_focus_rect(Backend *b, int x, int y, int w, int h, int radius, 
         return;
     }
     lx = x; ly = y; lw = w; lh = h; lr = radius; lon = on;
+    g_focus_on = on;
+    note_activity();
     present_set_focus_rect(x, y, w, h, radius, on ? 1 : 0);
     if (b) b->needs_present = true;
 }
@@ -1022,7 +1030,17 @@ void backend_present(Backend *b)
      * come from what a frame costs, not from skipping frames:
      *   - only the damaged overlay rect is uploaded;
      *   - flat data pages skip the bloom chain. */
-    bool visual = b->needs_present || b->overlay_full || b->overlay_dirty;
+    /* The rainbow focus ring is drawn by the presenter; keep it flowing at
+     * ~30 fps while a focus exists (smooth enough for a 2.4 s hue cycle) and
+     * drop to zero frames when no focus is shown. */
+    static uint32_t last_ring_present;
+    bool ring = false;
+    uint32_t now_ms = SDL_GetTicks();
+    if (g_focus_on && now_ms - last_ring_present >= 33) {
+        last_ring_present = now_ms;
+        ring = true;
+    }
+    bool visual = b->needs_present || b->overlay_full || b->overlay_dirty || ring;
     b->needs_present = false;
     if (!g_headless_capture) {
         /* Upload only the damaged rect; rw/rh == 0 means nothing changed.

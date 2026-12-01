@@ -262,8 +262,13 @@ static Layout L;
  * take the largest remaining free area. */
 typedef struct { int x, y, w, h; bool hidden; SlotAnchor anchor; } Rect;
 static Rect R_title, R_search, R_status, R_sidebar, R_grid, R_chips, R_bar;
-/* Status cluster labels, kept for the once-a-second refresh. */
-static lv_obj_t *g_st_clock, *g_st_conn, *g_st_batt;
+/* Status cluster labels/icons, kept for the once-a-second refresh. */
+static lv_obj_t *g_st_clock, *g_st_batt;
+static lv_obj_t *g_st_wifi_icon, *g_st_bt_icon, *g_st_batt_icon;
+static lv_obj_t *g_st_wifi_slash, *g_st_bt_slash;
+static lv_obj_t *g_st_volume_icon, *g_st_volume_label;
+static int g_st_volume_value = -1;
+static int g_st_luma = 200;
 static Rect R_def_title, R_def_search, R_def_status, R_def_sidebar,
     R_def_grid, R_def_chips, R_def_bar;
 
@@ -1121,7 +1126,8 @@ static lv_obj_t *status_text(lv_obj_t *parent, const char *text,
     return w;
 }
 
-static lv_obj_t *status_icon(lv_obj_t *parent, int size, int id, int luma)
+static lv_obj_t *status_icon(lv_obj_t *parent, int size, int id, int luma,
+                             lv_obj_t **out_img, lv_obj_t **out_slash)
 {
     lv_obj_t *w = lv_obj_create(parent);
     lv_obj_remove_style_all(w);
@@ -1131,6 +1137,7 @@ static lv_obj_t *status_icon(lv_obj_t *parent, int size, int id, int luma)
     lv_obj_remove_flag(w, LV_OBJ_FLAG_SCROLLABLE);
     int y = (L.header_h - size) / 2;
     LabelStyle st = style_for_luma(luma);
+    uint32_t base = st.light_text ? st.color : 0xFF1E2C47;
     if (st.light_text) {
         lv_obj_t *sh = art_icon(w, size, id);
         if (sh) {
@@ -1139,19 +1146,90 @@ static lv_obj_t *status_icon(lv_obj_t *parent, int size, int id, int luma)
             lv_obj_set_style_image_recolor_opa(sh, LV_OPA_COVER, 0);
             lv_obj_set_style_image_opa(sh, 90, 0);
         }
-        lv_obj_t *im = art_icon(w, size, id);
-        if (im) {
-            lv_obj_set_pos(im, 0, y);
-            icon_look(im, 0xFFF2F7FF, 255, false);
-        }
-    } else {
-        lv_obj_t *im = art_icon(w, size, id);
-        if (im) {
-            lv_obj_set_pos(im, 0, y);
-            icon_look(im, 0xFF1E2C47, 255, true);
-        }
     }
+    lv_obj_t *im = art_icon(w, size, id);
+    if (im) {
+        lv_obj_set_pos(im, 0, y);
+        icon_look(im, base, 255, true);
+    }
+    lv_obj_t *slash = NULL;
+    if (out_slash) {
+        slash = art_icon(w, size, ICON_SLASH);
+        if (slash) {
+            lv_obj_set_pos(slash, 0, y);
+            icon_look(slash, base, 255, true);
+        }
+        *out_slash = slash;
+    }
+    if (out_img) *out_img = im;
     return w;
+}
+
+static uint32_t status_base_color(void)
+{
+    LabelStyle st = style_for_luma(g_st_luma);
+    return st.light_text ? st.color : 0xFF1E2C47;
+}
+
+static bool status_bt_connected(const App *app)
+{
+    if (!app) return false;
+    for (int i = 0; i < app->bt.count; i++)
+        if (app->bt.items[i].connected) return true;
+    return false;
+}
+
+static void status_set_slash(lv_obj_t *slash, bool off)
+{
+    if (!slash || !lv_obj_is_valid(slash)) return;
+    if (off) lv_obj_remove_flag(slash, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(slash, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void status_apply_colors(App *app)
+{
+    if (!app) return;
+    uint32_t base = status_base_color();
+    uint32_t dim = PAL.text3;
+    lv_opa_t wifi_opa = app->sys.wifi < 0 ? 140 : 255;
+    uint32_t wifi_c = app->sys.wifi == 1 ? base : dim;
+    if (g_st_wifi_icon && lv_obj_is_valid(g_st_wifi_icon)) {
+        icon_look(g_st_wifi_icon, wifi_c, wifi_opa, true);
+    }
+    if (g_st_wifi_slash && lv_obj_is_valid(g_st_wifi_slash)) {
+        icon_look(g_st_wifi_slash, wifi_c, wifi_opa, true);
+        status_set_slash(g_st_wifi_slash, !app->wifi.enabled);
+    }
+    uint32_t bt_c = status_bt_connected(app) ? base : dim;
+    if (g_st_bt_icon && lv_obj_is_valid(g_st_bt_icon)) {
+        icon_look(g_st_bt_icon, bt_c, app->bt.available ? 255 : 120, true);
+    }
+    if (g_st_bt_slash && lv_obj_is_valid(g_st_bt_slash)) {
+        icon_look(g_st_bt_slash, bt_c, app->bt.available ? 255 : 120, true);
+        status_set_slash(g_st_bt_slash, !app->bt.enabled);
+    }
+    int vol = app->sysvol.percent;
+    bool vol_muted = !app->sysvol.available || app->sysvol.muted || vol <= 0;
+    uint32_t vol_c = vol_muted ? dim : base;
+    if (g_st_volume_icon && lv_obj_is_valid(g_st_volume_icon)) {
+        icon_look(g_st_volume_icon, vol_c, app->sysvol.available ? 255 : 120, true);
+    }
+    if (g_st_volume_label && lv_obj_is_valid(g_st_volume_label)) {
+        int val = vol_muted ? 0 : vol;
+        if (val != g_st_volume_value) {
+            char buf[16];
+            g_st_volume_value = val;
+            if (!app->sysvol.available) snprintf(buf, sizeof(buf), "--");
+            else snprintf(buf, sizeof(buf), "%d%%", val);
+            lv_label_set_text(g_st_volume_label, buf);
+        }
+        lv_obj_set_style_text_color(g_st_volume_label, lv_color_hex(vol_c), 0);
+    }
+    if (g_st_batt_icon && lv_obj_is_valid(g_st_batt_icon)) {
+        uint32_t c = app->sys.charging ? PAL.success : base;
+        lv_opa_t opa = app->sys.battery < 0 ? 140 : 255;
+        icon_look(g_st_batt_icon, c, opa, true);
+    }
 }
 
 static void build_title(Rect r)
@@ -1194,7 +1272,11 @@ static void build_search(Rect r)
 static void build_status(Rect r)
 {
     if (r.hidden || r.w < 24) return;
-    g_st_clock = g_st_conn = g_st_batt = NULL;
+    g_st_clock = g_st_batt = NULL;
+    g_st_wifi_icon = g_st_bt_icon = g_st_batt_icon = NULL;
+    g_st_wifi_slash = g_st_bt_slash = NULL;
+    g_st_volume_icon = g_st_volume_label = NULL;
+    g_st_volume_value = -1;
 
     char clock_s[16] = "--:--";
     time_t t = time(NULL);
@@ -1205,11 +1287,6 @@ static void build_status(Rect r)
     char batt_s[16] = "--";
     if (sys->battery >= 0 && sys->battery <= 100)
         snprintf(batt_s, sizeof(batt_s), "%d%%", sys->battery);
-    const char *conn_s = NULL;
-    if (sys->wifi == 1)
-        conn_s = g_app->wifi.current_ssid[0] ? g_app->wifi.current_ssid : "已连接";
-    else if (sys->wifi == 0)
-        conn_s = "未连接";
 
     /* Status glyphs sit next to a full-height clock label; keep them at a
      * similar optical size (and let them grow with the UI zoom). */
@@ -1217,28 +1294,35 @@ static void build_status(Rect r)
     int gi = clamp_i(px(W * 0.0060f), 2, 10);
     int gg = clamp_i(px(W * 0.0180f), 4, 22);
     int tw_clock = text_width(ROOT, "88:88", F_HDR) + 2;
-    int tw_conn = conn_s ? text_width(ROOT, conn_s, F_HDR) + 2 : 0;
     /* Narrow panels keep the battery glyph but drop the percentage so the
-     * clock + icons still fit inside the status rect (640x480 minimum). */
+     * clock + connectivity icons still fit inside the status rect. */
     bool show_batt_pct = r.w >= 260;
     int tw_batt = show_batt_pct ? text_width(ROOT, batt_s, F_HDR) + 2 : 0;
     int iw = icon_sz + 2;
+    /* The battery glyph reads visually smaller than the round Wi-Fi/BT
+     * icons; give it a small bump so the status cluster feels balanced. */
+    int batt_sz = icon_sz + ui_clamp(icon_sz / 6, 2, 8);
+    int batt_iw = batt_sz + 2;
+    int tw_vol = text_width(ROOT, "100%", F_HDR) + 2;
+    int vol_w = iw + gi + tw_vol;
+    const ComponentStyle *cs = &theme_style()->comp;
 
-    /* Shrink the status group until it fits the assigned rect. */
-    bool show_conn = conn_s &&
-                     r.w >= tw_clock + gg + iw + gi + tw_conn + gg + iw + gi + tw_batt &&
-                     r.w > 220;
-    int need = tw_clock + gg + iw + gi + tw_batt + (show_conn ? gg + tw_conn + gi : 0);
+    /* Shrink the gaps until clock + Wi-Fi + Bluetooth + volume + battery fit. */
+#define ST_NEED() ((cs->status_clock ? tw_clock : 0) + \
+    (cs->status_wifi ? ((cs->status_clock ? gg : 0) + iw + gi + iw) : 0) + \
+    (cs->status_volume ? (((cs->status_clock || cs->status_wifi) ? gg : 0) + vol_w) : 0) + \
+    (cs->status_battery ? (((cs->status_clock || cs->status_wifi || cs->status_volume) ? gg : 0) + \
+                           batt_iw + (show_batt_pct ? gi + tw_batt : 0)) : 0))
+    int need = ST_NEED();
     while (need > r.w && gg > 3) {
         gg--;
-        need = tw_clock + gg + iw + gi + tw_batt + (show_conn ? gg + tw_conn + gi : 0);
+        need = ST_NEED();
     }
-    if (need > r.w) show_conn = false;
-    need = tw_clock + gg + iw + gi + tw_batt;
-    while (need > r.w && gi > 1 && gg > 2) {
-        gi--; gg--;
-        need = tw_clock + gg + iw + gi + tw_batt;
+    while (need > r.w && gi > 1) {
+        gi--;
+        need = ST_NEED();
     }
+#undef ST_NEED
 
     lv_obj_t *st = lv_obj_create(ROOT);
     lv_obj_remove_style_all(st);
@@ -1259,8 +1343,8 @@ static void build_status(Rect r)
     lv_obj_set_style_pad_column(st, 0, 0);
     lv_obj_remove_flag(st, LV_OBJ_FLAG_SCROLLABLE);
 
-    const ComponentStyle *cs = &theme_style()->comp;
     int stl = backdrop_luma_at(r.x, r.y, r.w, r.h, true);
+    g_st_luma = stl;
     if (cs->status_clock) {
         lv_obj_t *w = status_text(st, clock_s, F_HDR, stl);
         status_add(g_app, w, STATUS_CLOCK);
@@ -1268,17 +1352,45 @@ static void build_status(Rect r)
     }
     if (cs->status_wifi) {
         if (cs->status_clock) hspacer(st, gg);
-        lv_obj_t *w = status_icon(st, icon_sz, ICON_WIFI, stl);
+        lv_obj_t *w = status_icon(st, icon_sz, ICON_WIFI, stl,
+                                  &g_st_wifi_icon, &g_st_wifi_slash);
         status_add(g_app, w, STATUS_WIFI);
         hspacer(st, gi);
-        if (show_conn) {
-            lv_obj_t *cw = status_text(st, conn_s, F_HDR, stl);
-            g_st_conn = lv_obj_get_child(cw, -1);
-            hspacer(st, gg);
+        lv_obj_t *b = status_icon(st, icon_sz, ICON_BLUETOOTH, stl,
+                                  &g_st_bt_icon, &g_st_bt_slash);
+        status_add(g_app, b, STATUS_WIFI);
+    }
+    if (cs->status_volume) {
+        if (cs->status_clock || cs->status_wifi) hspacer(st, gg);
+        char vol_s[16];
+        int vol = g_app->sysvol.percent;
+        bool muted = !g_app->sysvol.available || g_app->sysvol.muted || vol <= 0;
+        if (!g_app->sysvol.available) snprintf(vol_s, sizeof(vol_s), "--");
+        else snprintf(vol_s, sizeof(vol_s), "%d%%", muted ? 0 : vol);
+        lv_obj_t *vw = lv_obj_create(st);
+        lv_obj_remove_style_all(vw);
+        lv_obj_set_size(vw, vol_w, L.header_h);
+        lv_obj_set_style_bg_opa(vw, LV_OPA_TRANSP, 0);
+        lv_obj_remove_flag(vw, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        status_icon(vw, icon_sz, ICON_SPEAKER, stl, &g_st_volume_icon, NULL);
+        LabelStyle vst = style_for_luma(stl);
+        int vline = lv_font_get_line_height(F_HDR);
+        int vy = (L.header_h - vline) / 2;
+        if (vst.shadow) {
+            label_raw(vw, vol_s, F_HDR, vst.sh_color, vst.sh_opa,
+                      iw + gi, vy + px(1.0f * FS), tw_vol, vline,
+                      LV_TEXT_ALIGN_LEFT, 0);
         }
+        g_st_volume_label = label_raw(vw, vol_s, F_HDR, vst.color, 255,
+                                      iw + gi, vy, tw_vol, vline,
+                                      LV_TEXT_ALIGN_LEFT, 0);
+        status_add(g_app, vw, STATUS_VOLUME);
     }
     if (cs->status_battery) {
-        lv_obj_t *w = status_icon(st, icon_sz, ICON_BATTERY, stl);
+        if (cs->status_clock || cs->status_wifi || cs->status_volume)
+            hspacer(st, gg);
+        lv_obj_t *w = status_icon(st, batt_sz, ICON_BATTERY, stl,
+                                  &g_st_batt_icon, NULL);
         status_add(g_app, w, STATUS_BATTERY);
         if (show_batt_pct) {
             hspacer(st, gi);
@@ -1286,6 +1398,7 @@ static void build_status(Rect r)
             g_st_batt = lv_obj_get_child(bw, -1);
         }
     }
+    status_apply_colors(g_app);
 }
 
 void ui_glass_status_tick(App *app)
@@ -1313,14 +1426,7 @@ void ui_glass_status_tick(App *app)
             snprintf(batt_s, sizeof(batt_s), "%d%%", app->sys.battery);
         lv_label_set_text(g_st_batt, batt_s);
     }
-    if (g_st_conn && lv_obj_is_valid(g_st_conn)) {
-        const char *conn_s = NULL;
-        if (app->sys.wifi == 1)
-            conn_s = app->wifi.current_ssid[0] ? app->wifi.current_ssid : "已连接";
-        else if (app->sys.wifi == 0)
-            conn_s = "未连接";
-        if (conn_s) lv_label_set_text(g_st_conn, conn_s);
-    }
+    status_apply_colors(app);
 }
 
 /* ───────────────────────── cards ───────────────────────── */

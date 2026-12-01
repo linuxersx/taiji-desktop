@@ -83,6 +83,7 @@ static int64_t g_guide_down_at = 0;
 static bool g_guide_long_fired = false;
 static bool g_select_down = false;
 static bool g_share_held = false;
+static int64_t g_shot_at;
 static bool g_share_source_grabbed = false;
 static int g_share_source_fd = -1;
 static int g_share_grab_fd = -1;
@@ -433,6 +434,7 @@ static void take_screenshot(void)
     bool sent = osd_send(msg);
     /* A new shot replaces any preview: the OSD shows the thumbnail card. */
     state_write("osd_state", sent ? "thumb" : "hidden");
+    if (sent) g_shot_at = now_ms();
     fprintf(stderr, "[taiji-hotkeyd] screenshot -> %s (osd %s)\n", line,
             sent ? "shown" : "unavailable");
 }
@@ -441,8 +443,9 @@ static void capture_press(void)
 {
     char st[32] = "hidden";
     state_read("osd_state", st, sizeof(st));
-    if (strcmp(st, "thumb") == 0) {
-        /* Second press opens the preview.  The layer-shell OSD cannot take
+    if (strcmp(st, "thumb") == 0 && g_shot_at &&
+        now_ms() - g_shot_at <= 3000) {
+        /* Second press within the thumbnail's 3 s lifetime opens the preview.  The layer-shell OSD cannot take
          * controller input, so the interactive delete/keep preview lives in
          * Taiji; the OSD card remains the visual fallback while Taiji comes
          * forward. */
@@ -482,6 +485,15 @@ static void trigger_brightness_request(int delta)
         close(fd);
     }
     fprintf(stderr, "[taiji-hotkeyd] capture brightness %+d%% -> %s\n", delta, path);
+}
+
+static void share_watchdog(void)
+{
+    if (g_share_held && g_share_down_at &&
+        now_ms() - g_share_down_at > 5000) {
+        fprintf(stderr, "[taiji-hotkeyd] share grab watchdog release\n");
+        release_share();
+    }
 }
 
 static void handle_event(const struct input_event *ev, const Device *d)
@@ -570,6 +582,8 @@ static void handle_event(const struct input_event *ev, const Device *d)
     }
 
     if (ev->code == KEY_POWER) {
+        /* The power menu must never inherit a held share/capture grab. */
+        if (g_share_held) release_share();
         if (ev->value == 1) {
             g_power_down_at = now_ms();
             g_power_long_fired = false;
@@ -661,6 +675,7 @@ int main(void)
             n++;
         }
 
+        share_watchdog();
         int rc = poll(pfds, (nfds_t)n, 100);
         if (rc > 0) {
             for (int i = 0; i < n; i++) {

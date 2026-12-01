@@ -55,6 +55,11 @@ typedef struct {
     int store_pkg_type;  /* 0 pacman, 1 flatpak */
     int store_pacman_source;
     int store_flatpak_source;
+    bool freq_persist;
+    char freq_limits[1024]; /* policy0=1800000;gpu=587000000 */
+    bool fan_persist;
+    bool fan_auto;
+    int fan_percent;        /* 5..100 */
 } Config;
 
 void config_init(Config *c);

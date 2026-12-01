@@ -15,6 +15,9 @@ enum {
     ICON_SEARCH,
     ICON_WIFI,
     ICON_BATTERY,
+    ICON_BLUETOOTH,
+    ICON_SLASH,
+    ICON_SPEAKER,
     ICON_COUNT
 };
 

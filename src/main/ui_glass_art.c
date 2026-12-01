@@ -348,6 +348,30 @@ static void icon_draw(Mask *m, int id, float k)
             mask_fill_roundrect(m, K(4.8f), K(10.4f), K(7.4f), K(4.2f), K(1.0f));
             break;
         }
+        case ICON_BLUETOOTH: {
+            /* Bluetooth rune: vertical stem with the two crossing strokes. */
+            mask_line(m, K(12.0f), K(2.6f), K(12.0f), K(21.4f), w);
+            mask_line(m, K(12.0f), K(2.6f), K(18.2f), K(8.0f), w);
+            mask_line(m, K(18.2f), K(8.0f), K(5.8f), K(16.0f), w);
+            mask_line(m, K(12.0f), K(21.4f), K(18.2f), K(16.0f), w);
+            mask_line(m, K(18.2f), K(16.0f), K(5.8f), K(8.0f), w);
+            break;
+        }
+        case ICON_SLASH: {
+            /* Disabled/off overlay: one diagonal stroke across the glyph. */
+            mask_line(m, K(4.2f), K(19.8f), K(19.8f), K(4.2f), w * 1.15f);
+            break;
+        }
+        case ICON_SPEAKER: {
+            /* Speaker body + two sound waves opening to the right. */
+            float body[] = {K(3.0f), K(9.0f), K(7.4f), K(9.0f), K(12.2f),
+                            K(4.6f), K(12.2f), K(19.4f), K(7.4f), K(15.0f),
+                            K(3.0f), K(15.0f)};
+            mask_poly(m, body, 6, w, true);
+            mask_arc(m, K(13.0f), K(12.0f), K(4.2f), -0.95f, 0.95f, w);
+            mask_arc(m, K(13.0f), K(12.0f), K(7.6f), -0.95f, 0.95f, w);
+            break;
+        }
         default: break;
     }
 #undef K

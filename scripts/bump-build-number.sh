@@ -6,6 +6,8 @@ FILE="$ROOT/BUILD_NUMBER"
 [ -f "$FILE" ] || echo 1 > "$FILE"
 N=$(cat "$FILE" 2>/dev/null || echo 0)
 case "$N" in (*[!0-9]*|'') N=0 ;; esac
+# Strip leading zeros so 051 is decimal 51, not octal 41.
+N="${N#0}"; [ -n "$N" ] || N=0
 N=$((N + 1))
 # Keep the 001-style zero padding: 001 -> 002 -> ... -> 999.
 printf '%03d\n' "$N" > "$FILE"

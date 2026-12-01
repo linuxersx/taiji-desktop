@@ -227,6 +227,23 @@ char *read_file(const char *path, size_t *out_len)
     return data;
 }
 
+bool hwctl_write(const char *path, const char *value)
+{
+    if (!path || !value) return false;
+    const char *env = getenv("TAIJI_HWCTL");
+    const char *helper = (env && *env) ? env : "/usr/libexec/taiji/taiji-hwctl";
+    if (access(helper, X_OK) != 0) return false;
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        execl(helper, helper, "write", path, value, (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return false;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
 bool write_file_atomic(const char *path, const char *data, size_t len)
 {
     char *dir = path_dirname_dup(path);

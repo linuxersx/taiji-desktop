@@ -52,6 +52,11 @@ void config_init(Config *c)
     c->store_pkg_type = 0;
     c->store_pacman_source = 1;
     c->store_flatpak_source = 1;
+    c->freq_persist = false;
+    c->freq_limits[0] = '\0';
+    c->fan_persist = false;
+    c->fan_auto = false;
+    c->fan_percent = 30;
     const char *low = getenv("TAIJI_LOW_POWER");
     if (low && *low) c->low_power = (low[0] == '1');
     c->last_platform = xstrdup("all");
@@ -281,6 +286,15 @@ void config_load(Config *c)
             if (c->max_paused_apps < 1) c->max_paused_apps = 1;
             if (c->max_paused_apps > 6) c->max_paused_apps = 6;
         }
+        else if (strcmp(key, "freq_persist") == 0) c->freq_persist = atoi(val) != 0;
+        else if (strcmp(key, "freq_limits") == 0) snprintf(c->freq_limits, sizeof(c->freq_limits), "%s", val);
+        else if (strcmp(key, "fan_persist") == 0) c->fan_persist = atoi(val) != 0;
+        else if (strcmp(key, "fan_auto") == 0) c->fan_auto = atoi(val) != 0;
+        else if (strcmp(key, "fan_percent") == 0) {
+            c->fan_percent = atoi(val);
+            if (c->fan_percent < 5) c->fan_percent = 5;
+            if (c->fan_percent > 100) c->fan_percent = 100;
+        }
         else if (strncmp(key, "command.", 8) == 0) {
             char *cmd = unescape_field(val);
             config_set_command(c, key + 8, cmd);
@@ -343,6 +357,11 @@ void config_save(const Config *c)
     APPEND("store_pkg_type=%d\n", c->store_pkg_type);
     APPEND("store_pacman_source=%d\n", c->store_pacman_source);
     APPEND("store_flatpak_source=%d\n", c->store_flatpak_source);
+    APPEND("freq_persist=%d\n", c->freq_persist ? 1 : 0);
+    if (c->freq_limits[0]) APPEND("freq_limits=%s\n", c->freq_limits);
+    APPEND("fan_persist=%d\n", c->fan_persist ? 1 : 0);
+    APPEND("fan_auto=%d\n", c->fan_auto ? 1 : 0);
+    APPEND("fan_percent=%d\n", c->fan_percent);
     if (c->media_dir && *c->media_dir) APPEND("media_dir=%s\n", c->media_dir);
     for (int i = 0; i < c->root_count; i++) APPEND("root=%s\n", c->roots[i]);
     for (int i = 0; i < c->command_count; i++) {

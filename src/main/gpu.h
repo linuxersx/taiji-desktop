@@ -32,6 +32,24 @@ typedef struct {
     int orig_min_level;
     int orig_max_level;
     int max_level;
+
+    /* MediaTek GED boost/ceiling levels */
+    char mtk_boost_path[512];
+    char mtk_upbound_path[512];
+    int mtk_levels;
+    int mtk_orig_boost;
+    int mtk_orig_upbound;
+
+    /* Direct maximum-frequency control */
+    bool freq_control;
+    bool freq_is_level;
+    int freq_count;
+    long freqs[32];
+    long max_freq;
+    long cur_freq;
+    int freq_max_index;
+    int freq_orig_index;
+    long freq_default_max;
 } GpuState;
 
 void gpu_init(GpuState *out);
@@ -41,5 +59,12 @@ const char *gpu_mode_label(int mode);
 const char *gpu_mode_hint(int mode);
 int gpu_mode_count(const GpuState *state);
 int gpu_mode_at(const GpuState *state, int index);
+bool gpu_has_freq_control(const GpuState *state);
+bool gpu_freq_is_level(const GpuState *state);
+int gpu_freq_count(const GpuState *state);
+long gpu_freq_at(const GpuState *state, int index);
+int gpu_freq_current_index(const GpuState *state);
+bool gpu_set_max_freq(GpuState *state, int index, char *error, size_t error_size);
+bool gpu_restore_max_freq(GpuState *state, char *error, size_t error_size);
 
 #endif

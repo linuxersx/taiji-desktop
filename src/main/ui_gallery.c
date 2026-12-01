@@ -50,6 +50,8 @@ static char g_sel_paths[GAL_MAX][PATH_MAX];
 static int g_sel_count;
 static lv_obj_t *g_confirm_overlay;
 static lv_obj_t *g_viewer_overlay;
+static lv_obj_t *g_view_buttons[2];
+static lv_obj_t *g_view_labels[2];
 static time_t g_dir_mtime;
 static int64_t g_last_scan_ms;
 
@@ -338,8 +340,31 @@ static void tile_click_cb(lv_event_t *e)
 
 /* ── build ─────────────────────────────────────────────────────────────── */
 
+static void viewer_refresh(void)
+{
+    for (int i = 0; i < 2; ++i) {
+        lv_obj_t *b = g_view_buttons[i];
+        lv_obj_t *l = g_view_labels[i];
+        if (!b || !lv_obj_is_valid(b)) continue;
+        bool on = (g_view_action == i);
+        lv_obj_set_style_border_width(b, on ? 2 : 1, 0);
+        lv_obj_set_style_border_color(b, lv_color_hex(
+            on ? (i == 0 ? PAL.danger : PAL.accent) : PAL.border), 0);
+        lv_obj_set_style_border_opa(b, on ? 230 : 110, 0);
+        if (l && lv_obj_is_valid(l)) {
+            lv_obj_set_style_text_color(l, lv_color_hex(
+                on ? (i == 0 ? PAL.danger : PAL.accent) : PAL.text2), 0);
+        }
+    }
+    lv_obj_t *active = g_view_buttons[g_view_action ? 1 : 0];
+    if (active && lv_obj_is_valid(active)) ui_focus_rainbow_animate(active);
+    lv_refr_now(NULL);
+}
+
 static void build_viewer(App *app, lv_obj_t *parent, int w, int h)
 {
+    g_view_buttons[0] = g_view_buttons[1] = NULL;
+    g_view_labels[0] = g_view_labels[1] = NULL;
     (void)parent;
     (void)w;
     (void)h;
@@ -421,10 +446,13 @@ static void build_viewer(App *app, lv_obj_t *parent, int w, int h)
     int bx2 = (card_w - total) / 2;
     int by2 = card_h - pad - btn_h;
     const char *labels[2] = { "删除", "保存" };
+    lv_obj_t *btns[2] = { NULL, NULL };
     for (int i = 0; i < 2; i++) {
         int x = bx2 + i * (bw2 + gap);
         bool on = (g_view_action == i);
         lv_obj_t *b = ui_glass_chip(card, x, by2, bw2, btn_h, on);
+        btns[i] = b;
+        g_view_buttons[i] = b;
         lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_style_border_width(b, on ? 2 : 1, 0);
         lv_obj_set_style_border_color(b, lv_color_hex(
@@ -434,12 +462,16 @@ static void build_viewer(App *app, lv_obj_t *parent, int w, int h)
                             LV_EVENT_CLICKED, app);
         lv_obj_t *l = lv_label_create(b);
         lv_obj_remove_style_all(l);
+        g_view_labels[i] = l;
         lv_label_set_text(l, tr(labels[i]));
         lv_obj_set_style_text_font(l, FONT_MD, 0);
         lv_obj_set_style_text_color(l, lv_color_hex(
             on ? (i == 0 ? PAL.danger : PAL.accent) : PAL.text2), 0);
         lv_obj_center(l);
     }
+    /* The presenter focuses the 删除/保存 chip, not the gallery tile behind
+     * the preview. */
+    ui_focus_rainbow_animate(btns[g_view_action ? 1 : 0]);
 }
 
 static void build_delete_confirm(App *app, lv_obj_t *parent, int w, int h)
@@ -554,6 +586,8 @@ static int visible_count(void)
 
 static void gallery_build_content_inner(App *app)
 {
+    g_viewer_overlay = NULL;
+    g_confirm_overlay = NULL;
     lv_obj_t *root = app->ui.root;
     UiLayout *L = &app->layout;
 
@@ -800,7 +834,7 @@ void gallery_input(App *app, InputAction action)
             app_rebuild(app);
         } else if (action == IN_LEFT || action == IN_RIGHT) {
             g_view_action = g_view_action == 0 ? 1 : 0;
-            app_rebuild(app);
+            viewer_refresh();
         } else if (action == IN_CONFIRM || action == IN_PAD_CONFIRM ||
                    action == IN_A) {
             viewer_activate(app);
