@@ -1,0 +1,254 @@
+#!/bin/sh
+# taiji-wm - compositor-neutral window-management helper.
+#
+# Backend detection order (fixed):
+#   1. TAIJI_COMPOSITOR_SOCKET valid  -> taiji-compositor control socket
+#   2. SWAYSOCK valid                 -> swaymsg
+#   3. otherwise                      -> no-op
+#
+# Stable CLI:
+#   taiji-wm backend
+#   taiji-wm workspace NAME
+#   taiji-wm focus next|CON_ID|APP_ID
+#   taiji-wm fullscreen on|off
+#   taiji-wm query focused
+#   taiji-wm get_tree
+#   taiji-wm get_outputs [-r]
+#   taiji-wm set-output-scale SCALE
+#   taiji-wm launch CMD...
+#   taiji-wm compat ...     (internal swaymsg-compatible bridge)
+set -u
+
+WM_CTL="${TAIJI_COMPOSITOR_CTL:-}"
+find_ctl() {
+	if [ -n "$WM_CTL" ] && [ -x "$WM_CTL" ]; then
+		return 0
+	fi
+	for p in /usr/libexec/taiji/taiji-compositor-ctl \
+		/usr/bin/taiji-compositor-ctl /tmp/taiji-compositor-ctl; do
+		if [ -x "$p" ]; then
+			WM_CTL="$p"
+			return 0
+		fi
+	done
+	return 1
+}
+
+detect_backend() {
+	if [ -n "${TAIJI_COMPOSITOR_SOCKET:-}" ] &&
+	   [ -S "$TAIJI_COMPOSITOR_SOCKET" ] && find_ctl; then
+		printf 'custom\n'
+		return 0
+	fi
+	if [ -n "${SWAYSOCK:-}" ] && [ -S "$SWAYSOCK" ] &&
+	   command -v swaymsg >/dev/null 2>&1; then
+		printf 'sway\n'
+		return 0
+	fi
+	if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+		for s in "$XDG_RUNTIME_DIR"/sway-ipc.*; do
+			[ -S "$s" ] || continue
+			SWAYSOCK="$s"
+			export SWAYSOCK
+			printf 'sway\n'
+			return 0
+		done
+	fi
+	printf 'none\n'
+}
+
+BACKEND="$(detect_backend)"
+[ "$BACKEND" = custom ] && find_ctl
+CTL_SOCKET="${TAIJI_COMPOSITOR_SOCKET:-${XDG_RUNTIME_DIR:-/tmp}/taiji-compositor.sock}"
+
+ctl() {
+	"$WM_CTL" --socket "$CTL_SOCKET" "$@"
+}
+
+swaymsg_q() {
+	swaymsg "$@" >/dev/null 2>&1
+}
+
+cmd="${1:-}"
+[ "$#" -gt 0 ] && shift
+
+case "$cmd" in
+	backend)
+		printf '%s\n' "$BACKEND"
+		exit 0
+		;;
+	workspace)
+		ws="${1:-taiji}"
+		if [ "$BACKEND" = custom ]; then
+			# Taiji task workspaces use taiji-app-N names; the custom
+			# compositor has one app workspace for all of them.
+			case "$ws" in
+				taiji|app|taiji-transition) ;;
+				*) ws=app ;;
+			esac
+			ctl workspace "$ws"
+			exit $?
+		fi
+		[ "$BACKEND" = sway ] && { swaymsg_q workspace "$ws"; exit $?; }
+		exit 0
+		;;
+	focus)
+		target="${1:-next}"
+		case "$target" in
+			con_id=*) target="${target#con_id=}" ;;
+			app_id=*) target="${target#app_id=}" ;;
+			class=*) target="${target#class=}" ;;
+		esac
+		if [ "$BACKEND" = custom ]; then
+			ctl focus "$target"
+			exit $?
+		fi
+		if [ "$BACKEND" = sway ]; then
+			case "$target" in
+				next) swaymsg_q focus next ;;
+				taiji) swaymsg_q '[app_id=taiji]' focus ||
+					swaymsg_q '[class=taiji]' focus ;;
+				*[!0-9]*) swaymsg_q "[app_id=$target]" focus ||
+					swaymsg_q "[class=$target]" focus ;;
+				*) swaymsg_q "[con_id=$target]" focus ;;
+			esac
+			exit $?
+		fi
+		exit 0
+		;;
+	fullscreen)
+		state="${1:-on}"
+		case "$state" in
+			on|enable|true) on=1 ;;
+			*) on=0 ;;
+		esac
+		[ "$BACKEND" = custom ] && {
+			if [ "$on" = 1 ]; then ctl fullscreen focused on; else
+				ctl fullscreen focused off; fi
+			exit $?
+		}
+		[ "$BACKEND" = sway ] && {
+			if [ "$on" = 1 ]; then swaymsg_q fullscreen enable; else
+				swaymsg_q fullscreen disable; fi
+			exit $?
+		}
+		exit 0
+		;;
+	query)
+		what="${1:-focused}"
+		if [ "$what" != focused ]; then
+			exit 2
+		fi
+		if [ "$BACKEND" = custom ]; then
+			ctl query focused
+			exit $?
+		fi
+		if [ "$BACKEND" = sway ] && command -v jq >/dev/null 2>&1; then
+			tree="$(swaymsg -t get_tree 2>/dev/null || true)"
+			printf '%s\n' "$tree" | jq -r '
+				.. | objects | select(.focused? == true and .pid? != null)
+				| "ok focused=1 app_id=\(.app_id // "") title=\"\(.name // "")\" pid=\(.pid) workspace=\(.workspace // "?") x=\(.rect.x // 0) y=\(.rect.y // 0) width=\(.rect.width // 0) height=\(.rect.height // 0) fullscreen=\(if .fullscreen then 1 else 0 end)"' \
+				2>/dev/null | head -n 1
+			exit 0
+		fi
+		printf 'ok focused=none\n'
+		exit 0
+		;;
+	get_tree)
+		[ "$BACKEND" = custom ] && { ctl get_tree; exit $?; }
+		[ "$BACKEND" = sway ] && { swaymsg -t get_tree 2>/dev/null; exit 0; }
+		printf '{"type":"root","nodes":[]}\n'
+		exit 0
+		;;
+	get_outputs)
+		[ "$BACKEND" = custom ] && { ctl get_outputs; exit $?; }
+		[ "$BACKEND" = sway ] && { swaymsg -t get_outputs -r 2>/dev/null; exit 0; }
+		printf '[]\n'
+		exit 0
+		;;
+	set-output-transform)
+		transform="${1:-auto}"
+		[ "$BACKEND" = custom ] && {
+			ctl set-output-transform "$transform"
+			exit $?
+		}
+		if [ "$BACKEND" = sway ] && command -v jq >/dev/null 2>&1; then
+			json="$(swaymsg -t get_outputs -r 2>/dev/null || true)"
+			name="$(printf '%s' "$json" | jq -r '([.[] | select(.focused == true)][0] // .[0]).name // empty' 2>/dev/null)"
+			case "$transform" in
+				left) transform=90 ;;
+				right) transform=270 ;;
+				upside-down) transform=180 ;;
+				auto) transform=normal ;;
+			esac
+			[ -n "$name" ] && { swaymsg_q output "$name" transform "$transform"; exit $?; }
+		fi
+		exit 0
+		;;
+	set-output-scale)
+		scale="${1:-1.0}"
+		[ "$BACKEND" = custom ] && { ctl set-output-scale "$scale"; exit $?; }
+		if [ "$BACKEND" = sway ] && command -v jq >/dev/null 2>&1; then
+			json="$(swaymsg -t get_outputs -r 2>/dev/null || true)"
+			name="$(printf '%s' "$json" | jq -r '([.[] | select(.focused == true)][0] // .[0]).name // empty' 2>/dev/null)"
+			if [ -n "$name" ]; then
+				swaymsg_q output "$name" scale "$scale"
+				exit $?
+			fi
+		fi
+		exit 0
+		;;
+	launch)
+		[ "$#" -eq 0 ] && exit 2
+		setsid "$@" < /dev/null > /dev/null 2>&1 &
+		printf '%s\n' "$!"
+		exit 0
+		;;
+	compat)
+		# Translate the small swaymsg subset used by Taiji's helpers.
+		while [ "$#" -gt 0 ]; do
+			case "$1" in
+				-s) shift 2 ;;
+				-r|--raw|-q|--quiet) shift ;;
+				*) break ;;
+			esac
+		done
+		[ "$#" -gt 0 ] || exit 2
+		case "$1" in
+			-t)
+				shift
+				case "${1:-}" in
+					get_tree) exec "$0" get_tree ;;
+					get_outputs) exec "$0" get_outputs ;;
+					get_workspaces)
+						printf '[{"name":"taiji","focused":true}]\n'; exit 0 ;;
+				esac
+				;;
+			workspace) shift; exec "$0" workspace "${1:-taiji}" ;;
+			fullscreen) exec "$0" fullscreen "${2:-enable}" ;;
+			focus) exec "$0" focus next ;;
+			output)
+				if [ "${3:-}" = scale ]; then
+					exec "$0" set-output-scale "${4:-1.0}"
+				fi
+				;;
+			reload|kill|nop) printf 'ok\n'; exit 0 ;;
+			'['*']')
+				criteria="$1"; shift
+				case "$criteria" in
+					'[con_id='*) id=${criteria#\[con_id=}; id=${id%\]};
+						[ "${1:-}" = focus ] && exec "$0" focus "$id" ;;
+					'[app_id='*) id=${criteria#\[app_id=}; id=${id%\]};
+						[ "${1:-}" = focus ] && exec "$0" focus "$id" ;;
+					'[class='*) id=${criteria#\[class=}; id=${id%\]};
+						[ "${1:-}" = focus ] && exec "$0" focus "$id" ;;
+				esac
+				;;
+		esac
+		exit 1
+		;;
+	*)
+		echo "taiji-wm: usage: $0 backend|workspace|focus|fullscreen|query|get_tree|get_outputs|set-output-scale|launch|compat ..." >&2
+		exit 2
+		;;
+esac

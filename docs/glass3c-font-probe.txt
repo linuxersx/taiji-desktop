@@ -1,0 +1,45 @@
+# TGD_FONT_PROBE=2 output, TAIJI_WINDOW=1920x1080
+# before: TGD_CJK_XSTRETCH=1
+# after : automatic
+
+[font-metrics] px=32 upem=1000 ascender=880 descender=-120 U+8FD9 adv=765 lsb=49 bbox=(49,-104,717,814) ink_w_em=0.6680 x_stretch=1.347 line_h=32 base_line=3
+
+=== BEFORE (TGD_CJK_XSTRETCH=1) ===
+[font-probe2] font=0xaaaabe6eccd0 line_h=32 sample="这是一个玻璃面板中的文本编辑区。"
+[font-probe2]  0 U+8FD9 box_w=23 adv_w=26 ofs_x=1 ofs_y=-4 acc=0
+[font-probe2]  1 U+662F box_w=23 adv_w=26 ofs_x=1 ofs_y=-4 acc=26
+[font-probe2]  2 U+4E00 box_w=23 adv_w=26 ofs_x=1 ofs_y=11 acc=52
+[font-probe2]  3 U+4E2A box_w=23 adv_w=26 ofs_x=1 ofs_y=-4 acc=78
+[font-probe2]  4 U+73BB box_w=23 adv_w=26 ofs_x=1 ofs_y=-4 acc=104
+[font-probe2]  5 U+7483 box_w=23 adv_w=26 ofs_x=1 ofs_y=-4 acc=130
+[font-probe2]  6 U+9762 box_w=23 adv_w=26 ofs_x=1 ofs_y=-4 acc=156
+[font-probe2]  7 U+677F box_w=23 adv_w=26 ofs_x=1 ofs_y=-4 acc=182
+[font-probe2]  8 U+4E2D box_w=23 adv_w=26 ofs_x=1 ofs_y=-4 acc=208
+[font-probe2]  9 U+7684 box_w=23 adv_w=26 ofs_x=1 ofs_y=-4 acc=234
+[font-probe2] 10 U+6587 box_w=24 adv_w=27 ofs_x=1 ofs_y=-4 acc=260
+[font-probe2] 11 U+672C box_w=23 adv_w=26 ofs_x=1 ofs_y=-4 acc=287
+[font-probe2] 12 U+7F16 box_w=23 adv_w=26 ofs_x=1 ofs_y=-4 acc=313
+[font-probe2] 13 U+8F91 box_w=23 adv_w=26 ofs_x=1 ofs_y=-4 acc=339
+[font-probe2] 14 U+533A box_w=23 adv_w=26 ofs_x=1 ofs_y=-4 acc=365
+[font-probe2] 15 U+3002 box_w=7 adv_w=24 ofs_x=1 ofs_y=-4 acc=391
+[font-probe2] glyphs=16 sum_adv_w=415 txt_w=415 letter_space=0 line_h=32
+
+=== AFTER (automatic) ===
+[font-probe2] font=0xaaab0cbaec50 line_h=32 sample="这是一个玻璃面板中的文本编辑区。"
+[font-probe2]  0 U+8FD9 box_w=30 adv_w=33 ofs_x=2 ofs_y=-4 acc=0
+[font-probe2]  1 U+662F box_w=30 adv_w=33 ofs_x=2 ofs_y=-4 acc=33
+[font-probe2]  2 U+4E00 box_w=30 adv_w=33 ofs_x=2 ofs_y=11 acc=66
+[font-probe2]  3 U+4E2A box_w=30 adv_w=33 ofs_x=2 ofs_y=-4 acc=99
+[font-probe2]  4 U+73BB box_w=30 adv_w=33 ofs_x=2 ofs_y=-4 acc=132
+[font-probe2]  5 U+7483 box_w=30 adv_w=33 ofs_x=2 ofs_y=-4 acc=165
+[font-probe2]  6 U+9762 box_w=30 adv_w=33 ofs_x=2 ofs_y=-4 acc=198
+[font-probe2]  7 U+677F box_w=30 adv_w=33 ofs_x=2 ofs_y=-4 acc=231
+[font-probe2]  8 U+4E2D box_w=30 adv_w=33 ofs_x=2 ofs_y=-4 acc=264
+[font-probe2]  9 U+7684 box_w=30 adv_w=33 ofs_x=2 ofs_y=-4 acc=297
+[font-probe2] 10 U+6587 box_w=31 adv_w=34 ofs_x=2 ofs_y=-4 acc=330
+[font-probe2] 11 U+672C box_w=30 adv_w=33 ofs_x=2 ofs_y=-4 acc=364
+[font-probe2] 12 U+7F16 box_w=30 adv_w=33 ofs_x=2 ofs_y=-4 acc=397
+[font-probe2] 13 U+8F91 box_w=30 adv_w=33 ofs_x=2 ofs_y=-4 acc=430
+[font-probe2] 14 U+533A box_w=30 adv_w=33 ofs_x=2 ofs_y=-4 acc=463
+[font-probe2] 15 U+3002 box_w=7 adv_w=24 ofs_x=1 ofs_y=-4 acc=496
+[font-probe2] glyphs=16 sum_adv_w=520 txt_w=520 letter_space=0 line_h=32

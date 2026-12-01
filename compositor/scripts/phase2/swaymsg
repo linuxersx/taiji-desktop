@@ -1,0 +1,95 @@
+#!/bin/sh
+# Test-only swaymsg compatibility shim.
+#
+# Taiji's installed overview/return/capture/scale helpers probe for a sway IPC
+# socket and then call swaymsg. In a nested taiji-compositor session we provide
+# a dummy $XDG_RUNTIME_DIR/sway-ipc.* socket (so capability checks pass) and put
+# this shim first in PATH. It translates the small swaymsg subset those scripts
+# use onto taiji-compositor-ctl. It never talks to the real sway session.
+set -u
+
+CTL="${TAIJI_COMPOSITOR_CTL:-/tmp/taiji-compositor-ctl}"
+SOCKET="${TAIJI_COMPOSITOR_SOCKET:-${XDG_RUNTIME_DIR:-/tmp}/taiji-compositor.sock}"
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-s) shift 2 ;;
+		-r|--raw|-q|--quiet) shift ;;
+		*) break ;;
+	esac
+done
+
+run_ctl() {
+	"$CTL" --socket "$SOCKET" "$@"
+}
+
+if [ $# -eq 0 ]; then
+	exit 2
+fi
+
+case "$1" in
+	-t)
+		shift
+		case "${1:-}" in
+			get_tree) exec "$CTL" --socket "$SOCKET" get_tree ;;
+			get_outputs) exec "$CTL" --socket "$SOCKET" get_outputs ;;
+			get_workspaces)
+				printf '[{"name":"taiji","focused":true},{"name":"app","focused":false},{"name":"taiji-transition","focused":false}]\n'
+				exit 0
+				;;
+			get_version)
+				printf '{"major":1,"minor":0,"variant":"taiji-compositor"}\n'
+				exit 0
+				;;
+		esac
+		;;
+	workspace)
+		run_ctl workspace "${2:-taiji}"
+		exit $?
+		;;
+	output)
+		# output NAME scale FACTOR
+		if [ "${3:-}" = "scale" ] && [ -n "${4:-}" ]; then
+			run_ctl set-output-scale "$4"
+			exit $?
+		fi
+		;;
+	fullscreen)
+		case "${2:-enable}" in
+			enable|on) run_ctl fullscreen focused on ;;
+			disable|off|none) run_ctl fullscreen focused off ;;
+		esac
+		exit $?
+		;;
+	focus)
+		run_ctl focus next
+		exit $?
+		;;
+	reload|kill|nop)
+		printf 'ok\n'
+		exit 0
+		;;
+	'['*']' )
+		criteria="$1"
+		shift
+		case "$criteria" in
+			'[con_id='*)
+				id=${criteria#\[con_id=}
+				id=${id%\]}
+				if [ "${1:-}" = "focus" ]; then
+					run_ctl focus "$id"
+					exit $?
+				fi
+				;;
+			'[app_id=taiji]'|'[class=taiji]')
+				if [ "${1:-}" = "focus" ]; then
+					run_ctl focus taiji
+					exit $?
+				fi
+				;;
+		esac
+		;;
+esac
+
+echo "swaymsg-shim: unsupported: $*" >&2
+exit 1

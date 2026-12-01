@@ -1,0 +1,133 @@
+#!/bin/sh
+# Run Taiji and handle the optional handoff exit code.
+set -u
+
+# A dying/restarting child must never take the supervisor with it.  SIGHUP in
+# particular can be sent to the whole process group during an app/compositor
+# teardown; ignoring it keeps the kiosk loop alive so it can relaunch Taiji.
+trap '' HUP
+
+TAIJI_BIN="${TAIJI_BIN:-/usr/bin/taiji}"
+PENDING="${XDG_RUNTIME_DIR:-/tmp}/taiji/handoff"
+LOG_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/taiji"
+mkdir -p "$LOG_DIR" "${XDG_RUNTIME_DIR:-/tmp}/taiji" 2>/dev/null || true
+
+STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/taiji"
+SCALE_ENV="$STATE_DIR/scale"
+[ -f "$SCALE_ENV" ] && . "$SCALE_ENV"
+SCALE_HELPER="${TAIJI_SCALE_HELPER:-/usr/libexec/taiji/taiji-scale}"
+
+# Taiji renders natively at the panel resolution; apps switch the output
+# scale themselves when they start.
+[ -x "$SCALE_HELPER" ] && "$SCALE_HELPER" taiji >/dev/null 2>&1 || true
+
+# Wayland is the default client backend for the Wayland kiosk session.
+# Keep the choice local to Taiji: exporting SDL_VIDEODRIVER here would leak
+# into every app launched by taiji-run-app and force a backend onto programs
+# that need SDL to fall back (xemu's Wayland backend fails on some devices).
+TAIJI_VIDEO_DRIVER=""
+if [ "${TAIJI_SESSION_MODE:-}" = "wayland" ] && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    TAIJI_VIDEO_DRIVER="${SDL_VIDEODRIVER:-wayland}"
+fi
+unset SDL_VIDEODRIVER
+
+# Volume OSD that can sit above fullscreen windows (layer-shell on Wayland,
+# override-redirect on X11).
+OSD="${TAIJI_OSD:-/usr/libexec/taiji/taiji-osd}"
+if [ -x "$OSD" ]; then
+    (
+        while :; do
+            "$OSD" >>"$LOG_DIR/osd.log" 2>&1
+            sleep 1
+        done
+    ) &
+fi
+
+# Optional background music app. It runs on the music workspace and is not
+# killed when the foreground app changes.
+if [ -n "${TAIJI_BACKGROUND_CMD:-}" ] && [ "${TAIJI_BACKGROUND_STARTED:-0}" != "1" ]; then
+    TAIJI_BACKGROUND_STARTED=1
+    export TAIJI_BACKGROUND_STARTED
+    "$(dirname "$0")/taiji-run-background" music "$TAIJI_BACKGROUND_CMD" >/dev/null 2>&1 &
+    sleep 1
+fi
+
+RESUME_FILE="${XDG_RUNTIME_DIR:-/tmp}/taiji/resume_screen"
+if [ -f "$RESUME_FILE" ]; then
+    export TAIJI_START_SCREEN="$(cat "$RESUME_FILE" 2>/dev/null || echo apps)"
+fi
+
+
+# The renderer default is opengles2 in config (and in main.c when unset).
+# Do not force SDL_RENDER_DRIVER here: the in-app renderer setting must keep
+# working.  Only use the environment when the caller explicitly sets it.
+
+# Start the persistent input-method/keyboard daemon with the session.
+OSK_DAEMON="${ARMDECK_OSK_DAEMON:-/usr/bin/armdeck-oskd}"
+OSK_INPUT="${ARMDECK_OSK_INPUT:-/usr/bin/armdeck-osk-input}"
+if [ -x "$OSK_DAEMON" ] || [ -x "$OSK_INPUT" ]; then
+    systemctl --user import-environment WAYLAND_DISPLAY XDG_SESSION_ID XDG_RUNTIME_DIR >/dev/null 2>&1 || true
+    # Restart, not start: a service left over from a previous session may
+    # still have the old WAYLAND_DISPLAY/XDG_SESSION_ID and then cannot
+    # connect to Wayland (or looks at the wrong OSK socket).
+    if ! systemctl --user restart armdeck-oskd.service armdeck-osk-input.service >>"$LOG_DIR/armdeck-osk-daemon.log" 2>&1; then
+        [ -x "$OSK_DAEMON" ] && "$OSK_DAEMON" >>"$LOG_DIR/armdeck-osk-daemon.log" 2>&1 &
+        [ -x "$OSK_INPUT" ] && "$OSK_INPUT" >>"$LOG_DIR/armdeck-osk-daemon.log" 2>&1 &
+    fi
+fi
+
+WAYLAND_FALLBACK_TRIED=0
+CRASH_STREAK=0
+while :; do
+    START=$(date +%s 2>/dev/null || echo 0)
+    if [ -n "$TAIJI_VIDEO_DRIVER" ]; then
+        SDL_VIDEODRIVER="$TAIJI_VIDEO_DRIVER" "$TAIJI_BIN" --kiosk \
+            >>"$LOG_DIR/session.log" 2>&1
+    else
+        "$TAIJI_BIN" --kiosk >>"$LOG_DIR/session.log" 2>&1
+    fi
+    CODE=$?
+    END=$(date +%s 2>/dev/null || echo 0)
+    ELAPSED=$((END - START))
+    [ -x "$SCALE_HELPER" ] && "$SCALE_HELPER" taiji >/dev/null 2>&1 || true
+
+    # A clean exit is a deliberate shutdown (or the display manager ending the
+    # session).  Everything else, including SIGKILL (137), must restart the
+    # kiosk: the loop used to exit with the child's status, which is why a
+    # killed Taiji sometimes left the device with no UI at all.
+    if [ "$CODE" -eq 0 ]; then
+        exit 0
+    fi
+
+    if [ "$CODE" -eq 77 ] && [ -f "$PENDING" ]; then
+        /bin/sh "$PENDING" >>"$LOG_DIR/handoff.log" 2>&1 || true
+        rm -f "$PENDING"
+        CRASH_STREAK=0
+        continue
+    fi
+    # If the Wayland backend fails during early initialization, retry once
+    # through XWayland so a transient compositor/EGL failure cannot leave a
+    # permanently black kiosk session.
+    if [ "$CODE" -ne 77 ] && [ "$ELAPSED" -lt 5 ] &&
+       [ "$TAIJI_VIDEO_DRIVER" = "wayland" ] && [ "$WAYLAND_FALLBACK_TRIED" = "0" ]; then
+        WAYLAND_FALLBACK_TRIED=1
+        TAIJI_VIDEO_DRIVER=x11
+        echo "[taiji-session-loop] Wayland backend failed (code $CODE); retrying with XWayland" >>"$LOG_DIR/session.log"
+        continue
+    fi
+
+    # Restart on every non-zero exit.  A fast crash loop would otherwise spin
+    # the CPU and flood the log, so back off briefly; a long healthy run resets
+    # the streak.
+    if [ "$ELAPSED" -lt 2 ]; then
+        CRASH_STREAK=$((CRASH_STREAK + 1))
+    else
+        CRASH_STREAK=0
+    fi
+    echo "[taiji-session-loop] Taiji exited with code $CODE after ${ELAPSED}s; restarting" >>"$LOG_DIR/session.log"
+    if [ "$CRASH_STREAK" -gt 5 ]; then
+        sleep 5
+    else
+        sleep 1
+    fi
+done

@@ -1,0 +1,190 @@
+#!/bin/sh
+# Zoom the selected task card up to full screen (GPU OSD), then switch to the
+# app/home behind the full-screen capture and drop the OSD in one frame.
+set -u
+
+STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/taiji"
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || printf '.')
+. "$SELF_DIR/taiji-task-lib" 2>/dev/null || . /usr/libexec/taiji/taiji-task-lib
+SCALE_HELPER="${TAIJI_SCALE_HELPER:-$SELF_DIR/taiji-scale}"
+[ -x "$SCALE_HELPER" ] || SCALE_HELPER="/usr/libexec/taiji/taiji-scale"
+
+TASK_OPEN="$STATE_DIR/task_open"
+PPM="$STATE_DIR/task-zoom-$$.ppm"
+KIND=""; APP_ID=""; FRAME=""; RECT=""
+ZOOMED=0
+SWITCHED=0
+
+sway_socket() {
+    if [ -n "${SWAYSOCK:-}" ] && [ -S "$SWAYSOCK" ]; then
+        printf '%s\n' "$SWAYSOCK"
+        return 0
+    fi
+    [ -n "${XDG_RUNTIME_DIR:-}" ] || return 1
+    for s in "$XDG_RUNTIME_DIR"/sway-ipc.*; do
+        [ -S "$s" ] || continue
+        printf '%s\n' "$s"
+        return 0
+    done
+    return 1
+}
+
+SOCK="$(sway_socket || true)"
+
+osd_msg() {
+    [ -n "${XDG_RUNTIME_DIR:-}" ] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 - "$XDG_RUNTIME_DIR/taiji/osd.sock" "$1" <<'PY' 2>/dev/null
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+s.sendto(sys.argv[2].encode(), sys.argv[1])
+PY
+}
+
+finish_switch() {
+    [ "$SWITCHED" = 1 ] && return 0
+    SWITCHED=1
+    if [ "$KIND" = "app" ]; then
+        taiji_lookup_window >/dev/null 2>&1 || true
+        write_request task_open_switch
+        k=0
+        while [ "$k" -lt 40 ]; do
+            [ -f "$STATE_DIR/task_open_switch_ready" ] && break
+            sleep 0.02
+            k=$((k + 1))
+        done
+        # Wait until the resume helper actually owns the foreground again.
+        k=0
+        while [ "$k" -lt 60 ]; do
+            [ "$(sed -n 's/^foreground=//p' "$STATE_DIR/state" 2>/dev/null)" = "app" ] && break
+            sleep 0.02
+            k=$((k + 1))
+        done
+        sleep 0.15
+    else
+        taiji_lookup_window >/dev/null 2>&1 || true
+        write_request close_overview_request
+        k=0
+        while [ "$k" -lt 40 ]; do
+            [ -f "$STATE_DIR/overview_close_ready" ] && break
+            sleep 0.02
+            k=$((k + 1))
+        done
+        if [ -f "$STATE_DIR/output_scaled" ]; then
+            [ -x "$SCALE_HELPER" ] && "$SCALE_HELPER" taiji >/dev/null 2>&1 || true
+            sleep 0.08
+        fi
+        write_request render_overview_home
+        k=0
+        while [ "$k" -lt 60 ]; do
+            [ -f "$STATE_DIR/overview_home_ready" ] && break
+            sleep 0.03
+            k=$((k + 1))
+        done
+    fi
+}
+
+cleanup() {
+    if [ "$SWITCHED" = 0 ]; then
+        # A dying helper must not leave the overview in limbo.
+        finish_switch
+    fi
+    if [ "$ZOOMED" = 1 ]; then
+        osd_msg coverhide
+        ZOOMED=0
+    fi
+    rm -f "$PPM" "$PPM.tmp.$$" "$TASK_OPEN" \
+          "$STATE_DIR/task_open_switch_ready" \
+          "$STATE_DIR/overview_close_ready" \
+          "$STATE_DIR/overview_home_ready" 2>/dev/null || true
+}
+trap 'cleanup' EXIT
+trap 'cleanup; exit 0' INT TERM HUP
+
+if [ -f "$TASK_OPEN" ]; then
+    while IFS='=' read -r k v; do
+        case "$k" in
+            kind) KIND="$v" ;;
+            id) APP_ID="$v" ;;
+            frame) FRAME="$v" ;;
+            rect) RECT="$v" ;;
+        esac
+    done < "$TASK_OPEN"
+fi
+[ -n "$KIND" ] || KIND="taiji"
+if [ -z "$FRAME" ] || [ ! -f "$FRAME" ]; then
+    finish_switch
+    exit 0
+fi
+
+# Card rect in Taiji's render pixels -> OSD logical pixels.
+X=0; Y=0; W=0; H=0; R=0; SW=0; SH=0
+if [ -n "$RECT" ]; then
+    # shellcheck disable=SC2086
+    set -- $RECT
+    X=${1:-0}; Y=${2:-0}; W=${3:-0}; H=${4:-0}; R=${5:-0}; SW=${6:-0}; SH=${7:-0}
+fi
+
+OUT_W=0; OUT_H=0
+if [ -n "$SOCK" ]; then
+    _oout=$(SWAYSOCK="$SOCK" swaymsg -s "$SOCK" -t get_outputs -r 2>/dev/null || true)
+else
+    _oout=$(swaymsg -t get_outputs -r 2>/dev/null || true)
+fi
+_orect=$(printf '%s\n' "$_oout" | jq -r '
+    ([.[] | select(.focused == true)][0] // .[0])
+    | "\(.rect.x // 0) \(.rect.y // 0) \(.rect.width // 0) \(.rect.height // 0)"' \
+    2>/dev/null | head -n 1)
+if [ -n "$_orect" ]; then
+    set -- $_orect
+    OX=${1:-0}; OY=${2:-0}; OUT_W=${3:-0}; OUT_H=${4:-0}
+else
+    OX=0; OY=0
+fi
+
+# Capture the overview itself as the backdrop.
+if command -v grim >/dev/null 2>&1 && [ "${OUT_W:-0}" -gt 0 ] 2>/dev/null; then
+    if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+        for w in "$XDG_RUNTIME_DIR"/wayland-*; do
+            [ -S "$w" ] || continue
+            case "$w" in *.lock) continue ;; esac
+            WAYLAND_DISPLAY=${w##*/}
+            export WAYLAND_DISPLAY
+            break
+        done
+    fi
+    if grim -s 1.0 -g "$OX,$OY ${OUT_W}x${OUT_H}" -t ppm "$PPM.tmp.$$" 2>/dev/null && \
+       [ -s "$PPM.tmp.$$" ]; then
+        chmod 600 "$PPM.tmp.$$" 2>/dev/null || true
+        mv -f "$PPM.tmp.$$" "$PPM" 2>/dev/null || true
+    fi
+    rm -f "$PPM.tmp.$$" 2>/dev/null || true
+fi
+
+if [ -f "$PPM" ] && [ "$W" -gt 0 ] 2>/dev/null && [ "$SW" -gt 0 ] 2>/dev/null; then
+    _x=$(awk -v v="$X" -v o="$OUT_W" -v s="$SW" 'BEGIN{printf "%d", v*o/s+0.5}')
+    _y=$(awk -v v="$Y" -v o="$OUT_H" -v s="$SH" 'BEGIN{printf "%d", v*o/s+0.5}')
+    _w=$(awk -v v="$W" -v o="$OUT_W" -v s="$SW" 'BEGIN{printf "%d", v*o/s+0.5}')
+    _h=$(awk -v v="$H" -v o="$OUT_H" -v s="$SH" 'BEGIN{printf "%d", v*o/s+0.5}')
+    _r=$(awk -v v="$R" -v o="$OUT_W" -v s="$SW" 'BEGIN{printf "%d", v*o/s+0.5}')
+    [ "$_r" -lt 1 ] 2>/dev/null && _r=1
+    printf 'zoom_setup\n' > "$STATE_DIR/osd_state" 2>/dev/null || true
+    osd_msg "zoom $PPM $FRAME $_x $_y $_w $_h $_r 300"
+    ZOOMED=1
+    k=0
+    while [ "$k" -lt 100 ]; do
+        [ "$(cat "$STATE_DIR/osd_state" 2>/dev/null)" = "zoom_full" ] && break
+        sleep 0.02
+        k=$((k + 1))
+    done
+fi
+
+finish_switch
+sleep 0.03
+if [ "$ZOOMED" = 1 ]; then
+    osd_msg coverhide
+    ZOOMED=0
+fi
+rm -f "$PPM" "$TASK_OPEN" "$STATE_DIR/task_open_switch_ready" \
+      "$STATE_DIR/overview_close_ready" "$STATE_DIR/overview_home_ready" 2>/dev/null || true
+exit 0

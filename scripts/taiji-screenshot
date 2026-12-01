@@ -1,0 +1,84 @@
+#!/bin/sh
+# Take a full-screen screenshot from the controller capture button.
+#
+# Output:
+#   $XDG_PICTURES_DIR/Screenshots/YYYYMMDD-HHMMSS.png   (or ~/Pictures/Screenshots)
+#   $XDG_RUNTIME_DIR/taiji/thumbs/shot-<stamp>.png      (gallery/OSD thumbnail)
+#   $XDG_RUNTIME_DIR/taiji/last_shot                    ("<png>\t<thumb>\t<stamp>")
+#
+# Wayland -> grim.  Fallback -> /dev/fb0 through taiji-fbcap (BMP).
+set -u
+
+STATE="${XDG_RUNTIME_DIR:-/tmp}/taiji"
+THUMB_DIR="$STATE/thumbs"
+LOG_DIR="$STATE/logs"
+mkdir -p "$THUMB_DIR" "$LOG_DIR" 2>/dev/null || true
+chmod 700 "$STATE" "$THUMB_DIR" "$LOG_DIR" 2>/dev/null || true
+LOG="$LOG_DIR/screenshot.log"
+
+log() {
+    printf '[%s] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*" >>"$LOG" 2>/dev/null || true
+}
+
+PICTURES="${XDG_PICTURES_DIR:-}"
+if [ -z "$PICTURES" ] || [ ! -d "$PICTURES" ]; then
+    if command -v xdg-user-dir >/dev/null 2>&1; then
+        PICTURES="$(xdg-user-dir PICTURES 2>/dev/null || true)"
+    fi
+fi
+if [ -z "$PICTURES" ] || [ "$PICTURES" = "$HOME" ]; then
+    PICTURES="$HOME/Pictures"
+fi
+OUT_DIR="$PICTURES/Screenshots"
+mkdir -p "$OUT_DIR" 2>/dev/null || OUT_DIR="$STATE/shots"
+mkdir -p "$OUT_DIR" 2>/dev/null || true
+
+STAMP="$(date +%Y%m%d-%H%M%S 2>/dev/null || echo shot)"
+PNG="$OUT_DIR/$STAMP.png"
+N=1
+while [ -e "$PNG" ]; do
+    PNG="$OUT_DIR/$STAMP-$N.png"
+    N=$((N + 1))
+    [ "$N" -gt 50 ] && break
+done
+
+OK=0
+if command -v grim >/dev/null 2>&1; then
+    if grim "$PNG" 2>>"$LOG" && [ -s "$PNG" ]; then
+        OK=1
+        log "grim ok -> $PNG"
+    else
+        log "grim failed"
+    fi
+fi
+
+if [ "$OK" = 0 ]; then
+    FBCAP="${TAIJI_FBCAP:-/usr/libexec/taiji/taiji-fbcap}"
+    [ -x "$FBCAP" ] || FBCAP="$(command -v taiji-fbcap 2>/dev/null || true)"
+    BMP="$STATE/shot-$STAMP.bmp"
+    if [ -n "$FBCAP" ] && "$FBCAP" "$BMP" 1920 >>"$LOG" 2>&1 && [ -s "$BMP" ]; then
+        PNG="$BMP"
+        OK=1
+        log "fbcap ok -> $BMP"
+    fi
+fi
+
+if [ "$OK" = 0 ]; then
+    log "no capture backend succeeded"
+    exit 1
+fi
+
+THUMB="$THUMB_DIR/shot-$STAMP.png"
+if command -v ffmpeg >/dev/null 2>&1; then
+    if ! ffmpeg -y -loglevel error -i "$PNG" -vf "scale='min(480,iw)':-2" "$THUMB" >>"$LOG" 2>&1; then
+        THUMB="$PNG"
+        log "thumbnail failed, using full image"
+    fi
+else
+    THUMB="$PNG"
+    log "ffmpeg missing, using full image as thumbnail"
+fi
+
+printf '%s\t%s\t%s\n' "$PNG" "$THUMB" "$STAMP" > "$STATE/last_shot"
+printf '%s\n' "$PNG"
+exit 0

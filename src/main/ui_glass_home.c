@@ -1,0 +1,1850 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Game desktop layout: sidebar / header / cover grid / platform chips /
+ * action bar. All geometry is derived from the current W x H; the 2048x1152
+ * mock only defines the proportions.
+ */
+#include "app.h"
+#include "ui.h"
+#include "theme.h"
+#include "ui_glass_backdrop.h"
+#include "ui_glass_art.h"
+#include "ui_glass_components.h"
+#include "util.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+/* The ported app's theme exposes FONT_*; keep the prototype's short names. */
+#define F_XS FONT_XS
+#define F_SM FONT_SM
+#define F_MD FONT_MD
+#define F_LG FONT_LG
+#define F_XL FONT_XL
+#define F_XXL FONT_XXL
+#define F_HERO FONT_HERO
+#define F_HDR FONT_MD
+
+static const char *SIDE_LABELS[] = {
+    "游戏库", "应用库", "收藏", "截图", "应用商店", "文件管理", "设置",
+};
+#define SIDE_COUNT ((int)(sizeof(SIDE_LABELS) / sizeof(SIDE_LABELS[0])))
+
+static const int SIDE_ICONS[] = {
+    ICON_HOME, ICON_BAG, ICON_HEART, ICON_CAMERA, ICON_BAG, ICON_FOLDER, ICON_GEAR,
+};
+
+static int W, H;
+static float FS; /* one ui scale for fonts, icons and small paddings */
+static bool COMPACT;
+static lv_obj_t *ROOT;
+
+static App *g_app;
+/* The active main-menu entry (for the focus frame while previewing pages). */
+static lv_obj_t *g_side_focus_obj;
+/* Last resolved action-bar rect (theme slot), shared with the framed pages. */
+static int g_bar_rect[4];
+static const char *g_frame_title;
+static int text_width(lv_obj_t *parent, const char *text, const lv_font_t *font);
+static int text_width_ls(const char *text, const lv_font_t *font, int ls);
+void ui_glass_home_activate_side(App *app, int index);
+
+static int g_bg_w = -1, g_bg_h = -1;
+static uint32_t g_last_bg, g_last_bgb;
+static int g_cover_w = -1, g_cover_h = -1;
+
+static int px(float v) { return (int)(v + 0.5f); }
+static int clamp_i(int v, int a, int b) { return v < a ? a : (v > b ? b : v); }
+static int min_i(int a, int b) { return a < b ? a : b; }
+static float clamp_f(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }
+
+/* ───────────────────────── object helpers ───────────────────────── */
+
+static lv_obj_t *plain(lv_obj_t *parent, int x, int y, int w, int h, int r, uint32_t c)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_radius(o, r, 0);
+    lv_obj_set_style_bg_color(o, lv_color_hex(c), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    return o;
+}
+
+static lv_obj_t *circle(lv_obj_t *parent, int x, int y, int d, uint32_t c)
+{
+    return plain(parent, x, y, d, d, d / 2, c);
+}
+
+static lv_obj_t *label_raw(lv_obj_t *parent, const char *text,
+                           const lv_font_t *font, uint32_t color, lv_opa_t opa,
+                           int x, int y, int w, int h, lv_text_align_t align,
+                           int ls)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_remove_style_all(l);
+    lv_label_set_text(l, text);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_obj_set_style_text_opa(l, opa, 0);
+    lv_obj_set_style_text_align(l, align, 0);
+    lv_obj_set_style_text_letter_space(l, ls, 0);
+    int lh = font ? font->line_height : h;
+    if (h > lh && lh > 0) {
+        y += (h - lh) / 2;
+        h = lh;
+    }
+    lv_obj_set_pos(l, x, y);
+    lv_obj_set_size(l, w, h);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_SCROLLABLE);
+    return l;
+}
+
+/* Crisp duplicate of white text over the photo: no blur, just a 1-2px
+ * offset copy in dark translucent ink. */
+static void text_shadow(lv_obj_t *parent, const char *text,
+                        const lv_font_t *font, int x, int y, int w, int h,
+                        lv_text_align_t align, int ls, int dy)
+{
+    lv_obj_t *sh = label_raw(parent, text, font, 0xFF1B2A45, 90, x, y + dy, w, h,
+                             align, ls);
+    lv_obj_add_flag(sh, LV_OBJ_FLAG_IGNORE_LAYOUT);
+}
+
+static void icon_look(lv_obj_t *img, uint32_t color, lv_opa_t opa,
+                      bool recolor);
+static lv_obj_t *icon_shadowed(lv_obj_t *parent, int x, int y, int size,
+                               int id, uint32_t color, lv_opa_t opa,
+                               bool recolor);
+
+/* ── adaptive label colour (vibrancy) ─────────────────────────────── */
+
+typedef struct {
+    uint32_t color;
+    bool light_text;
+    bool shadow;
+    uint32_t sh_color;
+    lv_opa_t sh_opa;
+} LabelStyle;
+
+static float srgb_rel(int v)
+{
+    float c = (float)v / 255.0f;
+    return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
+}
+
+static float col_rel(uint32_t c)
+{
+    return 0.2126f * srgb_rel((int)((c >> 16) & 0xFF)) +
+           0.7152f * srgb_rel((int)((c >> 8) & 0xFF)) +
+           0.0722f * srgb_rel((int)(c & 0xFF));
+}
+
+static float contrast_ratio(float a, float b)
+{
+    float hi = a > b ? a : b;
+    float lo = a > b ? b : a;
+    return (hi + 0.05f) / (lo + 0.05f);
+}
+
+static LabelStyle style_for_luma(int luma)
+{
+    LabelStyle st;
+    /* Text colour comes from the active palette (dark ink on 纸白, light ink
+     * on the dark presets); the wallpaper itself is generated from PAL too,
+     * so PAL.text always contrasts. */
+    const uint32_t DARK = PAL.text;
+    const uint32_t WHITE = PAL.text;
+    float bg = srgb_rel(luma);
+    float rd = col_rel(DARK);
+    float rw = col_rel(WHITE);
+    float cd = contrast_ratio(bg, rd);
+    float cw = contrast_ratio(bg, rw);
+    bool dark;
+    if (luma >= 150) dark = true;
+    else if (luma < 100) dark = false;
+    else dark = cd >= cw;
+    st.color = dark ? DARK : WHITE;
+    st.light_text = !dark;
+    st.shadow = !dark || luma < 150;
+    st.sh_color = PAL.is_light ? 0xFFFFFFFF : 0xFF000000;
+    st.sh_opa = dark ? 80 : 90;
+    return st;
+}
+
+static lv_obj_t *adaptive_label(lv_obj_t *parent, const char *text,
+                                const lv_font_t *font, int x, int y, int w,
+                                int h, lv_text_align_t align, int ls,
+                                int luma, lv_opa_t opa)
+{
+    LabelStyle st = style_for_luma(luma);
+    if (st.shadow) {
+        lv_obj_t *sh = label_raw(parent, text, font, st.sh_color, st.sh_opa,
+                                 x, y + 1, w, h, align, ls);
+        /* Flex rows (platform chips) would otherwise put the shadow copy in
+         * the flow next to the real label. */
+        lv_obj_add_flag(sh, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    }
+    return label_raw(parent, text, font, st.color, opa, x, y, w, h, align, ls);
+}
+
+static void adaptive_icon(lv_obj_t *parent, int x, int y, int size, int id,
+                          int luma)
+{
+    LabelStyle st = style_for_luma(luma);
+    if (st.light_text) {
+        icon_shadowed(parent, x, y, size, id, 0xFFFFFFFF, 255, false);
+    } else {
+        lv_obj_t *im = art_icon(parent, size, id);
+        if (im) {
+            lv_obj_set_pos(im, x, y);
+            icon_look(im, 0xFF1E2C47, 255, true);
+        }
+    }
+}
+
+static lv_obj_t *glass(lv_obj_t *parent, int x, int y, int w, int h, int r,
+                       int tint, int kind)
+{
+    return backdrop_glass(parent, x, y, w, h, r, tint, kind);
+}
+
+static void icon_look(lv_obj_t *img, uint32_t color, lv_opa_t opa, bool recolor)
+{
+    lv_obj_set_style_image_opa(img, opa, 0);
+    if (recolor) {
+        lv_obj_set_style_image_recolor(img, lv_color_hex(color), 0);
+        lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
+    }
+}
+
+/* Icon with a soft dark drop shadow underneath. */
+static lv_obj_t *icon_shadowed(lv_obj_t *parent, int x, int y, int size, int id,
+                               uint32_t color, lv_opa_t opa, bool recolor)
+{
+    lv_obj_t *sh = art_icon(parent, size, id);
+    if (sh) {
+        lv_obj_set_pos(sh, x, y + (int)(FS + 0.5f));
+        lv_obj_set_style_image_recolor(sh, lv_color_hex(0xFF1A2740), 0);
+        lv_obj_set_style_image_recolor_opa(sh, LV_OPA_COVER, 0);
+        lv_obj_set_style_image_opa(sh, 70, 0);
+    }
+    lv_obj_t *img = art_icon(parent, size, id);
+    if (!img) return NULL;
+    lv_obj_set_pos(img, x, y);
+    icon_look(img, color, opa, recolor);
+    return img;
+}
+
+/* ───────────────────────── layout metrics ───────────────────────── */
+
+typedef struct {
+    int pad;
+    int side_x, side_w, side_top, side_h, side_r;
+    int item_x, item_w, item_h, item_pitch, item_first_y, item_r;
+    int main_x, main_w;
+    int header_y, header_h;
+    int grid_y, card_w, card_h, card_gap, card_r;
+    int caption_gap, caption_h, row_pitch;
+    int bar_x, bar_y, bar_w, bar_h, bar_r;
+    int chip_y, chip_h;
+    int cols, rows;
+} Layout;
+
+static Layout L;
+
+/* Independent component rectangles. A theme can move each one; auto slots
+ * take the largest remaining free area. */
+typedef struct { int x, y, w, h; bool hidden; SlotAnchor anchor; } Rect;
+static Rect R_title, R_search, R_status, R_sidebar, R_grid, R_chips, R_bar;
+/* Status cluster labels, kept for the once-a-second refresh. */
+static lv_obj_t *g_st_clock, *g_st_conn, *g_st_batt;
+static Rect R_def_title, R_def_search, R_def_status, R_def_sidebar,
+    R_def_grid, R_def_chips, R_def_bar;
+
+static void compute_layout(void)
+{
+    const ThemeStyle *ts = theme_style();
+    const ShapeStyle *sh = &ts->shape;
+
+    float zoom = 1.0f;
+    if (g_app) {
+        zoom = (float)app_effective_ui_scale(g_app) / 150.0f;
+        if (zoom < 0.60f) zoom = 0.60f;
+        if (zoom > 2.0f) zoom = 2.0f;
+    }
+    /* Element sizes are the 100 % design multiplied by the user zoom.  W/H
+     * stay the physical panel size, so the layout reflows into fewer columns
+     * instead of the zoom being cancelled by a shrunken logical surface. */
+#define Z(v) clamp_i((int)lroundf((float)(v) * zoom), 1, 100000)
+    float base_sc = fmaxf((float)H / 1080.0f, 0.60f);
+    float sc = base_sc * zoom;
+
+    COMPACT = (H < (ts->responsive.compact_below_h > 0
+                        ? ts->responsive.compact_below_h : 720));
+    if (W < ts->responsive.min_width) W = ts->responsive.min_width;
+    if (H < ts->responsive.min_height) H = ts->responsive.min_height;
+
+    L.pad = clamp_i((int)lroundf(sh->pad * sc), COMPACT ? 6 : 10, 72);
+    L.side_r = clamp_i((int)(sh->radius_panel * (float)H), 8, 40);
+    L.main_x = L.pad;
+    L.main_w = W - L.pad * 2;
+    L.header_y = L.pad;
+    L.header_h = Z(clamp_i(px(H * 0.0760f), COMPACT ? 28 : 34, 84));
+    L.grid_y = L.pad + L.header_h + Z(clamp_i(px(H * 0.0300f), 4, 34));
+    L.card_r = clamp_i((int)(sh->radius_panel * (float)H), 6, 30);
+
+    L.bar_h = COMPACT ? Z(clamp_i(px(H * 0.090f), 34, 64))
+                      : Z(clamp_i(px(H * 0.0747f), 44, 112));
+    if (ts->comp.bar_h > 0.001f)
+        L.bar_h = Z(clamp_i(px(H * ts->comp.bar_h), 30, 160));
+    L.bar_y = H - L.bar_h - Z(clamp_i(px(H * 0.0208f), 3, 22));
+    L.bar_x = L.pad;
+    L.bar_w = W - 2 * L.pad;
+    L.bar_r = (int)((float)L.bar_h * sh->radius_pill);
+
+    L.chip_h = COMPACT ? Z(clamp_i(px(H * 0.030f), 14, 26))
+                       : Z(clamp_i(px(H * 0.0260f), 14, 34));
+    if (ts->comp.chip_h > 0.001f)
+        L.chip_h = Z(clamp_i(px(H * ts->comp.chip_h), 12, 56));
+    /* The chip rail uses F_SM; on 3:2/4:3 screens that font was taller than
+     * the old height and the labels were clipped at the bottom. */
+    if (FONT_SM) {
+        int fh = lv_font_get_line_height(FONT_SM) + 2;
+        if (fh > L.chip_h) L.chip_h = fh;
+    }
+    /* Breathing room between the content band and the bottom bar: the glass
+     * panel's drop shadow is ~26 px and used to be covered by the bar. */
+    L.chip_y = L.bar_y - L.chip_h - Z(clamp_i(px(H * 0.0280f), 6, 40));
+
+    /* Sidebar: icon rail in the compact tier, labelled panel otherwise. */
+    if (COMPACT) {
+        L.side_x = L.pad;
+        L.side_w = Z(clamp_i((int)(0.10f * (float)H), 44, 72));
+        L.side_top = L.pad;
+        L.side_h = H - L.pad * 2;
+        L.item_h = L.side_w - clamp_i(L.pad, 4, 12);
+        L.item_x = L.side_x + (L.side_w - L.item_h) / 2;
+        L.item_w = L.item_h;
+        L.item_first_y = L.side_top + clamp_i(L.pad, 4, 12);
+        L.item_pitch = L.item_h + Z(clamp_i(px(H * 0.012f), 3, 10));
+    } else {
+        L.side_x = L.pad;
+        L.side_w = Z(clamp_i((int)((float)W * sh->sidebar_ratio),
+                             sh->sidebar_min_px, sh->sidebar_max_px));
+        L.side_top = L.grid_y;
+        L.side_h = (L.chip_y + L.chip_h) - L.grid_y;
+        L.item_h = Z(clamp_i(px(H * 0.0781f), 56, 96));
+        if (ts->comp.item_h > 0.001f)
+            L.item_h = Z(clamp_i(px(H * ts->comp.item_h), 36, 140));
+        L.item_x = L.side_x + px(L.side_w * 0.0759f);
+        L.item_w = px(L.side_w * 0.8481f);
+        L.item_first_y = L.side_top + px((float)L.side_h * 0.06f);
+        /* Keep the exact 100 % gap between entries.  When the zoomed entries
+         * no longer fit, the rail scrolls; the spacing is never compressed. */
+        {
+            int item_h0 = clamp_i(px(H * 0.0781f), 56, 96);
+            if (ts->comp.item_h > 0.001f)
+                item_h0 = clamp_i(px(H * ts->comp.item_h), 36, 140);
+            int pad0 = clamp_i((int)lroundf(sh->pad * base_sc),
+                               COMPACT ? 6 : 10, 72);
+            int header0 = clamp_i(px(H * 0.0760f), COMPACT ? 28 : 34, 84);
+            int grid0 = pad0 + header0 + clamp_i(px(H * 0.0300f), 4, 34);
+            int barh0 = COMPACT ? clamp_i(px(H * 0.090f), 34, 64)
+                                : clamp_i(px(H * 0.0747f), 44, 112);
+            if (ts->comp.bar_h > 0.001f)
+                barh0 = clamp_i(px(H * ts->comp.bar_h), 30, 160);
+            int bary0 = H - barh0 - clamp_i(px(H * 0.0208f), 3, 22);
+            int chiph0 = COMPACT ? clamp_i(px(H * 0.030f), 14, 26)
+                                 : clamp_i(px(H * 0.0260f), 14, 34);
+            if (ts->comp.chip_h > 0.001f)
+                chiph0 = clamp_i(px(H * ts->comp.chip_h), 12, 56);
+            int chipy0 = bary0 - chiph0 - clamp_i(px(H * 0.0120f), 2, 14);
+            int sideh0 = (chipy0 + chiph0) - grid0;
+            int span0 = sideh0 - 2 * px((float)sideh0 * 0.06f) - item_h0;
+            int gap0 = SIDE_COUNT > 1 ? span0 / (SIDE_COUNT - 1) - item_h0 : 0;
+            if (gap0 < 0) gap0 = 0;
+            L.item_pitch = L.item_h + (int)lroundf((float)gap0 * zoom);
+            if (L.item_pitch < L.item_h) L.item_pitch = L.item_h;
+        }
+    }
+    L.item_r = L.item_h / 2;
+    L.main_x = L.side_x + L.side_w + clamp_i(L.pad / 2, 4, 24);
+    L.main_w = W - L.pad - L.main_x;
+    if (L.main_w < 80) L.main_w = 80;
+
+    int gap = Z(clamp_i(sh->gap * base_sc, 4, 28));
+    if (ts->comp.gap > 0.1f)
+        gap = Z(clamp_i((int)(ts->comp.gap * base_sc), 2, 64));
+    int min_card = Z(clamp_i((int)(sh->min_card_px * base_sc), 56, 220));
+    int cols = (L.main_w + gap) / (min_card + gap);
+    /* Aspect handling: 16:9 keeps 5 columns, 3:2 uses 4 and 4:3 uses 3 so
+     * cards stay readable instead of shrinking into truncated titles. */
+    int max_cols = COMPACT ? 3 : 5;
+    if (W < 1700 && max_cols > 4) max_cols = 4;
+    if (W < 1200 && max_cols > 3) max_cols = 3;
+    if (W < 800 && max_cols > 2) max_cols = 2;
+    if (cols < 1) cols = 1;
+    if (cols > max_cols) cols = max_cols;
+    if (ts->comp.cols > 0) {
+        cols = clamp_i(ts->comp.cols, 1, 10);
+        if (cols > max_cols) cols = max_cols;
+    }
+    /* Zoom eats columns: 100 % -> 5, 125 % -> 4, 150 % -> 3.  The cards then
+     * grow with the space and their text stays proportional. */
+    {
+        int zc = (int)lroundf((float)max_cols / zoom);
+        if (zc < 1) zc = 1;
+        if (cols > zc) cols = zc;
+    }
+    L.cols = cols;
+    L.card_gap = gap;
+    L.card_w = (L.main_w - L.card_gap * (cols - 1)) / cols;
+    L.card_h = (int)((float)L.card_w * sh->card_aspect);
+    L.caption_gap = COMPACT ? Z(2) : Z(clamp_i(px(H * 0.0156f), 3, 18));
+    L.caption_h = COMPACT ? Z(clamp_i(px(H * 0.040f), 14, 26))
+                          : Z(clamp_i(px(H * 0.0260f), 14, 32));
+    if (ts->comp.caption_scale > 0.05f)
+        L.caption_h = clamp_i((int)((float)L.caption_h * ts->comp.caption_scale), 10, 120);
+    if (ts->comp.caption_lines > 1)
+        L.caption_h = clamp_i(L.caption_h * ts->comp.caption_lines, 10, 180);
+    L.row_pitch = L.card_h + L.caption_gap + L.caption_h +
+                  Z(clamp_i(px(H * 0.0252f), 2, 32));
+
+    int avail = L.chip_y - L.grid_y - Z(clamp_i(px(H * 0.012f), 2, 14));
+    int rows = L.row_pitch > 0 ? (avail + L.caption_gap) / L.row_pitch : 1;
+    if (rows < 1) rows = 1;
+    L.rows = rows;
+#undef Z
+}
+
+/* ───────────────────────── game model ───────────────────────── */
+
+/* The platform filter follows App.desk_platform: 0 = all, 1..N = the
+ * library platform at that index - 1 (the LB/RB convention in app.c). */
+static int platform_filter(App *app)
+{
+    if (!app) return -1;
+    int dp = app->desk_platform;
+    if (dp <= 0 || dp > app->library.platform_count) return -1;
+    return dp - 1;
+}
+
+static bool game_visible(App *app, int i)
+{
+    if (!app || i < 0 || i >= app->library.game_count) return false;
+    int pf = platform_filter(app);
+    if (pf < 0) return true;
+    const char *pid = app->library.platforms[pf].id;
+    const char *gid = app->library.games[i].platform_id;
+    return pid && gid && strcmp(pid, gid) == 0;
+}
+
+static int visible_count_for(App *app)
+{
+    if (!app) return 0;
+    int n = 0;
+    for (int i = 0; i < app->library.game_count; ++i)
+        if (game_visible(app, i)) n++;
+    return n;
+}
+
+static int visible_count(void)
+{
+    return visible_count_for(g_app);
+}
+
+static Game *visible_game(App *app, int vis)
+{
+    if (!app || vis < 0) return NULL;
+    int n = 0;
+    for (int i = 0; i < app->library.game_count; ++i) {
+        if (!game_visible(app, i)) continue;
+        if (n == vis) return &app->library.games[i];
+        n++;
+    }
+    return NULL;
+}
+
+static int visible_index_to_game(App *app, int vis)
+{
+    Game *g = visible_game(app, vis);
+    if (!g) return -1;
+    return (int)(g - app->library.games);
+}
+
+static int game_to_visible_index(App *app, int gi)
+{
+    if (!app || gi < 0 || gi >= app->library.game_count) return -1;
+    int n = 0;
+    for (int i = 0; i < app->library.game_count; ++i) {
+        if (!game_visible(app, i)) continue;
+        if (i == gi) return n;
+        n++;
+    }
+    return -1;
+}
+
+static int platform_index_of(const char *id)
+{
+    if (!g_app || !id) return -1;
+    for (int i = 0; i < g_app->library.platform_count; ++i) {
+        const char *pid = g_app->library.platforms[i].id;
+        if (pid && strcmp(pid, id) == 0) return i;
+    }
+    return -1;
+}
+
+static const char *platform_display(const char *id)
+{
+    if (!id || !*id) return "";
+    if (g_app) {
+        for (int i = 0; i < g_app->library.platform_count; ++i) {
+            Platform *p = &g_app->library.platforms[i];
+            if (p->id && strcmp(p->id, id) == 0) {
+                if (p->name && p->name[0]) return p->name;
+                if (p->short_name && p->short_name[0]) return p->short_name;
+                break;
+            }
+        }
+    }
+    return id;
+}
+
+static const char *platform_chip_label(const char *id)
+{
+    if (!id || !*id) return "";
+    if (g_app) {
+        for (int i = 0; i < g_app->library.platform_count; ++i) {
+            Platform *p = &g_app->library.platforms[i];
+            if (p->id && strcmp(p->id, id) == 0) {
+                if (p->short_name && p->short_name[0]) return p->short_name;
+                if (p->name && p->name[0]) return p->name;
+                break;
+            }
+        }
+    }
+    return id;
+}
+
+static const char *game_name(const Game *g)
+{
+    return (g && g->name && g->name[0]) ? g->name : "未命名";
+}
+
+/* ───────────────────────── interactions ───────────────────────── */
+
+static void rebuild_async_cb(void *arg)
+{
+    (void)arg;
+    if (g_app) app_rebuild(g_app);
+}
+
+static void schedule_rebuild(void)
+{
+    lv_async_call(rebuild_async_cb, NULL);
+}
+
+static void on_card_clicked(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!g_app || i < 0 || i >= g_app->library.game_count) return;
+    int vis = game_to_visible_index(g_app, i);
+    if (vis >= 0) g_app->home_focus = vis;
+    g_app->desk_on_side = false;
+    /* Launch directly; rebuilding here would also delete the launch toast
+     * that app_launch_game() just posted. */
+    app_launch_game(g_app, &g_app->library.games[i]);
+}
+
+static void on_side_clicked(lv_event_t *e)
+{
+    int index = (int)(intptr_t)lv_event_get_user_data(e);
+    ui_glass_home_activate_side(g_app, index);
+    /* Touch has no D-pad focus hand-off: claim the focus frame for the entry
+     * that was tapped so the rainbow ring is visible immediately.  The next
+     * tap/click inside the page reports its own widget and takes it back. */
+    if (g_app) {
+        g_app->menu_bar_focus = false;
+        ui_focus_rainbow_animate(ui_glass_side_focus_obj());
+    }
+}
+
+static void on_chip_clicked(lv_event_t *e)
+{
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!g_app) return;
+    int pf = platform_filter(g_app);
+    g_app->desk_platform = (pf == idx) ? 0 : idx + 1;
+    g_app->home_focus = 0;
+    schedule_rebuild();
+}
+
+
+/* ───────────────────────── component slots ───────────────────────── */
+
+static void rect_defaults(void)
+{
+    int gap = clamp_i(L.pad / 2, 4, 24);
+    int title_w = text_width_ls("TAIJI GAME DESKTOP", F_LG,
+                                px(theme_style()->type.title_tracking * FS)) +
+                  px(10.0f);
+    if (title_w < (int)((float)W * 0.18f)) title_w = (int)((float)W * 0.18f);
+    if (title_w > (int)((float)W * 0.34f)) title_w = (int)((float)W * 0.34f);
+    int status_w = (int)((float)W * 0.27f);
+    R_def_title = (Rect){L.pad, L.header_y, title_w, L.header_h, false};
+    R_def_search = (Rect){L.pad + title_w + gap, L.header_y,
+                          W - L.pad - status_w - gap - (L.pad + title_w + gap),
+                          L.header_h, false};
+    R_def_status = (Rect){W - L.pad - status_w, L.header_y, status_w,
+                          L.header_h, false, SLOT_ANCHOR_RIGHT};
+    R_def_sidebar = (Rect){L.side_x, L.side_top, L.side_w, L.side_h, false};
+    R_def_grid = (Rect){L.main_x, L.grid_y, L.main_w,
+                        L.chip_y - L.grid_y, false};
+    R_def_chips = (Rect){L.main_x, L.chip_y, L.main_w, L.chip_h, false};
+    R_def_bar = (Rect){L.bar_x, L.bar_y, L.bar_w, L.bar_h, false};
+}
+
+static Rect *component_rect(const char *name)
+{
+    if (strcmp(name, "title") == 0) return &R_title;
+    if (strcmp(name, "search") == 0) return &R_search;
+    if (strcmp(name, "status") == 0) return &R_status;
+    if (strcmp(name, "sidebar") == 0) return &R_sidebar;
+    if (strcmp(name, "grid") == 0) return &R_grid;
+    if (strcmp(name, "chips") == 0) return &R_chips;
+    if (strcmp(name, "bar") == 0) return &R_bar;
+    return NULL;
+}
+
+static void reset_components(void)
+{
+    R_title = R_def_title;
+    R_search = R_def_search;
+    R_status = R_def_status;
+    R_sidebar = R_def_sidebar;
+    R_grid = R_def_grid;
+    R_chips = R_def_chips;
+    R_bar = R_def_bar;
+}
+
+static bool rect_overlaps(Rect a, Rect b)
+{
+    if (a.hidden || b.hidden) return false;
+    int x1 = a.x > b.x ? a.x : b.x;
+    int y1 = a.y > b.y ? a.y : b.y;
+    int x2 = (a.x + a.w) < (b.x + b.w) ? (a.x + a.w) : (b.x + b.w);
+    int y2 = (a.y + a.h) < (b.y + b.h) ? (a.y + a.h) : (b.y + b.h);
+    return (x2 - x1) > 4 && (y2 - y1) > 4;
+}
+
+static bool any_overlap(const char *why)
+{
+    Rect *v[] = {&R_title, &R_search, &R_status, &R_sidebar, &R_grid,
+                 &R_chips, &R_bar};
+    const char *names[] = {"title", "search", "status", "sidebar", "grid",
+                           "chips", "bar"};
+    for (size_t i = 0; i < 7; i++) {
+        for (size_t j = i + 1; j < 7; j++) {
+            if (rect_overlaps(*v[i], *v[j])) {
+                fprintf(stderr, "[layout] %s: %s overlaps %s; using default\n",
+                        why, names[i], names[j]);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* Largest axis-aligned free rectangle, cell-based (robust for arbitrary
+ * component arrangements). 8 px cells are plenty for a 640x480 minimum. */
+static void largest_free_rect(const Rect *blocked, int n, Rect *out)
+{
+    const int cell = 8;
+    int cols = (W + cell - 1) / cell;
+    int rows = (H + cell - 1) / cell;
+    if (cols <= 0 || rows <= 0) { *out = (Rect){0, 0, 0, 0, false}; return; }
+    unsigned char *freec = malloc((size_t)cols * (size_t)rows);
+    if (!freec) { *out = (Rect){0, 0, 0, 0, false}; return; }
+    memset(freec, 1, (size_t)cols * (size_t)rows);
+    for (int b = 0; b < n; b++) {
+        if (blocked[b].hidden) continue;
+        int x0 = blocked[b].x / cell, x1 = (blocked[b].x + blocked[b].w) / cell;
+        int y0 = blocked[b].y / cell, y1 = (blocked[b].y + blocked[b].h) / cell;
+        for (int y = y0; y <= y1 && y < rows; y++)
+            for (int x = x0; x <= x1 && x < cols; x++)
+                if (x >= 0 && y >= 0) freec[y * cols + x] = 0;
+    }
+    int *height = calloc((size_t)cols, sizeof(int));
+    int best = 0, bx = 0, by = 0, bw = 0, bh = 0;
+    for (int y = 0; y < rows; y++) {
+        for (int x = 0; x < cols; x++)
+            height[x] = freec[y * cols + x] ? height[x] + 1 : 0;
+        for (int x = 0; x < cols; x++) {
+            int h = height[x];
+            int minh = h;
+            for (int k = x; k >= 0 && height[k] > 0; k--) {
+                if (height[k] < minh) minh = height[k];
+                int area = minh * (x - k + 1);
+                if (area > best) {
+                    best = area;
+                    /* convert cells to px */
+                    bx = k * cell;
+                    bw = (x - k + 1) * cell;
+                    bh = minh * cell;
+                    by = (y - minh + 1) * cell;
+                }
+            }
+        }
+    }
+    free(height);
+    free(freec);
+    if (best == 0) { *out = (Rect){0, 0, 0, 0, false}; return; }
+    if (bx + bw > W) bw = W - bx;
+    if (by + bh > H) bh = H - by;
+    *out = (Rect){bx, by, bw, bh, false};
+}
+
+static void slot_to_rect(const ThemeSlot *s, Rect *r)
+{
+    int x = (int)(s->x * (float)W);
+    int y = (int)(s->y * (float)H);
+    int w = s->w > 0 ? (int)(s->w * (float)W) : r->w;
+    int h = s->h > 0 ? (int)(s->h * (float)H) : r->h;
+    int minw = s->min_w > 0 ? s->min_w : s->min_px;
+    int maxw = s->max_w > 0 ? s->max_w : s->max_px;
+    if (minw > 0 && w < minw) w = minw;
+    if (maxw > 0 && w > maxw) w = maxw;
+    if (s->min_h > 0 && h < s->min_h) h = s->min_h;
+    if (s->max_h > 0 && h > s->max_h) h = s->max_h;
+    if (s->w > 0) {
+        int boxw = (int)(s->w * (float)W);
+        if (s->anchor == SLOT_ANCHOR_CENTER) x += (boxw - w) / 2;
+        else if (s->anchor == SLOT_ANCHOR_RIGHT) x += boxw - w;
+    }
+    if (s->h > 0) {
+        int boxh = (int)(s->h * (float)H);
+        if (s->valign == SLOT_VALIGN_MIDDLE) y += (boxh - h) / 2;
+        else if (s->valign == SLOT_VALIGN_BOTTOM) y += boxh - h;
+    }
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x + w > W) w = W - x;
+    if (y + h > H) h = H - y;
+    r->x = x; r->y = y; r->w = w; r->h = h;
+    r->hidden = false;
+    r->anchor = s->anchor;
+}
+
+static void compute_cards(void)
+{
+    const ThemeStyle *ts = theme_style();
+
+    float zoom = 1.0f;
+    if (g_app) {
+        zoom = (float)app_effective_ui_scale(g_app) / 150.0f;
+        if (zoom < 0.60f) zoom = 0.60f;
+        if (zoom > 2.0f) zoom = 2.0f;
+    }
+#define CZ(v) clamp_i((int)lroundf((float)(v) * zoom), 1, 100000)
+    float base_sc = fmaxf((float)H / 1080.0f, 0.60f);
+    int gap = CZ(clamp_i(ts->shape.gap * (int)lroundf(base_sc * 100.0f) / 100, 4, 28));
+    int min_card = CZ(clamp_i((int)(ts->shape.min_card_px * base_sc), 56, 220));
+    int grid_w = L.main_w > 64 ? L.main_w : 64;
+    int cols = (grid_w + gap) / (min_card + gap);
+    int max_cols = COMPACT ? 3 : 5;
+    if (W < 1700 && max_cols > 4) max_cols = 4;
+    if (W < 1200 && max_cols > 3) max_cols = 3;
+    if (W < 800 && max_cols > 2) max_cols = 2;
+    if (cols < 1) cols = 1;
+    if (cols > max_cols) cols = max_cols;
+    if (ts->comp.cols > 0) {
+        cols = clamp_i(ts->comp.cols, 1, 10);
+        if (cols > max_cols) cols = max_cols;
+    }
+    /* Zoom eats columns: 100 % -> 5, 125 % -> 4, 150 % -> 3.  The cards then
+     * grow with the space and their text stays proportional. */
+    {
+        int zc = (int)lroundf((float)max_cols / zoom);
+        if (zc < 1) zc = 1;
+        if (cols > zc) cols = zc;
+    }
+    L.cols = cols;
+    L.card_gap = gap;
+    L.card_w = (grid_w - L.card_gap * (cols - 1)) / cols;
+    L.card_h = (int)((float)L.card_w * ts->shape.card_aspect);
+    L.caption_gap = COMPACT ? CZ(2) : CZ(clamp_i(px(H * 0.0156f), 3, 18));
+    L.caption_h = COMPACT ? CZ(clamp_i(px(H * 0.040f), 14, 26))
+                          : CZ(clamp_i(px(H * 0.0260f), 14, 32));
+    if (ts->comp.caption_scale > 0.05f)
+        L.caption_h = clamp_i((int)((float)L.caption_h * ts->comp.caption_scale), 10, 160);
+    if (ts->comp.caption_lines > 1)
+        L.caption_h = clamp_i(L.caption_h * ts->comp.caption_lines, 10, 240);
+    if (FONT_SM && lv_font_get_line_height(FONT_SM) > L.caption_h)
+        L.caption_h = lv_font_get_line_height(FONT_SM);
+    L.row_pitch = L.card_h + L.caption_gap + L.caption_h +
+                  CZ(clamp_i(px(H * 0.0252f), 2, 32));
+    int grid_bottom = R_chips.hidden ? (L.bar_y - L.pad) : L.chip_y;
+    int avail = grid_bottom - L.grid_y - CZ(clamp_i(px(H * 0.012f), 2, 14));
+    int rows = L.row_pitch > 0 ? (avail + L.caption_gap) / L.row_pitch : 1;
+    if (rows < 1) rows = 1;
+    L.rows = rows;
+#undef CZ
+}
+
+static void compute_sidebar_items(void)
+{
+    const ThemeStyle *ts = theme_style();
+    const ShapeStyle *sh = &ts->shape;
+    float zoom = 1.0f;
+    if (g_app) {
+        zoom = (float)app_effective_ui_scale(g_app) / 150.0f;
+        if (zoom < 0.60f) zoom = 0.60f;
+        if (zoom > 2.0f) zoom = 2.0f;
+    }
+    if (COMPACT) {
+        int pad = clamp_i(L.pad, 4, 12);
+        int avail = L.side_h - 2 * pad;
+        int pitch = avail / SIDE_COUNT;
+        if (pitch < 16) pitch = 16;
+        L.item_h = L.side_w - pad;
+        if (L.item_h > pitch - 3) L.item_h = pitch - 3;
+        if (L.item_h < 18) L.item_h = 18;
+        L.item_x = L.side_x + (L.side_w - L.item_h) / 2;
+        L.item_w = L.item_h;
+        L.item_first_y = L.side_top + pad;
+        L.item_pitch = pitch;
+    } else {
+        /* The rail uses the 100 % entry height and gap, both multiplied by
+         * the zoom.  If that no longer fits, the rail scrolls; the spacing is
+         * never compressed to squeeze the entries in. */
+        int item_h0 = clamp_i(px(H * 0.0781f), 44, 96);
+        L.item_h = clamp_i((int)lroundf((float)item_h0 * zoom), 1, 100000);
+        L.item_x = L.side_x + px(L.side_w * 0.0759f);
+        L.item_w = px(L.side_w * 0.8481f);
+        int pad = px((float)L.side_h * 0.06f);
+        L.item_first_y = L.side_top + pad;
+
+        float base_sc = fmaxf((float)H / 1080.0f, 0.60f);
+        int pad0 = clamp_i((int)lroundf(sh->pad * base_sc),
+                           COMPACT ? 6 : 10, 72);
+        int header0 = clamp_i(px(H * 0.0760f), COMPACT ? 28 : 34, 84);
+        int grid0 = pad0 + header0 + clamp_i(px(H * 0.0300f), 4, 34);
+        int barh0 = COMPACT ? clamp_i(px(H * 0.090f), 34, 64)
+                            : clamp_i(px(H * 0.0747f), 44, 112);
+        if (ts->comp.bar_h > 0.001f)
+            barh0 = clamp_i(px(H * ts->comp.bar_h), 30, 160);
+        int bary0 = H - barh0 - clamp_i(px(H * 0.0208f), 3, 22);
+        int chiph0 = COMPACT ? clamp_i(px(H * 0.030f), 14, 26)
+                             : clamp_i(px(H * 0.0260f), 14, 34);
+        if (ts->comp.chip_h > 0.001f)
+            chiph0 = clamp_i(px(H * ts->comp.chip_h), 12, 56);
+        int chipy0 = bary0 - chiph0 - clamp_i(px(H * 0.0120f), 2, 14);
+        int sideh0 = (chipy0 + chiph0) - grid0;
+        int span0 = sideh0 - 2 * px((float)sideh0 * 0.06f) - item_h0;
+        int gap0 = SIDE_COUNT > 1 ? span0 / (SIDE_COUNT - 1) - item_h0 : 0;
+        if (gap0 < 0) gap0 = 0;
+        L.item_pitch = L.item_h + (int)lroundf((float)gap0 * zoom);
+        if (L.item_pitch < L.item_h) L.item_pitch = L.item_h;
+    }
+    L.item_r = L.item_h / 2;
+}
+
+static void resolve_components(void)
+{
+    const ThemeStyle *ts = theme_style();
+    rect_defaults();
+    reset_components();
+
+    /* Compact defaults: rail sidebar, no title, status without connection
+     * text (build_status handles it), no chip row. */
+    if (COMPACT) {
+        R_title.hidden = true;
+        R_chips.hidden = true;
+        int rail = clamp_i((int)(0.10f * (float)H), 44, 72);
+        R_sidebar = (Rect){L.pad, L.pad, rail, H - 2 * L.pad, false};
+        R_status = (Rect){W - L.pad - (int)((float)W * 0.24f), L.header_y,
+                          (int)((float)W * 0.24f), L.header_h, false};
+        R_search = (Rect){R_sidebar.x + R_sidebar.w + clamp_i(L.pad / 2, 4, 18),
+                          L.header_y,
+                          R_status.x - clamp_i(L.pad / 2, 4, 18) -
+                              (R_sidebar.x + R_sidebar.w + clamp_i(L.pad / 2, 4, 18)),
+                          L.header_h, false};
+    }
+
+    ThemeSlot eff[THEME_MAX_SLOTS * 2];
+    int n = 0;
+    for (int i = 0; i < ts->slot_count && n < THEME_MAX_SLOTS * 2; i++)
+        eff[n++] = ts->slots[i];
+    if (COMPACT && ts->slot_compact_count > 0) {
+        for (int i = 0; i < ts->slot_compact_count; i++) {
+            int replaced = 0;
+            for (int j = 0; j < n; j++) {
+                if (strcmp(eff[j].name, ts->slots_compact[i].name) == 0) {
+                    eff[j] = ts->slots_compact[i];
+                    replaced = 1;
+                    break;
+                }
+            }
+            if (!replaced && n < THEME_MAX_SLOTS * 2) eff[n++] = ts->slots_compact[i];
+        }
+    }
+    if (n == 0) {
+        /* No slot configuration = classic auto layout. */
+        compute_sidebar_items();
+        return;
+    }
+
+    const char *auto_name[THEME_MAX_SLOTS * 2];
+    int auto_count = 0;
+    Rect blocked[THEME_MAX_SLOTS * 2];
+    int nb = 0;
+    bool used = false;
+    for (int i = 0; i < n; i++) {
+        Rect *r = component_rect(eff[i].name);
+        if (!r) continue;
+        used = true;
+        if (eff[i].hidden) {
+            r->hidden = true;
+            continue;
+        }
+        if (eff[i].is_auto) {
+            auto_name[auto_count++] = eff[i].name;
+            continue;
+        }
+        slot_to_rect(&eff[i], r);
+        if (COMPACT && r == &R_sidebar) {
+            int rail = clamp_i(r->w, 44, 72);
+            r->x += (r->w - rail) / 2;
+            r->w = rail;
+        }
+        blocked[nb++] = *r;
+    }
+    if (!used) return;
+
+    for (int i = 0; i < auto_count; i++) {
+        Rect free_r;
+        largest_free_rect(blocked, nb, &free_r);
+        Rect *r = component_rect(auto_name[i]);
+        if (!r || free_r.w <= 0 || free_r.h <= 0) continue;
+        *r = free_r;
+        blocked[nb++] = free_r;
+    }
+
+    if (any_overlap(COMPACT ? "compact slots" : "slots")) {
+        reset_components();
+        if (COMPACT) {
+            R_title.hidden = true;
+            R_chips.hidden = true;
+            int rail = clamp_i((int)(0.10f * (float)H), 44, 72);
+            R_sidebar = (Rect){L.pad, L.pad, rail, H - 2 * L.pad, false};
+        }
+        return;
+    }
+
+    /* Sync legacy metrics used by the card/sidebar/bar builders. */
+    L.side_x = R_sidebar.x; L.side_top = R_sidebar.y;
+    L.side_w = R_sidebar.w; L.side_h = R_sidebar.h;
+    L.main_x = R_grid.x; L.grid_y = R_grid.y; L.main_w = R_grid.w;
+    if (!R_chips.hidden) {
+        L.chip_y = R_chips.y; L.chip_h = R_chips.h;
+    } else {
+        L.chip_y = R_grid.y + R_grid.h; L.chip_h = 0;
+    }
+    L.bar_x = R_bar.x; L.bar_y = R_bar.y; L.bar_w = R_bar.w; L.bar_h = R_bar.h;
+    g_bar_rect[0] = L.bar_x; g_bar_rect[1] = L.bar_y;
+    g_bar_rect[2] = L.bar_w; g_bar_rect[3] = L.bar_h;
+    compute_sidebar_items();
+    L.header_y = R_search.hidden ? R_status.y : R_search.y;
+    L.header_h = R_search.hidden ? R_status.h : R_search.h;
+}
+
+void ui_glass_bar_rect(int *x, int *y, int *w, int *h)
+{
+    if (x) *x = g_bar_rect[0];
+    if (y) *y = g_bar_rect[1];
+    if (w) *w = g_bar_rect[2];
+    if (h) *h = g_bar_rect[3];
+}
+
+lv_obj_t *ui_glass_side_focus_obj(void)
+{
+    return g_side_focus_obj;
+}
+
+int ui_glass_home_side_count(void)
+{
+    return SIDE_COUNT;
+}
+
+void ui_glass_home_activate_side(App *app, int index)
+{
+    if (!app || index < 0 || index >= SIDE_COUNT) return;
+    app->desk_side = index;
+    app->desk_on_side = true;
+    /* Every entry opens the in-app page.  The legacy desktop launcher would
+     * spawn the external taiji-store / taiji-files binaries, which are not
+     * part of this build ("商店未安装"). */
+    switch (index) {
+        case 0: app_goto_screen(app, SCREEN_HOME); break;      /* 游戏库 */
+        case 1: app_goto_screen(app, SCREEN_APPS); break;      /* 应用库 */
+        case 2: app_goto_screen(app, SCREEN_FAVORITES); break; /* 收藏 */
+        case 3: app_goto_screen(app, SCREEN_GALLERY); break;   /* 截图 */
+        case 4: app_goto_screen(app, SCREEN_STORE); break;     /* 应用商店 */
+        case 5: app_goto_screen(app, SCREEN_FILES); break;     /* 文件管理 */
+        case 6: app_goto_screen(app, SCREEN_SETTINGS); break;  /* 设置 */
+        default: break;
+    }
+}
+
+/* ───────────────────────── sidebar ───────────────────────── */
+
+static void build_sidebar(void)
+{
+    g_side_focus_obj = NULL;
+    glass(ROOT, L.side_x, L.side_top, L.side_w, L.side_h, L.side_r, 36,
+          GLASS_PANEL);
+    /* The rail scrolls when the UI scale makes all entries taller than the
+     * panel; at 100 % everything fits and no scrollbar appears. */
+    lv_obj_t *rail = lv_obj_create(ROOT);
+    lv_obj_remove_style_all(rail);
+    lv_obj_set_pos(rail, L.side_x, L.side_top);
+    lv_obj_set_size(rail, L.side_w, L.side_h);
+    lv_obj_set_style_bg_opa(rail, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_all(rail, 0, 0);
+    lv_obj_set_scroll_dir(rail, LV_DIR_VER);
+    ui_scrollbar_style(rail);
+    lv_obj_add_flag(rail, LV_OBJ_FLAG_SCROLLABLE);
+
+    int icon_sz = px((float)L.item_h * 0.32f);
+    for (int i = 0; i < SIDE_COUNT; ++i) {
+        bool on = (i == g_app->desk_side);
+        int y = (L.item_first_y - L.side_top) + i * L.item_pitch;
+        int x = L.item_x - L.side_x;
+        /* Neutral fill: the selected entry is marked by the rainbow frame
+         * only, not by a colour change of the button. */
+        lv_obj_t *it = backdrop_liquid(rail, x, y, L.item_w, L.item_h,
+                                       L.item_r, false);
+        if (on) {
+            g_side_focus_obj = it;
+            /* The focus frame is reported by the page that owns the focus, not
+             * by the sidebar; HOME reports it itself at the end of its build. */
+        }
+        lv_obj_add_flag(it, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(it, on_side_clicked, LV_EVENT_CLICKED,
+                            (void *)(intptr_t)i);
+
+        int ix = COMPACT ? (L.item_w - icon_sz) / 2
+                         : px((float)L.item_w * 0.135f);
+        int iy = (L.item_h - icon_sz) / 2;
+        int lum = backdrop_surface_luma(it);
+        adaptive_icon(it, ix, iy, icon_sz, SIDE_ICONS[i], lum);
+
+        if (!COMPACT) {
+            int lx = px((float)L.item_w * 0.285f);
+            const lv_font_t *lf = L.side_w < 220 ? F_SM : F_MD;
+            adaptive_label(it, SIDE_LABELS[i], lf, lx, 0,
+                           L.item_w - lx - px(10.0f), L.item_h,
+                           LV_TEXT_ALIGN_LEFT, 0, lum, 255);
+        }
+    }
+    if (g_side_focus_obj) {
+        lv_obj_update_layout(rail);
+        ui_scroll_into_view(g_side_focus_obj, false);
+    }
+}
+
+/* ───────────────────────── header ───────────────────────── */
+
+static int text_width(lv_obj_t *parent, const char *text,
+                      const lv_font_t *font)
+{
+    (void)parent;
+    lv_obj_t *probe = lv_label_create(lv_screen_active());
+    lv_obj_remove_style_all(probe);
+    lv_obj_set_style_text_font(probe, font, 0);
+    lv_label_set_text(probe, text);
+    lv_obj_update_layout(probe);
+    int w = lv_obj_get_width(probe);
+    lv_obj_delete(probe);
+    return w;
+}
+
+static int text_width_ls(const char *text, const lv_font_t *font, int ls)
+{
+    lv_point_t sz = {0, 0};
+    lv_txt_get_size(&sz, text, font, ls, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return sz.x;
+}
+
+static lv_obj_t *hspacer(lv_obj_t *parent, int w)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_size(o, w, 1);
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE |
+                          LV_OBJ_FLAG_CLICKABLE);
+    return o;
+}
+
+static void status_add(App *app, lv_obj_t *o, int kind)
+{
+    if (!app || !o) return;
+    if (app->ui.status_item_count >= 5) return;
+    app->ui.status_items[app->ui.status_item_count] = o;
+    app->ui.status_kinds[app->ui.status_item_count] = kind;
+    app->ui.status_item_count++;
+}
+
+static lv_obj_t *status_text(lv_obj_t *parent, const char *text,
+                             const lv_font_t *font, int luma)
+{
+    int tw = text_width(parent, text, font) + 2;
+    lv_obj_t *w = lv_obj_create(parent);
+    lv_obj_remove_style_all(w);
+    lv_obj_set_size(w, tw, L.header_h);
+    lv_obj_set_style_bg_opa(w, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_radius(w, 8, 0);
+    lv_obj_remove_flag(w, LV_OBJ_FLAG_SCROLLABLE);
+    LabelStyle st = style_for_luma(luma);
+    if (st.shadow)
+        label_raw(w, text, font, st.sh_color, st.sh_opa, 0, px(1.0f * FS), tw,
+                  L.header_h, LV_TEXT_ALIGN_LEFT, 0);
+    label_raw(w, text, font, st.color, 255, 0, 0, tw, L.header_h,
+              LV_TEXT_ALIGN_LEFT, 0);
+    return w;
+}
+
+static lv_obj_t *status_icon(lv_obj_t *parent, int size, int id, int luma)
+{
+    lv_obj_t *w = lv_obj_create(parent);
+    lv_obj_remove_style_all(w);
+    lv_obj_set_size(w, size + 2, L.header_h);
+    lv_obj_set_style_bg_opa(w, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_radius(w, 8, 0);
+    lv_obj_remove_flag(w, LV_OBJ_FLAG_SCROLLABLE);
+    int y = (L.header_h - size) / 2;
+    LabelStyle st = style_for_luma(luma);
+    if (st.light_text) {
+        lv_obj_t *sh = art_icon(w, size, id);
+        if (sh) {
+            lv_obj_set_pos(sh, 0, y + px(1.0f * FS));
+            lv_obj_set_style_image_recolor(sh, lv_color_hex(0xFF000000), 0);
+            lv_obj_set_style_image_recolor_opa(sh, LV_OPA_COVER, 0);
+            lv_obj_set_style_image_opa(sh, 90, 0);
+        }
+        lv_obj_t *im = art_icon(w, size, id);
+        if (im) {
+            lv_obj_set_pos(im, 0, y);
+            icon_look(im, 0xFFF2F7FF, 255, false);
+        }
+    } else {
+        lv_obj_t *im = art_icon(w, size, id);
+        if (im) {
+            lv_obj_set_pos(im, 0, y);
+            icon_look(im, 0xFF1E2C47, 255, true);
+        }
+    }
+    return w;
+}
+
+static void build_title(Rect r)
+{
+    if (r.hidden || r.w < 24) return;
+    const ThemeStyle *ts = theme_style();
+    int title_ls = px(ts->type.title_tracking * FS);
+    const char *title = (g_frame_title && *g_frame_title) ? g_frame_title
+                                                          : "TAIJI GAME DESKTOP";
+    const lv_font_t *font = F_LG;
+    int tw = text_width_ls(title, font, title_ls);
+    if (tw > r.w) { font = F_MD; tw = text_width_ls(title, font, title_ls); }
+    if (tw > r.w) { font = F_SM; tw = text_width_ls(title, font, title_ls); }
+    int x = r.x, w = tw < r.w ? tw : r.w;
+    if (r.anchor == SLOT_ANCHOR_CENTER) x = r.x + (r.w - w) / 2;
+    else if (r.anchor == SLOT_ANCHOR_RIGHT) x = r.x + r.w - w;
+    int lum = backdrop_luma_at(x, r.y, w + 2, r.h, true);
+    adaptive_label(ROOT, title, font, x, r.y, w, r.h,
+                   r.anchor == SLOT_ANCHOR_CENTER ? LV_TEXT_ALIGN_CENTER
+                   : r.anchor == SLOT_ANCHOR_RIGHT ? LV_TEXT_ALIGN_RIGHT
+                                                   : LV_TEXT_ALIGN_LEFT,
+                   title_ls, lum, 255);
+}
+
+static void build_search(Rect r)
+{
+    if (r.hidden || r.w < 24) return;
+    int ph = min_i(r.h, clamp_i(px(H * 0.062f), 26, 60));
+    int py = r.y + (r.h - ph) / 2;
+    lv_obj_t *search = glass(ROOT, r.x, py, r.w, ph, ph / 2, 64, GLASS_PILL);
+    int mag = clamp_i(px(H * 0.022f), 11, 22);
+    int inset = px((float)ph * 0.36f);
+    int sl = backdrop_surface_luma(search);
+    adaptive_icon(search, inset, (ph - mag) / 2, mag, ICON_SEARCH, sl);
+    adaptive_label(search, "搜索游戏", F_MD, inset + mag + px(12.0f), 0,
+                   r.w - inset - mag - px(20.0f), ph,
+                   LV_TEXT_ALIGN_LEFT, 0, sl, 255);
+}
+
+static void build_status(Rect r)
+{
+    if (r.hidden || r.w < 24) return;
+    g_st_clock = g_st_conn = g_st_batt = NULL;
+
+    char clock_s[16] = "--:--";
+    time_t t = time(NULL);
+    struct tm tmv;
+    if (localtime_r(&t, &tmv)) strftime(clock_s, sizeof(clock_s), "%H:%M", &tmv);
+
+    const SystemStatus *sys = &g_app->sys;
+    char batt_s[16] = "--";
+    if (sys->battery >= 0 && sys->battery <= 100)
+        snprintf(batt_s, sizeof(batt_s), "%d%%", sys->battery);
+    const char *conn_s = NULL;
+    if (sys->wifi == 1)
+        conn_s = g_app->wifi.current_ssid[0] ? g_app->wifi.current_ssid : "已连接";
+    else if (sys->wifi == 0)
+        conn_s = "未连接";
+
+    /* Status glyphs sit next to a full-height clock label; keep them at a
+     * similar optical size (and let them grow with the UI zoom). */
+    int icon_sz = clamp_i((int)lroundf((float)px(H * 0.036f) * FS), 18, 72);
+    int gi = clamp_i(px(W * 0.0060f), 2, 10);
+    int gg = clamp_i(px(W * 0.0180f), 4, 22);
+    int tw_clock = text_width(ROOT, "88:88", F_HDR) + 2;
+    int tw_conn = conn_s ? text_width(ROOT, conn_s, F_HDR) + 2 : 0;
+    /* Narrow panels keep the battery glyph but drop the percentage so the
+     * clock + icons still fit inside the status rect (640x480 minimum). */
+    bool show_batt_pct = r.w >= 260;
+    int tw_batt = show_batt_pct ? text_width(ROOT, batt_s, F_HDR) + 2 : 0;
+    int iw = icon_sz + 2;
+
+    /* Shrink the status group until it fits the assigned rect. */
+    bool show_conn = conn_s &&
+                     r.w >= tw_clock + gg + iw + gi + tw_conn + gg + iw + gi + tw_batt &&
+                     r.w > 220;
+    int need = tw_clock + gg + iw + gi + tw_batt + (show_conn ? gg + tw_conn + gi : 0);
+    while (need > r.w && gg > 3) {
+        gg--;
+        need = tw_clock + gg + iw + gi + tw_batt + (show_conn ? gg + tw_conn + gi : 0);
+    }
+    if (need > r.w) show_conn = false;
+    need = tw_clock + gg + iw + gi + tw_batt;
+    while (need > r.w && gi > 1 && gg > 2) {
+        gi--; gg--;
+        need = tw_clock + gg + iw + gi + tw_batt;
+    }
+
+    lv_obj_t *st = lv_obj_create(ROOT);
+    lv_obj_remove_style_all(st);
+    lv_obj_set_pos(st, r.x, r.y);
+    lv_obj_set_size(st, r.w, r.h);
+    lv_obj_set_style_bg_opa(st, LV_OPA_TRANSP, 0);
+    lv_obj_set_flex_flow(st, LV_FLEX_FLOW_ROW);
+    /* The status cluster always hugs the window's right edge, whatever the
+     * theme's slot anchor says. */
+    bool align_right = r.anchor == SLOT_ANCHOR_RIGHT ||
+                       (r.x + r.w / 2 > W / 2);
+    lv_obj_set_flex_align(st,
+                          r.anchor == SLOT_ANCHOR_CENTER && !align_right
+                              ? LV_FLEX_ALIGN_CENTER
+                              : align_right ? LV_FLEX_ALIGN_END
+                                            : LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(st, 0, 0);
+    lv_obj_remove_flag(st, LV_OBJ_FLAG_SCROLLABLE);
+
+    const ComponentStyle *cs = &theme_style()->comp;
+    int stl = backdrop_luma_at(r.x, r.y, r.w, r.h, true);
+    if (cs->status_clock) {
+        lv_obj_t *w = status_text(st, clock_s, F_HDR, stl);
+        status_add(g_app, w, STATUS_CLOCK);
+        g_st_clock = lv_obj_get_child(w, -1);
+    }
+    if (cs->status_wifi) {
+        if (cs->status_clock) hspacer(st, gg);
+        lv_obj_t *w = status_icon(st, icon_sz, ICON_WIFI, stl);
+        status_add(g_app, w, STATUS_WIFI);
+        hspacer(st, gi);
+        if (show_conn) {
+            lv_obj_t *cw = status_text(st, conn_s, F_HDR, stl);
+            g_st_conn = lv_obj_get_child(cw, -1);
+            hspacer(st, gg);
+        }
+    }
+    if (cs->status_battery) {
+        lv_obj_t *w = status_icon(st, icon_sz, ICON_BATTERY, stl);
+        status_add(g_app, w, STATUS_BATTERY);
+        if (show_batt_pct) {
+            hspacer(st, gi);
+            lv_obj_t *bw = status_text(st, batt_s, F_HDR, stl);
+            g_st_batt = lv_obj_get_child(bw, -1);
+        }
+    }
+}
+
+void ui_glass_status_tick(App *app)
+{
+    if (!app) return;
+    char clock_s[16] = "--:--";
+    time_t t = time(NULL);
+    struct tm tmv;
+    if (localtime_r(&t, &tmv)) strftime(clock_s, sizeof(clock_s), "%H:%M", &tmv);
+    if (g_st_clock && lv_obj_is_valid(g_st_clock)) {
+        lv_label_set_text(g_st_clock, clock_s);
+        /* Self-heal a container measured with an older font/scale: only
+         * widen, so the right-aligned flex row keeps its position. */
+        lv_obj_t *holder = lv_obj_get_parent(g_st_clock);
+        if (holder && lv_obj_is_valid(holder)) {
+            int need = text_width(holder, clock_s, F_HDR) + 2;
+            if (lv_obj_get_width(holder) < need) lv_obj_set_width(holder, need);
+            if (lv_obj_get_width(g_st_clock) < need)
+                lv_obj_set_width(g_st_clock, need);
+        }
+    }
+    if (g_st_batt && lv_obj_is_valid(g_st_batt)) {
+        char batt_s[16] = "--";
+        if (app->sys.battery >= 0 && app->sys.battery <= 100)
+            snprintf(batt_s, sizeof(batt_s), "%d%%", app->sys.battery);
+        lv_label_set_text(g_st_batt, batt_s);
+    }
+    if (g_st_conn && lv_obj_is_valid(g_st_conn)) {
+        const char *conn_s = NULL;
+        if (app->sys.wifi == 1)
+            conn_s = app->wifi.current_ssid[0] ? app->wifi.current_ssid : "已连接";
+        else if (app->sys.wifi == 0)
+            conn_s = "未连接";
+        if (conn_s) lv_label_set_text(g_st_conn, conn_s);
+    }
+}
+
+/* ───────────────────────── cards ───────────────────────── */
+
+static void build_cards(void)
+{
+    int count = visible_count();
+    int per_page = L.cols * L.rows;
+    if (per_page < 1) per_page = 1;
+    int focus_vis = g_app->home_focus;
+    if (focus_vis < 0) focus_vis = 0;
+    if (focus_vis >= count) focus_vis = count > 0 ? count - 1 : 0;
+    int first = (focus_vis / per_page) * per_page;
+    int last = min_i(first + per_page, count);
+    int focus_game = visible_index_to_game(g_app, focus_vis);
+    int cap_y_off = L.caption_gap;
+
+    for (int vis = first; vis < last; ++vis) {
+        int i = visible_index_to_game(g_app, vis);
+        if (i < 0) continue;
+        Game *game = &g_app->library.games[i];
+        const char *name = game_name(game);
+        const char *plat = platform_display(game->platform_id);
+        int slot = vis - first;
+        int col = slot % L.cols;
+        int row = slot / L.cols;
+
+        int x = L.main_x + col * (L.card_w + L.card_gap);
+        int y = L.grid_y + row * L.row_pitch;
+
+        lv_obj_t *c = lv_obj_create(ROOT);
+        lv_obj_remove_style_all(c);
+        lv_obj_set_pos(c, x, y);
+        lv_obj_set_size(c, L.card_w, L.card_h);
+        lv_obj_set_style_radius(c, L.card_r, 0);
+        lv_obj_set_style_clip_corner(c, true, 0);
+        lv_obj_set_style_bg_color(c, lv_color_hex(0xFF101827), 0);
+        lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+        lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(c, on_card_clicked, LV_EVENT_CLICKED,
+                            (void *)(intptr_t)i);
+        lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+
+        bool sel = (i == focus_game);
+        if (sel) {
+            lv_obj_set_style_border_width(c, px(H * 0.0037f), 0);
+            lv_obj_set_style_border_color(c, lv_color_hex(PAL.accent), 0);
+            lv_obj_set_style_border_opa(c, 255, 0);
+            lv_obj_set_style_shadow_width(c, px(H * 0.0222f), 0);
+            lv_obj_set_style_shadow_color(c, lv_color_hex(PAL.accent), 0);
+            lv_obj_set_style_shadow_opa(c, 235, 0);
+            lv_obj_set_style_shadow_spread(c, px(H * 0.004f), 0);
+        } else {
+            lv_obj_set_style_border_width(c, 0, 0);
+            lv_obj_set_style_shadow_width(c, px(H * 0.022f), 0);
+            lv_obj_set_style_shadow_offset_y(c, px(H * 0.0075f), 0);
+            lv_obj_set_style_shadow_color(c, lv_color_hex(0xFF1C2C47), 0);
+            lv_obj_set_style_shadow_opa(c, 100, 0);
+        }
+
+        /* Real cover when the scanner found one; otherwise the cached
+         * generated art (8 variants keep every page inside the art cache). */
+        if (game->cover_path && game->cover_path[0] &&
+            file_exists(game->cover_path)) {
+            ui_image(c, game->cover_path, 0, 0, L.card_w, L.card_h,
+                     L.card_r, true);
+        } else {
+            art_cover(c, 0, 0, L.card_w, L.card_h, i % 8);
+        }
+
+        if (sel) {
+            lv_obj_t *rim = lv_obj_create(c);
+            lv_obj_remove_style_all(rim);
+            lv_obj_set_pos(rim, px(H * 0.004f), px(H * 0.004f));
+            lv_obj_set_size(rim, L.card_w - px(H * 0.008f),
+                            L.card_h - px(H * 0.008f));
+            lv_obj_set_style_radius(rim, L.card_r - px(H * 0.003f), 0);
+            lv_obj_set_style_bg_opa(rim, LV_OPA_TRANSP, 0);
+            lv_obj_set_style_border_width(rim, 2, 0);
+            lv_obj_set_style_border_color(rim, lv_color_hex(0xFFFFFFFF), 0);
+            lv_obj_set_style_border_opa(rim, 205, 0);
+            lv_obj_remove_flag(rim, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+            art_scrim(c, 0, px((float)L.card_h * 0.52f), L.card_w,
+                      L.card_h - px((float)L.card_h * 0.52f), 0xFF071018, 0,
+                      190);
+            /* Anchor the selected-card text to the font metrics: with a
+             * larger UI scale the line boxes grow with the glyphs instead of
+             * clipping them. */
+            {
+                int lh1 = lv_font_get_line_height(F_XXL);
+                int lh2 = plat[0] ? lv_font_get_line_height(F_SM) : 0;
+                int g2 = plat[0] ? px(3.0f * FS) : 0;
+                int ty = L.card_h - px(14.0f * FS) - lh2 - g2 - lh1;
+                if (ty < px(8.0f)) ty = px(8.0f);
+                label_raw(c, name, F_XXL, 0xFFFFFFFF, 255, px(10.0f),
+                          ty, L.card_w - px(20.0f), lh1,
+                          LV_TEXT_ALIGN_CENTER, px(2.0f * FS));
+                if (plat[0])
+                    label_raw(c, plat, F_SM, 0xFFFFFFFF, 200, px(10.0f),
+                              ty + lh1 + g2, L.card_w - px(20.0f), lh2,
+                              LV_TEXT_ALIGN_CENTER, 0);
+            }
+        } else {
+            {
+                int lh1 = lv_font_get_line_height(F_XL);
+                int lh2 = plat[0] ? lv_font_get_line_height(F_XS) : 0;
+                int ty = px((float)L.card_h * 0.300f);
+                label_raw(c, name, F_XL, 0xFFFFFFFF, 255, px(12.0f), ty,
+                          L.card_w - px(24.0f), lh1,
+                          LV_TEXT_ALIGN_CENTER, px(2.0f * FS));
+                if (plat[0])
+                    label_raw(c, plat, F_XS, 0xFFFFFFFF, 200, px(12.0f),
+                              ty + lh1 + px(3.0f * FS),
+                              L.card_w - px(24.0f), lh2,
+                              LV_TEXT_ALIGN_CENTER, 0);
+            }
+        }
+        if (sel) ui_report_focus_widget(c);
+
+        int cy = y + L.card_h + cap_y_off;
+        int cl = backdrop_luma_at(x, cy, L.card_w, L.caption_h, true);
+        adaptive_label(ROOT, name, F_SM, x, cy,
+                       L.card_w, L.caption_h,
+                       LV_TEXT_ALIGN_CENTER, 0, cl, 255);
+    }
+}
+
+/* ───────────────────────── platform chips ───────────────────────── */
+
+static void build_chips(void)
+{
+    int active = platform_filter(g_app);
+    if (active < 0) {
+        Game *fg = visible_game(g_app, g_app->home_focus);
+        if (fg) active = platform_index_of(fg->platform_id);
+    }
+
+    int nplat = g_app->library.platform_count;
+    int gap = px(W * 0.0150f);
+    int dot = clamp_i(px(8.0f * FS), 5, 12);
+    int dot_gap = px(H * 0.0069f);
+
+    /* If every platform cannot fit, let the chip rail scroll horizontally
+     * instead of spilling over the sidebar. */
+    int total = 0;
+    for (int i = 0; i < nplat; ++i) {
+        const char *label = platform_chip_label(g_app->library.platforms[i].id);
+        total += text_width(ROOT, label, F_SM) + px(6.0f);
+        if (i == active) total += dot + dot_gap;
+        if (i > 0) total += gap;
+    }
+    bool overflow = total > L.main_w;
+
+    int chl = backdrop_luma_at(L.main_x, L.chip_y, L.main_w, L.chip_h, true);
+    lv_obj_t *row = lv_obj_create(ROOT);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_pos(row, L.main_x, L.chip_y);
+    lv_obj_set_size(row, L.main_w, L.chip_h);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row,
+                          overflow ? LV_FLEX_ALIGN_START : LV_FLEX_ALIGN_END,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, gap, 0);
+    if (overflow) {
+        lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scroll_dir(row, LV_DIR_HOR);
+        lv_obj_set_scrollbar_mode(row, LV_SCROLLBAR_MODE_OFF);
+    } else {
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    }
+
+    for (int i = 0; i < nplat; ++i) {
+        bool on = (i == active);
+        const char *label = platform_chip_label(g_app->library.platforms[i].id);
+        lv_obj_t *chip = lv_obj_create(row);
+        lv_obj_remove_style_all(chip);
+        lv_obj_set_style_bg_opa(chip, LV_OPA_TRANSP, 0);
+        lv_obj_set_size(chip, LV_SIZE_CONTENT, L.chip_h);
+        lv_obj_set_flex_flow(chip, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(chip, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(chip, dot_gap, 0);
+        lv_obj_add_flag(chip, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(chip, on_chip_clicked, LV_EVENT_CLICKED,
+                            (void *)(intptr_t)i);
+        lv_obj_remove_flag(chip, LV_OBJ_FLAG_SCROLLABLE);
+
+        if (on) {
+            lv_obj_t *d = circle(chip, 0, 0, dot, PAL.accent);
+            lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
+        }
+
+        int tw = text_width(row, label, F_SM) + px(6.0f);
+        adaptive_label(chip, label, F_SM, 0, 0, tw, L.chip_h,
+                       LV_TEXT_ALIGN_LEFT, 0, chl, 255);
+    }
+}
+
+/* ───────────────────────── action bar ───────────────────────── */
+
+static void build_action_bar(void)
+{
+    Game *game = visible_game(g_app, g_app->home_focus);
+    const char *title = game ? game_name(game) : "";
+    const char *plat = game ? platform_display(game->platform_id) : "";
+
+    lv_obj_t *bar = glass(ROOT, L.bar_x, L.bar_y, L.bar_w, L.bar_h,
+                          L.bar_r, 40, GLASS_BAR);
+
+    /* Contents come from the shared component so the home bar and the bar on
+     * every framed page are byte-for-byte the same layout. */
+    UiCompBarContent bc = {
+        .controller = backend_controller_name(&g_app->backend),
+        .left = plat,
+        .title = title,
+        .primary_key = backend_button_confirm_label(&g_app->backend),
+        .primary_text = "启动",
+        .count = 0,
+    };
+    ui_comp_bar_content(bar, &bc, NULL, NULL);
+}
+
+lv_obj_t *ui_glass_chip(lv_obj_t *parent, int x, int y, int w, int h, bool active)
+{
+    int px = ui_scale_x(x), py = ui_scale_y(y);
+    int pw = ui_scale_x(w), ph = ui_scale_y(h);
+    lv_obj_t *c = glass(parent, px, py, pw, ph, ph / 2, active ? 130 : 92, GLASS_PILL);
+    lv_obj_set_style_border_width(c, 1, 0);
+    lv_obj_set_style_border_color(c, lv_color_hex(active ? PAL.accent : PAL.border), 0);
+    lv_obj_set_style_border_opa(c, active ? 220 : 110, 0);
+    lv_obj_set_style_shadow_width(c, 10, 0);
+    lv_obj_set_style_shadow_color(c, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_shadow_opa(c, 35, 0);
+    if (active) {
+        lv_obj_set_style_border_width(c, 1, 0);
+        lv_obj_set_style_border_color(c, lv_color_hex(PAL.accent), 0);
+        lv_obj_set_style_border_opa(c, 220, 0);
+        lv_obj_set_style_shadow_width(c, 10, 0);
+        lv_obj_set_style_shadow_color(c, lv_color_hex(PAL.accent), 0);
+        lv_obj_set_style_shadow_opa(c, 40, 0);
+    }
+    return c;
+}
+
+lv_obj_t *ui_glass_card(lv_obj_t *parent, int x, int y, int w, int h, int radius)
+{
+    int px = ui_scale_x(x), py = ui_scale_y(y);
+    int pw = ui_scale_x(w), ph = ui_scale_y(h);
+    return glass(parent, px, py, pw, ph, ui_scale_x(radius), 32, GLASS_PANEL);
+}
+
+int ui_screen_side_index(int screen)
+{
+    switch (screen) {
+        case SCREEN_HOME: return 0;
+        case SCREEN_APPS: return 1;
+        case SCREEN_GAMES:
+        case SCREEN_FAVORITES:
+        case SCREEN_RECENT: return 2;
+        case SCREEN_GALLERY: return 3;
+        case SCREEN_STORE: return 4;
+        case SCREEN_FILES: return 5;
+        case SCREEN_SETTINGS: return 6;
+        case SCREEN_EDITOR:
+        case SCREEN_OVERVIEW: return -1;
+        default: return 0;
+    }
+}
+
+/* Shared liquid-glass page frame: backdrop + sidebar + title/search/status
+ * components (theme slots) + a content rect. Every screen except HOME uses
+ * this, so the chrome never falls back to the old topbar/footer. */
+lv_obj_t *ui_page_frame(App *app, const char *title)
+{
+    if (!app) return NULL;
+    g_app = app;
+    g_frame_title = title;
+    W = app->backend.width > 0 ? app->backend.width : app->layout.w;
+    H = app->backend.height > 0 ? app->backend.height : app->layout.h;
+    {
+        float zoom = app ? (float)app_effective_ui_scale(app) / 150.0f : 1.0f;
+        if (zoom < 0.60f) zoom = 0.60f;
+        if (zoom > 2.0f) zoom = 2.0f;
+        FS = clamp_f(fmaxf((float)H / 1080.0f, 0.60f), 0.60f, 2.6f) * zoom;
+    }
+
+    ROOT = app->ui.root;
+    lv_obj_clean(ROOT);
+    lv_obj_set_style_bg_opa(ROOT, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(ROOT, lv_color_hex(PAL.bg), 0);
+    if (W != g_bg_w || H != g_bg_h || PAL.bg != g_last_bg || PAL.bg_bottom != g_last_bgb) {
+        backdrop_build(W, H);
+        g_bg_w = W; g_bg_h = H;
+        g_last_bg = PAL.bg; g_last_bgb = PAL.bg_bottom;
+    }
+    backdrop_draw(ROOT);
+    compute_layout();
+    resolve_components();
+    compute_cards();
+
+    app->desk_side = ui_screen_side_index(app->screen);
+    app->desk_on_side = true;
+    build_title(R_title);
+    build_search(R_search);
+    build_status(R_status);
+    /* Overview is a full-width page: no sidebar, but the title / search /
+     * status banner and the bottom bar stay (old Taiji behaviour). */
+    bool full_width = (app->screen == SCREEN_OVERVIEW);
+    if (!full_width) build_sidebar();
+
+    Rect c = R_grid;
+    if (full_width) {
+        c.x = R_sidebar.x;
+        c.w = (R_grid.x + R_grid.w) - R_sidebar.x;
+        c.y = R_sidebar.y;
+        c.h = R_sidebar.h;
+        if (c.w < 200) { c.x = R_grid.x; c.w = R_grid.w; }
+    }
+    /* Framed pages: the content panel shares the sidebar's exact top and
+     * bottom so the two columns form one band. */
+    if (!R_sidebar.hidden) {
+        c.y = R_sidebar.y;
+        c.h = R_sidebar.h;
+    }
+    if (getenv("TGD_DUMP_RECT"))
+        fprintf(stderr, "[rect] sidebar y=%d h=%d bottom=%d | panel y=%d h=%d bottom=%d\n",
+                R_sidebar.y, R_sidebar.h, R_sidebar.y + R_sidebar.h,
+                c.y, c.h, c.y + c.h);
+    if (c.hidden || c.w < 40 || c.h < 40) return ROOT;
+    int r = clamp_i((int)(theme_style()->shape.radius_panel * (float)H), 10, 36);
+    lv_obj_t *panel = glass(ROOT, c.x, c.y, c.w, c.h, r, 32, GLASS_PANEL);
+    /* Inner rails/cards have their own soft shadows; let them reach past the
+     * content panel edge instead of being sliced at the bottom rim. */
+    lv_obj_add_flag(panel, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    return panel;
+}
+
+/* ───────────────────────── build ───────────────────────── */
+
+void ui_build_glass_home(App *app)
+{
+    if (!app) return;
+    g_app = app;
+    W = app->backend.width > 0 ? app->backend.width : app->layout.w;
+    H = app->backend.height > 0 ? app->backend.height : app->layout.h;
+    {
+        float zoom = app ? (float)app_effective_ui_scale(app) / 150.0f : 1.0f;
+        if (zoom < 0.60f) zoom = 0.60f;
+        if (zoom > 2.0f) zoom = 2.0f;
+        FS = clamp_f(fmaxf((float)H / 1080.0f, 0.60f), 0.60f, 2.6f) * zoom;
+    }
+
+    ROOT = app->ui.root;
+    /* HOME owns the title here: do not inherit "多任务" / "应用库" from the
+     * framed page we came back from. */
+    g_frame_title = NULL;
+    lv_obj_clean(ROOT);
+    /* Every sidebar item was just deleted; never let a stale pointer from the
+     * previous build reach the focus frame. */
+    g_side_focus_obj = NULL;
+    if (app->desk_side < 0 || app->desk_side >= SIDE_COUNT) app->desk_side = 0;
+    lv_obj_set_style_bg_opa(ROOT, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(ROOT, lv_color_hex(PAL.bg), 0);
+
+    if (W != g_bg_w || H != g_bg_h || PAL.bg != g_last_bg || PAL.bg_bottom != g_last_bgb) {
+        backdrop_build(W, H);
+        g_bg_w = W;
+        g_bg_h = H;
+        g_last_bg = PAL.bg;
+        g_last_bgb = PAL.bg_bottom;
+    }
+    backdrop_draw(ROOT);
+
+    if (app->desk_platform < 0 ||
+        app->desk_platform > app->library.platform_count)
+        app->desk_platform = 0;
+
+    compute_layout();
+    resolve_components();
+    compute_cards();
+
+    if (L.card_w != g_cover_w || L.card_h != g_cover_h) {
+        art_cover_cache_reset();
+        g_cover_w = L.card_w;
+        g_cover_h = L.card_h;
+    }
+
+    int count = visible_count();
+    if (count == 0) g_app->desk_on_side = true;
+    /* Entering the grid hands the focus frame from the menu to the cards. */
+    if (!g_app->desk_on_side) g_app->menu_bar_focus = false;
+    if (g_app->home_focus < 0) g_app->home_focus = 0;
+    if (g_app->home_focus >= count) g_app->home_focus = count > 0 ? count - 1 : 0;
+    /* Keep the legacy layout metrics in sync so controller edge handling and
+     * any paging helper in app.c see the same grid as this page. */
+    app->layout.home_cols = L.cols;
+    app->layout.home_rows = L.rows;
+    app->layout.home_page = L.cols * L.rows;
+
+    build_title(R_title);
+    build_search(R_search);
+    build_status(R_status);
+    build_sidebar();
+    build_cards();
+    build_action_bar();
+    if (!R_chips.hidden && theme_style()->comp.show_chips) build_chips();
+
+    if (count == 0 || g_app->desk_on_side)
+        ui_focus_rainbow_animate(g_side_focus_obj);
+    if (count == 0) {
+        int el = backdrop_luma_at(L.main_x, L.grid_y, L.main_w,
+                                  px(H * 0.30f), true);
+        adaptive_label(ROOT, "还没有游戏", F_XL, L.main_x,
+                       L.grid_y + px(H * 0.20f), L.main_w, px(H * 0.10f),
+                       LV_TEXT_ALIGN_CENTER, px(2.0f * FS), el, 255);
+    }
+}
+
+void ui_glass_home_refresh(void)
+{
+    if (g_app) app_rebuild(g_app);
+}
+
+/* Minimal gallery page: the screenshot index arrives in stage 2. */
+void ui_build_gallery_legacy(App *app)
+{
+    if (!app) return;
+    app->desk_side = 3;
+    app->desk_on_side = true;
+    lv_obj_t *panel = ui_page_frame(app, "截图");
+    if (!panel) return;
+    lv_obj_t *t = lv_label_create(panel);
+    lv_obj_remove_style_all(t);
+    lv_label_set_text(t, "还没有截图");
+    lv_obj_set_style_text_font(t, F_XL, 0);
+    lv_obj_set_style_text_color(t, lv_color_hex(PAL.text), 0);
+    lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(t, lv_pct(100));
+    lv_obj_align(t, LV_ALIGN_CENTER, 0, 0);
+
+    lv_obj_t *sub = lv_label_create(panel);
+    lv_obj_remove_style_all(sub);
+    lv_label_set_text(sub, "截取的画面会出现在这里");
+    lv_obj_set_style_text_font(sub, F_MD, 0);
+    lv_obj_set_style_text_color(sub, lv_color_hex(PAL.text2), 0);
+    lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(sub, lv_pct(100));
+    lv_obj_align(sub, LV_ALIGN_CENTER, 0, (int)(90 * FS));
+}
+
+void ui_confirm(void)
+{
+    if (!g_app) return;
+    if (g_app->desk_on_side) {
+        if (g_app->desk_side == 0) {
+            g_app->desk_on_side = false;
+            app_rebuild(g_app);
+        } else {
+            ui_glass_home_activate_side(g_app, g_app->desk_side);
+        }
+        return;
+    }
+    Game *game = visible_game(g_app, g_app->home_focus);
+    if (game) {
+        g_app->desk_on_side = false;
+        app_launch_game(g_app, game);
+    }
+}
+
+void ui_back(void)
+{
+    if (!g_app) return;
+    if (!g_app->desk_on_side) {
+        g_app->desk_on_side = true;
+        g_app->desk_side = 0;
+        app_rebuild(g_app);
+    }
+}
+
+void ui_nav(int dx, int dy)
+{
+    if (!g_app) return;
+    if (g_app->desk_on_side) {
+        if (dy != 0) {
+            /* Preview: moving through the main menu opens that page directly,
+             * like the settings/store/file rails do. */
+            int next = (g_app->desk_side + dy + SIDE_COUNT) % SIDE_COUNT;
+            ui_glass_home_activate_side(g_app, next);
+            return;
+        } else if (dx > 0) {
+            g_app->desk_on_side = false;
+            app_rebuild(g_app);
+        }
+        return;
+    }
+    int count = visible_count();
+    if (count <= 0) return;
+    int cols = L.cols;
+    if (dx < 0) {
+        if (g_app->home_focus % cols == 0) {
+            g_app->desk_on_side = true;
+            app_rebuild(g_app);
+            return;
+        }
+        if (g_app->home_focus > 0) g_app->home_focus--;
+    } else if (dx > 0) {
+        if (g_app->home_focus + 1 < count) g_app->home_focus++;
+    } else if (dy < 0) {
+        if (g_app->home_focus - cols >= 0) g_app->home_focus -= cols;
+    } else if (dy > 0) {
+        if (g_app->home_focus + cols < count) g_app->home_focus += cols;
+    }
+    app_rebuild(g_app);
+}
+
+/* Controller routing helpers for app.c (declared there, not in a header). */
+int ui_glass_home_visible_count(App *app)
+{
+    return visible_count_for(app);
+}
+
+Game *ui_glass_home_visible_game(App *app, int vis)
+{
+    return visible_game(app, vis);
+}

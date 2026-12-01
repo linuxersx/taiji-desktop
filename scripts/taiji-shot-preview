@@ -1,0 +1,29 @@
+#!/bin/sh
+# Open the interactive screenshot preview in Taiji.
+#
+# The layer-shell OSD cannot receive controller input, so the delete/keep
+# preview is hosted by Taiji's gallery viewer.  This helper records the latest
+# shot (written by taiji-screenshot) and brings Taiji forward; the running app
+# reads the request and opens the preview.
+set -u
+
+STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/taiji"
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+chmod 700 "$STATE_DIR" 2>/dev/null || true
+
+LAST="$STATE_DIR/last_shot"
+REQ="$STATE_DIR/shot_preview_request"
+if [ -f "$LAST" ]; then
+    PNG="$(cut -f1 "$LAST" 2>/dev/null || true)"
+    if [ -n "${PNG:-}" ]; then
+        printf '%s\n' "$PNG" > "$REQ" 2>/dev/null || true
+        chmod 600 "$REQ" 2>/dev/null || true
+    fi
+fi
+
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || printf '.')
+RET="$SELF_DIR/taiji-return"
+[ -x "$RET" ] || RET="/usr/libexec/taiji/taiji-return"
+if [ -x "$RET" ]; then
+    "$RET" >/dev/null 2>&1 || true
+fi

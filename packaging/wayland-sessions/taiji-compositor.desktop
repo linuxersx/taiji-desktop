@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Taiji Compositor
+Name[zh_CN]=太极（taiji-compositor）
+Comment=Taiji kiosk on the custom wlroots compositor
+Comment[zh_CN]=太极自定义 wlroots 合成器会话
+Exec=/usr/libexec/taiji/taiji-compositor-session
+TryExec=/usr/libexec/taiji/taiji-compositor-session
+Icon=taiji
+DesktopNames=Taiji

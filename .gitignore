@@ -1,0 +1,35 @@
+# Build output
+build/
+build-*/
+*.o
+*.a
+*.so
+*.so.*
+
+# Packages and archives
+*.pkg.tar.zst
+*.pkg.tar.xz
+*.tar.gz
+*.tar.zst
+*.pkgmeta
+
+# Local snapshots and duplicated trees
+taiji-src/
+backup/
+
+# Split into its own repository
+armdeck-osk/
+
+# Local notes
+TODO.md
+
+# Generated / temporary
+.pkgstage/
+.pkgraw.tar
+compositor/artifacts/
+docs/screenshots/
+docs/liquid-glass-round/
+
+# macOS
+.DS_Store
+._*

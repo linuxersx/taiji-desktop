@@ -1,0 +1,4 @@
+#!/bin/sh
+# Recovery-only session: the previous sway-based Taiji session. Not installed
+# as the default and not required by taiji-bin's dependencies.
+exec /usr/libexec/taiji/taiji-wayland-session "$@"

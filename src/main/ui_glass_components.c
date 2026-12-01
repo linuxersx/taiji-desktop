@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/* Reusable liquid-glass components.
+ *
+ * These wrap the same primitives the desktop shell uses (baked backdrop glass,
+ * theme palette, presenter-drawn focus frame) so new pages do not re-implement
+ * the material by hand.
+ */
+#include "ui_glass_components.h"
+
+#include "app.h"
+#include "theme.h"
+#include "ui.h"
+#include "util.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+lv_obj_t *ui_comp_card(lv_obj_t *parent, int x, int y, int w, int h, int radius)
+{
+    if (!parent) return NULL;
+    if (radius <= 0) radius = 18;
+    lv_obj_t *c = ui_glass_card(parent, x, y, w, h, radius);
+    if (!c) return NULL;
+    /* Opaque base under the baked glass image.  The canvas is normally fully
+     * opaque, but if a bake is ever skipped the card must not let the previous
+     * page show through its translucent card style. */
+    lv_obj_set_style_bg_color(c, lv_color_hex(PAL.surface), 0);
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(c, 0, 0);
+    /* The baked glass is a child image covering the whole card, so a border
+     * on the card itself would be painted underneath it.  Draw the rim as a
+     * child instead: it then renders on top and reaches every edge. */
+    lv_obj_t *rim = lv_obj_create(c);
+    lv_obj_remove_style_all(rim);
+    lv_obj_add_flag(rim, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_remove_flag(rim, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(rim, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(rim, 0, 0);
+    lv_obj_set_size(rim, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_opa(rim, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(rim, 1, 0);
+    lv_obj_set_style_border_color(rim, lv_color_hex(PAL.border), 0);
+    lv_obj_set_style_border_opa(rim, 210, 0);
+    lv_obj_set_style_border_width(rim, 1, 0);
+    lv_obj_set_style_radius(rim, lv_obj_get_style_radius(c, 0), 0);
+    return c;
+}
+
+lv_obj_t *ui_comp_row(lv_obj_t *parent, int x, int y, int w, int h, int radius)
+{
+    if (!parent) return NULL;
+    if (radius <= 0) radius = 10;
+    lv_obj_t *r = ui_rect(parent, x, y, w, h, radius, PAL.surface);
+    if (!r) return NULL;
+    lv_obj_set_style_bg_opa(r, 60, 0);
+    lv_obj_set_style_border_width(r, 1, 0);
+    lv_obj_set_style_border_color(r, lv_color_hex(PAL.border), 0);
+    lv_obj_set_style_border_opa(r, 80, 0);
+    lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+    return r;
+}
+
+lv_obj_t *ui_comp_pill(lv_obj_t *parent, int x, int y, int w, int h)
+{
+    return ui_glass_chip(parent, x, y, w, h, false);
+}
+
+lv_obj_t *ui_comp_icon_button(lv_obj_t *parent, int x, int y, int d,
+                              const char *symbol, lv_event_cb_t cb, void *user_data)
+{
+    if (!parent || !symbol) return NULL;
+    lv_obj_t *b = ui_glass_chip(parent, x, y, d, d, false);
+    if (!b) return NULL;
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    ui_label_center(b, symbol, FONT_SM, PAL.text2, 0, 0, d, d);
+    if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user_data);
+    return b;
+}
+
+lv_obj_t *ui_comp_primary(lv_obj_t *parent, int x, int y, int w, int h,
+                          const char *text)
+{
+    if (!parent || !text) return NULL;
+    lv_obj_t *b = ui_rect(parent, x, y, w, h, h / 2, PAL.accent);
+    if (!b) return NULL;
+    lv_obj_set_style_bg_grad_color(b, lv_color_hex(PAL.accent2), 0);
+    lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_HOR, 0);
+    lv_obj_set_style_shadow_width(b, 18, 0);
+    lv_obj_set_style_shadow_color(b, lv_color_hex(PAL.accent), 0);
+    lv_obj_set_style_shadow_opa(b, 70, 0);
+    lv_obj_set_style_shadow_offset_y(b, 4, 0);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    int lh = ui_text_height(FONT_MD);
+    ui_label_center(b, text, FONT_MD, 0xFFFFFFFF, 0, (h - lh) / 2, w, lh);
+    return b;
+}
+
+void ui_comp_section(lv_obj_t *parent, const char *text, int x, int y, int w)
+{
+    if (!parent || !text) return;
+    int h = ui_text_height(FONT_XS);
+    lv_obj_t *l = ui_label(parent, text, FONT_XS, PAL.text3, x, y, w, h);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_t *line = ui_rect(parent, x, y + h + 2, w, 1, 0, PAL.border);
+    lv_obj_set_style_bg_opa(line, 90, 0);
+}
+
+void ui_comp_page(struct App *app, const char *title,
+                  void (*build)(struct App *app))
+{
+    if (!app || !build) return;
+    lv_obj_t *panel = ui_page_frame(app, title);
+    if (!panel) return;
+    ui_embed_page(app, panel, build);
+}
+
+void ui_report_focus_widget(lv_obj_t *widget)
+{
+    ui_focus_rainbow_animate(widget);
+}
+
+/* ── action bar ──────────────────────────────────────────────────────────── */
+
+static lv_obj_t *phys_obj(lv_obj_t *parent, int x, int y, int w, int h, int r,
+                          uint32_t color)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_radius(o, r, 0);
+    lv_obj_set_style_bg_color(o, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    return o;
+}
+
+static lv_obj_t *phys_label(lv_obj_t *parent, const char *text, lv_font_t *font,
+                            uint32_t color, int x, int y, int w, int h,
+                            lv_text_align_t align)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_remove_style_all(l);
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_text(l, text ? text : "");
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_obj_set_style_text_align(l, align, 0);
+    lv_obj_set_style_text_letter_space(l, 1, 0);
+    int lh = font ? font->line_height : h;
+    if (lh <= 0) lh = h;
+    lv_obj_set_pos(l, x, y + (h - lh) / 2);
+    lv_obj_set_size(l, w, lh);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_SCROLLABLE);
+    return l;
+}
+
+UiPadKind ui_pad_kind(const char *controller_name)
+{
+    /* Same verification override as the backend label functions. */
+    const char *ov = getenv("TAIJI_PAD_KIND");
+    if (ov && *ov) {
+        if (strcmp(ov, "xbox") == 0) return UI_PAD_XBOX;
+        if (strcmp(ov, "ps") == 0) return UI_PAD_PS;
+        if (strcmp(ov, "switch") == 0) return UI_PAD_SWITCH;
+        if (strcmp(ov, "generic") == 0) return UI_PAD_GENERIC;
+    }
+    if (!controller_name || !controller_name[0]) return UI_PAD_GENERIC;
+    char low[160];
+    size_t n = strlen(controller_name);
+    if (n >= sizeof(low)) n = sizeof(low) - 1;
+    for (size_t i = 0; i < n; i++) {
+        char ch = controller_name[i];
+        low[i] = (ch >= 'A' && ch <= 'Z') ? (char)(ch - 'A' + 'a') : ch;
+    }
+    low[n] = 0;
+    if (strstr(low, "xbox") || strstr(low, "x-box") ||
+        strstr(low, "microsoft"))
+        return UI_PAD_XBOX;
+    if (strstr(low, "playstation") || strstr(low, "dualsense") ||
+        strstr(low, "dualshock") || strstr(low, "sony") ||
+        strstr(low, "ps4") || strstr(low, "ps5") ||
+        strstr(low, "wireless controller"))
+        return UI_PAD_PS;
+    if (strstr(low, "nintendo") || strstr(low, "switch") ||
+        strstr(low, "joy-con") || strstr(low, "joycon") ||
+        strstr(low, "pro controller"))
+        return UI_PAD_SWITCH;
+    return UI_PAD_GENERIC;
+}
+
+lv_obj_t *ui_comp_pad_badge(lv_obj_t *parent, int x, int y, int d,
+                            const char *controller_name)
+{
+    if (!parent || d <= 0) return NULL;
+    UiPadKind kind = ui_pad_kind(controller_name);
+    uint32_t top = 0xFF33415C, bottom = 0xFF5A6B8C;
+    const char *file = "images/pad_ps.png";
+    if (kind == UI_PAD_PS) {
+        top = 0xFF1D4C97; bottom = 0xFF2F7BD6;
+        file = "images/pad_ps.png";
+    } else if (kind == UI_PAD_XBOX) {
+        top = 0xFF0B6B0B; bottom = 0xFF3FAE33;
+        file = "images/pad_xbox.png";
+    } else if (kind == UI_PAD_SWITCH) {
+        top = 0xFFB30E16; bottom = 0xFFFF3C3C;
+        file = "images/pad_switch.png";
+    }
+    lv_obj_t *b = phys_obj(parent, x, y, d, d, d / 2, top);
+    lv_obj_set_style_bg_grad_color(b, lv_color_hex(bottom), 0);
+    lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(0xFFFFFFFF), 0);
+    lv_obj_set_style_border_opa(b, 110, 0);
+    lv_obj_set_style_shadow_width(b, d / 4, 0);
+    lv_obj_set_style_shadow_color(b, lv_color_hex(0xFF0C2348), 0);
+    lv_obj_set_style_shadow_opa(b, 90, 0);
+
+    /* White glyph, scaled to sit inside the badge. */
+    char *path = asset_path(file);
+    char *src = ui_img_src(path);
+    free(path);
+    int isz = d * 62 / 100;
+    if (isz < 8) isz = 8;
+    lv_obj_t *img = lv_image_create(b);
+    lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+    lv_image_set_src(img, src);
+    free(src);
+    lv_obj_set_style_image_recolor(img, lv_color_hex(0xFFFFFFFF), 0);
+    lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
+    lv_image_set_scale(img, (uint32_t)(256u * (uint32_t)isz / 160u));
+    lv_obj_align(img, LV_ALIGN_CENTER, 0, 0);
+    return b;
+}
+
+lv_obj_t *ui_comp_ps_badge(lv_obj_t *parent, int x, int y, int d)
+{
+    return ui_comp_pad_badge(parent, x, y, d, "PlayStation");
+}
+
+static char g_key_pad_name[128];
+
+static void key_badge_colors(const char *key, uint32_t *top, uint32_t *bottom)
+{
+    *top = 0xFF2C74E0;
+    *bottom = 0xFF63ACFF;
+    if (!key || !*key) return;
+    UiPadKind kind = ui_pad_kind(g_key_pad_name);
+    char k = key[0];
+    if (kind == UI_PAD_PS) {
+        if (strcmp(key, "×") == 0) {          /* Cross */
+            *top = 0xFF1D4C97; *bottom = 0xFF2F7BD6;
+        } else if (strcmp(key, "○") == 0) {   /* Circle */
+            *top = 0xFFB3121C; *bottom = 0xFFF0444C;
+        } else if (strcmp(key, "□") == 0) {   /* Square */
+            *top = 0xFF8E1B7A; *bottom = 0xFFE04FB7;
+        } else if (strcmp(key, "△") == 0) {   /* Triangle */
+            *top = 0xFF0B7A25; *bottom = 0xFF38C24E;
+        }
+    } else if (kind == UI_PAD_XBOX) {
+        switch (k) {
+            case 'A': *top = 0xFF0B7A25; *bottom = 0xFF38C24E; break;
+            case 'B': *top = 0xFFA51018; *bottom = 0xFFF0444C; break;
+            case 'X': *top = 0xFF1D4C97; *bottom = 0xFF2F7BD6; break;
+            case 'Y': *top = 0xFF9A7500; *bottom = 0xFFF0C532; break;
+            default: break;
+        }
+    } else if (kind == UI_PAD_SWITCH) {
+        switch (k) {
+            case 'A': *top = 0xFFA51018; *bottom = 0xFFF0444C; break;
+            case 'B': *top = 0xFF9A7500; *bottom = 0xFFF0C532; break;
+            case 'X': *top = 0xFF1D4C97; *bottom = 0xFF2F7BD6; break;
+            case 'Y': *top = 0xFF0B7A25; *bottom = 0xFF38C24E; break;
+            default: break;
+        }
+    }
+}
+
+lv_obj_t *ui_comp_key_badge(lv_obj_t *parent, int x, int y, int d,
+                            const char *key)
+{
+    if (!parent || d <= 0) return NULL;
+    uint32_t top, bottom;
+    key_badge_colors(key, &top, &bottom);
+    lv_obj_t *b = phys_obj(parent, x, y, d, d, d / 2, top);
+    lv_obj_set_style_bg_grad_color(b, lv_color_hex(bottom), 0);
+    lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(0xFFFFFFFF), 0);
+    lv_obj_set_style_border_opa(b, 120, 0);
+    phys_label(b, key, FONT_SM, 0xFFFFFFFF, 0, 0, d, d, LV_TEXT_ALIGN_CENTER);
+    return b;
+}
+
+void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
+                         lv_obj_t **out_title, lv_obj_t **out_count)
+{
+    if (out_title) *out_title = NULL;
+    if (out_count) *out_count = NULL;
+    if (!bar || !c) return;
+    snprintf(g_key_pad_name, sizeof(g_key_pad_name), "%s",
+             c->controller ? c->controller : "");
+    lv_obj_update_layout(bar);
+    int w = lv_obj_get_width(bar);
+    int h = lv_obj_get_height(bar);
+    if (w < 120 || h < 20) return;
+
+    /* Same proportions as the home action bar. */
+    int bs = (int)(h * 0.65f + 0.5f);
+    if (bs < 14) bs = 14;
+    int bx = (int)(h * 0.28f + 0.5f);
+    int by = (h - bs) / 2;
+    ui_comp_pad_badge(bar, bx, by, bs, c->controller);
+
+    int gap = (int)(h * 0.20f + 0.5f);
+    int lx = bx + bs + gap;
+    if (c->left && c->left[0]) {
+        int lw = (int)((float)w * 0.34f);
+        if (lx + lw > w) lw = w - lx - 8;
+        if (lw > 20)
+            phys_label(bar, c->left, FONT_SM, PAL.text2, lx, 0, lw, h,
+                       LV_TEXT_ALIGN_LEFT);
+    }
+
+    int tw = (int)((float)w * 0.42f);
+    int tx = (w - tw) / 2;
+    if (tx < lx + 10) tx = lx + 10;
+    if (c->title && c->title[0]) {
+        lv_obj_t *t = phys_label(bar, c->title, FONT_LG, PAL.text, tx, 0, tw, h,
+                                 LV_TEXT_ALIGN_CENTER);
+        if (out_title) *out_title = t;
+    }
+
+    if (c->primary_key && c->primary_key[0] && c->primary_text) {
+        int pw = (int)((float)h * 3.02f);
+        int ph = (int)((float)h * 0.70f);
+        if (pw > w / 2) pw = w / 2;
+        int px0 = w - pw - (int)(h * 0.28f + 0.5f);
+        int py0 = (h - ph) / 2;
+        lv_obj_t *pill = phys_obj(bar, px0, py0, pw, ph, ph / 2, PAL.surface);
+        lv_obj_set_style_bg_opa(pill, 90, 0);
+        lv_obj_set_style_border_width(pill, 1, 0);
+        lv_obj_set_style_border_color(pill, lv_color_hex(PAL.border), 0);
+        lv_obj_set_style_border_opa(pill, 110, 0);
+        int ks = (int)((float)ph * 0.667f);
+        int kx = (int)((float)ph * 0.30f);
+        ui_comp_key_badge(pill, kx, (ph - ks) / 2, ks, c->primary_key);
+        phys_label(pill, c->primary_text, FONT_MD, PAL.text,
+                   kx + ks + (int)(ph * 0.18f), 0,
+                   pw - kx - ks - (int)(ph * 0.30f), ph, LV_TEXT_ALIGN_LEFT);
+    } else if (c->count > 0) {
+        char cb[32];
+        snprintf(cb, sizeof(cb), "%d 项", c->count);
+        int cw = (int)((float)w * 0.12f);
+        if (cw < 60) cw = 60;
+        /* The caller may replace the placeholder with a longer suffix, and a
+         * fixed slice used to cut "12 个应用" with an ellipsis. */
+        int need = ui_text_width(cb, 0, FONT_SM, 1) + 16;
+        if (cw < need) cw = need;
+        if (cw > w - 24) cw = w - 24;
+        lv_obj_t *cl = phys_label(bar, cb, FONT_SM, PAL.text2, w - cw - 16, 0,
+                                  cw, h, LV_TEXT_ALIGN_RIGHT);
+        if (out_count) *out_count = cl;
+    }
+}

@@ -1,0 +1,81 @@
+#!/bin/sh
+# taiji-osd-fallback - native-OSD fallback for volume/brightness.
+#
+# Called by Taiji only after its own layer-shell OSD failed to accept the
+# message. Backend order:
+#   1. taiji-compositor built-in OSD (control socket)
+#   2. KDE Plasma org.kde.osdService over DBus
+#   3. swayosd-client (sway; no native OSD otherwise)
+#   4. clear no-op log
+#
+# usage: taiji-osd-fallback volume PCT MUTED | brightness PCT
+set -u
+
+kind="${1:-volume}"
+pct="${2:-50}"
+muted="${3:-0}"
+case "$pct" in ''|*[!0-9]*) pct=50 ;; esac
+[ "$pct" -lt 0 ] 2>/dev/null && pct=0
+[ "$pct" -gt 100 ] 2>/dev/null && pct=100
+
+log() {
+    printf '[taiji-osd-fallback] %s\n' "$*" >&2
+    command -v logger >/dev/null 2>&1 && logger -t taiji-osd-fallback "$*" 2>/dev/null || true
+}
+
+ctl_path() {
+    if [ -n "${TAIJI_COMPOSITOR_CTL:-}" ] && [ -x "$TAIJI_COMPOSITOR_CTL" ]; then
+        printf '%s\n' "$TAIJI_COMPOSITOR_CTL"; return 0
+    fi
+    for p in /usr/libexec/taiji/taiji-compositor-ctl \
+             /usr/bin/taiji-compositor-ctl /tmp/taiji-compositor-ctl; do
+        [ -x "$p" ] && { printf '%s\n' "$p"; return 0; }
+    done
+    return 1
+}
+
+if [ -n "${TAIJI_COMPOSITOR_SOCKET:-}" ] && [ -S "$TAIJI_COMPOSITOR_SOCKET" ]; then
+    if ctl="$(ctl_path)"; then
+        if [ "$kind" = brightness ]; then
+            "$ctl" --socket "$TAIJI_COMPOSITOR_SOCKET" osd brightness "$pct" \
+                >/dev/null 2>&1 && {
+                log "custom built-in brightness $pct%"; exit 0; }
+        else
+            "$ctl" --socket "$TAIJI_COMPOSITOR_SOCKET" osd volume "$pct" "$muted" \
+                >/dev/null 2>&1 && {
+                log "custom built-in volume $pct% muted=$muted"; exit 0; }
+        fi
+    fi
+fi
+
+if command -v gdbus >/dev/null 2>&1 &&
+   gdbus introspect --session --dest org.kde.osdService \
+       --object-path /org/kde/osdService >/dev/null 2>&1; then
+    if [ "$kind" = brightness ]; then
+        gdbus call --session --dest org.kde.osdService \
+            --object-path /org/kde/osdService \
+            --method org.kde.osdService.brightnessChanged "$pct" >/dev/null 2>&1 && {
+            log "kde brightness $pct%"; exit 0; }
+    else
+        gdbus call --session --dest org.kde.osdService \
+            --object-path /org/kde/osdService \
+            --method org.kde.osdService.volumeChanged "$pct" >/dev/null 2>&1 && {
+            log "kde volume $pct%"; exit 0; }
+    fi
+fi
+
+if command -v swayosd-client >/dev/null 2>&1; then
+    if [ "$kind" = brightness ]; then
+        swayosd-client --brightness "$pct" >/dev/null 2>&1 && {
+            log "swayosd brightness $pct%"; exit 0; }
+    else
+        if [ "$muted" = 1 ]; then
+            swayosd-client --output-volume mute-toggle >/dev/null 2>&1
+        else
+            swayosd-client --output-volume "$pct" >/dev/null 2>&1
+        fi && { log "swayosd volume $pct% muted=$muted"; exit 0; }
+    fi
+fi
+
+log "no native OSD backend; dropped $kind $pct% (muted=$muted)"
+exit 0

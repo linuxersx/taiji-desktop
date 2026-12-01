@@ -1,0 +1,1423 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "app.h"
+#include "smb_share.h"
+#include "catalog.h"
+#include "i18n.h"
+#include "theme.h"
+#include "util.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    App *app;
+    int index;
+    char id[96];
+} ModalCtx;
+
+static void modal_ctx_free(lv_event_t *e) { free(lv_event_get_user_data(e)); }
+
+/* Shared glass treatment for modal rows and buttons: translucent PAL.surface,
+ * a 1 px rim and the theme's panel radius.  Focused rows switch the rim and
+ * the fill to the accent palette. */
+static int modal_glass_radius(void)
+{
+    float rp = theme_style()->shape.radius_panel;
+    int r = (int)lroundf(rp * 420.0f);
+    return ui_clamp(r, 10, 22);
+}
+
+static void modal_glass_fill(lv_obj_t *o, bool focused, bool pill)
+{
+    (void)focused;   /* focus is drawn by the presenter, not by a tint */
+    if (!o) return;
+    int r = pill ? lv_obj_get_height(o) / 2
+                 : ui_scale_x(modal_glass_radius());
+    lv_obj_set_style_radius(o, r, 0);
+    lv_obj_set_style_bg_color(o, lv_color_hex(PAL.surface), 0);
+    lv_obj_set_style_bg_opa(o, PAL.is_light ? 150 : 80, 0);
+    lv_obj_set_style_border_width(o, 1, 0);
+    lv_obj_set_style_border_color(o, lv_color_hex(PAL.border), 0);
+    lv_obj_set_style_border_opa(o, PAL.is_light ? 170 : 110, 0);
+    lv_obj_set_style_shadow_width(o, 0, 0);
+    lv_obj_set_style_shadow_opa(o, 0, 0);
+    lv_obj_set_style_shadow_spread(o, 0, 0);
+}
+
+static void ime_box_clicked(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    ui_ime_show(app);
+}
+
+/* Long paths and commands used to wrap inside the 28 px input line and
+ * painted over the hint below it.  Keep a short tail so the caret stays
+ * visible, and mark the truncation with an ellipsis. */
+static void modal_input_tail(char *out, size_t out_size, const char *body,
+                             size_t max_bytes)
+{
+    if (!out || out_size == 0) return;
+    if (!body) body = "";
+    size_t len = strlen(body);
+    size_t keep = len < max_bytes ? len : max_bytes;
+    const char *p = body + (len - keep);
+    while (*p && ((unsigned char)*p & 0xC0) == 0x80) p++;
+    if (len > keep)
+        snprintf(out, out_size, "…%s|", p);
+    else
+        snprintf(out, out_size, "%s|", p);
+}
+
+
+static lv_obj_t *panel_title(App *app, lv_obj_t *panel, const char *title)
+{
+    lv_obj_t *t = ui_label(panel, title, FONT_XL, PAL.text, 0, 0, 100, 34);
+    (void)app;
+    return t;
+}
+
+static void modal_common_title(App *app, lv_obj_t *panel, const char *title, const char *sub)
+{
+    /* Leave room for the close/browse chip in the top-right corner. */
+    lv_obj_t *t = ui_label(panel, title, FONT_XL, PAL.text, 30, 24, 580, 34);
+    lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+    if (sub && *sub) {
+        lv_obj_t *s = ui_label(panel, sub, FONT_SM, PAL.text2, 30, 62, 570, 24);
+        lv_label_set_long_mode(s, LV_LABEL_LONG_DOT);
+    }
+    lv_obj_t *line = ui_rect(panel, 30, 96, 660, 1, 0, PAL.border);
+    lv_obj_set_style_bg_opa(line, 160, 0);
+    (void)app;
+}
+
+/* ui_modal_panel() caps the panel at 62 %/78 % of the layout but leaves the
+ * draw scale at the pre-cap value, so wide dialogs painted their 760-840 px
+ * content outside a 396 px panel at 640x480.  Recompute the fit with the same
+ * design scale and resize the panel instead of clipping its children. */
+static lv_obj_t *modal_panel(App *app, int w, int h)
+{
+    /* One shared sizing/centring path; ui_modal_panel() caps the height to
+     * 84 % of the free area and keeps the draw scale consistent. */
+    return ui_modal_panel(app, w, h);
+}
+
+/* ── Search ───────────────────────────────────────────────────────────────── */
+
+static void search_row_cb(lv_event_t *e)
+{
+    ModalCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx) return;
+    app_close_modal(ctx->app);
+    app_open_game(ctx->app, ctx->id);
+}
+
+static void search_close_cb(lv_event_t *e)
+{
+    app_close_modal(lv_event_get_user_data(e));
+}
+
+void ui_build_modal_search(App *app)
+{
+    lv_obj_t *panel = modal_panel(app, 760, 500);
+    modal_common_title(app, panel, "搜索游戏", "在所有平台中按名称查找");
+
+    lv_obj_t *box = ui_rect(panel, 30, 112, 700, 52, 16, PAL.card);
+    lv_obj_set_style_bg_opa(box, 190, 0);
+    lv_obj_set_style_border_width(box, 1, 0);
+    lv_obj_set_style_border_color(box, lv_color_hex(PAL.border_focus), 0);
+    lv_obj_set_style_border_opa(box, 120, 0);
+    lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(box, ime_box_clicked, LV_EVENT_CLICKED, app);
+    char shown[300];
+    if (app->search_buf[0]) modal_input_tail(shown, sizeof(shown), app->search_buf, 60);
+    else snprintf(shown, sizeof(shown), "输入游戏名称...");
+    app->ui.modal_input = ui_label(box, shown, FONT_MD, app->search_buf[0] ? PAL.text : PAL.text3,
+                                   18, 14, 664, 26);
+    lv_label_set_long_mode(app->ui.modal_input, LV_LABEL_LONG_CLIP);
+    lv_obj_t *sclose = ui_rect(panel, 620, 26, 110, 38, 19, PAL.card);
+    lv_obj_set_style_bg_opa(sclose, 170, 0);
+    lv_obj_set_style_border_width(sclose, 1, 0);
+    lv_obj_set_style_border_color(sclose, lv_color_hex(PAL.border_focus), 0);
+    lv_obj_set_style_border_opa(sclose, 150, 0);
+    lv_obj_add_flag(sclose, LV_OBJ_FLAG_CLICKABLE);
+    ui_label_center(sclose, "关闭", FONT_SM, PAL.text2, 0, 8, 110, 22);
+    lv_obj_add_event_cb(sclose, search_close_cb, LV_EVENT_CLICKED, app);
+    modal_glass_fill(sclose, false, true);
+
+    GameList list = library_query(&app->library, "all", SORT_NAME, FILTER_ALL, app->search_buf);
+    if (app->search_focus >= list.count) app->search_focus = list.count > 0 ? list.count - 1 : 0;
+    if (app->search_focus < 0) app->search_focus = 0;
+    app->ui.modal_list_count = 0;
+    if (app->search_buf[0] == '\0') {
+        ui_label(panel, "输入关键字开始搜索。中文、英文名称都可以。", FONT_SM, PAL.text3, 34, 198, 660, 24);
+    } else if (list.count == 0) {
+        ui_label(panel, "没有找到匹配的游戏。", FONT_MD, PAL.text2, 34, 198, 660, 30);
+    } else {
+        char count[64];
+        snprintf(count, sizeof(count), "%d 个结果", list.count);
+        ui_label(panel, count, FONT_XS, PAL.accent2, 34, 176, 300, 20);
+        for (int i = 0; i < 7 && i < list.count; i++) {
+            Game *g = list.items[i];
+            bool sel = i == app->search_focus;
+            lv_obj_t *row = ui_rect(panel, 30, 204 + i * 38, 700, 34, 12,
+                                    PAL.card);
+            lv_obj_set_style_bg_opa(row, 80, 0);
+            modal_glass_fill(row, sel, false);
+            lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_t *nl = ui_label(row, g->name, FONT_SM, PAL.text,
+                                    14, 6, 500, 22);
+            lv_label_set_long_mode(nl, LV_LABEL_LONG_DOT);
+            const char *pn = catalog_zh_name(g->platform_id);
+            lv_obj_t *pl = ui_label(row, pn, FONT_XS, PAL.text3, 500, 7, 160, 20);
+            lv_obj_set_style_text_align(pl, LV_TEXT_ALIGN_RIGHT, 0);
+            ModalCtx *ctx = xmalloc(sizeof(*ctx));
+            ctx->app = app;
+            ctx->index = i;
+            snprintf(ctx->id, sizeof(ctx->id), "%s", g->id);
+            lv_obj_add_event_cb(row, search_row_cb, LV_EVENT_CLICKED, ctx);
+            lv_obj_add_event_cb(row, modal_ctx_free, LV_EVENT_DELETE, ctx);
+            app->ui.modal_list[app->ui.modal_list_count++] = row;
+        }
+    }
+    char search_hint[96];
+    ui_button_hint(app, search_hint, sizeof(search_hint),
+                   "上下 选择 / {A} 打开 / {B} 关闭");
+    ui_label(panel, search_hint, FONT_XS, PAL.text3, 30, 474, 700, 20);
+    if (app->search_focus >= 0 && app->search_focus < app->ui.modal_list_count &&
+        app->ui.modal_list[app->search_focus])
+        ui_focus_rainbow_animate(app->ui.modal_list[app->search_focus]);
+    game_list_free(&list);
+}
+
+/* ── Detail ───────────────────────────────────────────────────────────────── */
+
+static void detail_launch_cb(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    Game *g = library_find_game(&app->library, app->selected_game_id);
+    if (g) { app_close_modal(app); app_launch_game(app, g); }
+}
+
+static void detail_fav_cb(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    Game *g = library_find_game(&app->library, app->selected_game_id);
+    if (g) { app_toggle_favorite(app, g); ui_build_modal(app); }
+}
+
+static void detail_edit_cb(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    Game *g = library_find_game(&app->library, app->selected_game_id);
+    if (!g) return;
+    app_close_modal(app);
+    app_open_text(app, TEXT_GAME_COMMAND, 0, "游戏启动命令", g->command,
+                  "留空则使用平台默认命令。%ROM% 表示游戏路径。");
+}
+
+void ui_build_modal_detail(App *app)
+{
+    Game *g = library_find_game(&app->library, app->selected_game_id);
+    if (!g) return;
+    lv_obj_t *panel = modal_panel(app, 760, 520);
+    lv_obj_t *cover = ui_rect(panel, 30, 34, 300, 400, 20, PAL.card_soft);
+    lv_obj_set_style_clip_corner(cover, true, 0);
+    if (g->cover_path && g->cover_path[0] && file_exists(g->cover_path)) {
+        lv_obj_t *img = lv_image_create(cover);
+        lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_style_all(img);
+        lv_obj_set_size(img, ui_scale_x(300), ui_scale_y(400));
+        lv_obj_center(img);
+        char *src = ui_img_src(g->cover_path);
+        lv_image_set_src(img, src);
+        lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CONTAIN);
+        free(src);
+    } else {
+        char glyph[8] = {0};
+        int bytes = 1;
+        unsigned char c = (unsigned char)g->name[0];
+        if ((c & 0xE0) == 0xC0) bytes = 2;
+        else if ((c & 0xF0) == 0xE0) bytes = 3;
+        else if ((c & 0xF8) == 0xF0) bytes = 4;
+        memcpy(glyph, g->name, (size_t)bytes);
+        ui_label_center(cover, glyph, FONT_HERO, 0x55FFFFFF, 0, 160, 300, 90);
+    }
+
+    int x = 360;
+    ui_label(panel, catalog_zh_name(g->platform_id), FONT_XS, PAL.accent2, x, 38, 360, 20);
+    lv_obj_t *title = ui_label(panel, g->name, FONT_XXL, PAL.text, x, 62, 360, 76);
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    char meta[512];
+    bool has_dev = g->developer && g->developer[0];
+    bool has_date = g->release_date && g->release_date[0];
+    snprintf(meta, sizeof(meta), "%s%s%s", has_dev ? g->developer : "",
+             has_dev && has_date ? "  /  " : "",
+             has_date ? g->release_date : "");
+    lv_obj_t *ml = ui_label(panel, meta, FONT_SM, PAL.text2, x, 148, 360, 24);
+    lv_label_set_long_mode(ml, LV_LABEL_LONG_DOT);
+    /* Favourite state is informational, not a destructive warning: use the
+     * theme accent (danger stays reserved for delete/uninstall actions). */
+    ui_label(panel, g->favorite ? "已收藏" : "未收藏", FONT_SM,
+             g->favorite ? PAL.accent : PAL.text3, x, 178, 200,
+             ui_text_height(FONT_SM));
+    const char *desc_text =
+        g->description && g->description[0] ? g->description : "暂无游戏简介。";
+    lv_font_t *desc_font = strlen(desc_text) > 360 ? FONT_XS : FONT_SM;
+    lv_obj_t *desc = ui_label(panel, desc_text, desc_font, PAL.text2,
+                              x, 212, 360, 150);
+    lv_label_set_long_mode(desc, LV_LABEL_LONG_WRAP);
+    char *played = format_playtime(g->play_seconds);
+    char stats[256];
+    snprintf(stats, sizeof(stats), "游玩 %d 次  /  %s", g->play_count, played);
+    free(played);
+    ui_label(panel, stats, FONT_XS, PAL.text3, x, 372, 360, 22);
+
+    lv_obj_t *b1 = ui_rect(panel, x, 420, 140, 44, 22, PAL.accent);
+    lv_obj_set_style_bg_opa(b1, 230, 0);
+    lv_obj_add_flag(b1, LV_OBJ_FLAG_CLICKABLE);
+    ui_label_center(b1, "开始游戏", FONT_SM, 0xFFFFFFFF, 0, 11, 140, 22);
+    lv_obj_add_event_cb(b1, detail_launch_cb, LV_EVENT_CLICKED, app);
+    lv_obj_t *b2 = ui_rect(panel, x + 154, 420, 100, 44, 22, PAL.card);
+    lv_obj_add_flag(b2, LV_OBJ_FLAG_CLICKABLE);
+    ui_label_center(b2, g->favorite ? "取消收藏" : "收藏", FONT_SM, PAL.text, 0, 11, 100, 22);
+    lv_obj_add_event_cb(b2, detail_fav_cb, LV_EVENT_CLICKED, app);
+    lv_obj_t *b3 = ui_rect(panel, x + 268, 420, 100, 44, 22, PAL.card);
+    lv_obj_add_flag(b3, LV_OBJ_FLAG_CLICKABLE);
+    ui_label_center(b3, "编辑命令", FONT_SM, PAL.text, 0, 11, 100, 22);
+    lv_obj_add_event_cb(b3, detail_edit_cb, LV_EVENT_CLICKED, app);
+    modal_glass_fill(b2, false, true);
+    modal_glass_fill(b3, false, true);
+    lv_obj_set_style_border_color(b1, lv_color_hex(PAL.accent), 0);
+    lv_obj_set_style_border_width(b1, 1, 0);
+    lv_obj_set_style_border_opa(b1, 230, 0);
+
+    char detail_hint[160];
+    ui_button_hint(app, detail_hint, sizeof(detail_hint),
+                   "{A} 开始游戏 / {Y} 收藏 / {X} 编辑命令 / {B} 关闭");
+    ui_label(panel, detail_hint, FONT_XS, PAL.text3, 30, 496, 700, 20);
+}
+
+/* ── Text ─────────────────────────────────────────────────────────────────── */
+
+static void text_browse_cb(lv_event_t *e)
+{
+    app_files_pick_start(lv_event_get_user_data(e));
+}
+
+static void text_confirm_cb(lv_event_t *e)
+{
+    app_input(lv_event_get_user_data(e), IN_CONFIRM, NULL);
+}
+
+static void text_cancel_cb(lv_event_t *e)
+{
+    app_input(lv_event_get_user_data(e), IN_CANCEL, NULL);
+}
+
+void ui_build_modal_text(App *app)
+{
+    lv_obj_t *panel = modal_panel(app, 760, 340);
+    modal_common_title(app, panel, app->modal_title, app->modal_hint);
+    lv_obj_t *box = ui_rect(panel, 30, 122, 700, 60, 16, PAL.card);
+    lv_obj_set_style_bg_opa(box, 190, 0);
+    lv_obj_set_style_border_width(box, 1, 0);
+    lv_obj_set_style_border_color(box, lv_color_hex(PAL.border_focus), 0);
+    lv_obj_set_style_border_opa(box, 120, 0);
+    lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(box, ime_box_clicked, LV_EVENT_CLICKED, app);
+    char body[2100], shown[2100];
+    if (app->text_purpose == TEXT_SMB_PASS) {
+        size_t n = strlen(app->input_buf);
+        if (n >= sizeof(body) - 1) n = sizeof(body) - 2;
+        memset(body, '*', n);
+        body[n] = '\0';
+    } else {
+        snprintf(body, sizeof(body), "%s",
+                 app->input_buf[0] ? app->input_buf : "");
+    }
+    modal_input_tail(shown, sizeof(shown), body, 60);
+    app->ui.modal_input = ui_label(box, shown, FONT_MD,
+                                   app->input_buf[0] ? PAL.text : PAL.text3, 18, 16, 664, 28);
+    lv_label_set_long_mode(app->ui.modal_input, LV_LABEL_LONG_CLIP);
+    bool can_browse = app_files_pick_supported(app);
+    const char *hint = "直接输入字符 / {A} 确认 / {B} 取消 / 退格 删除";
+    if (can_browse)
+        hint = app->text_purpose == TEXT_ROOT ?
+            "{Y} 浏览目录 / {A} 确认 / {B} 取消 / 退格 删除" :
+            "{Y} 浏览文件 / {A} 确认 / {B} 取消 / 退格 删除";
+    char text_hint[192];
+    ui_button_hint(app, text_hint, sizeof(text_hint), hint);
+    ui_label(panel, text_hint, FONT_XS, PAL.text3, 30, 300,
+             can_browse ? 450 : 480, 20);
+    lv_obj_t *cancel = ui_rect(panel, 520, 252, 90, 40, 20, PAL.card);
+    lv_obj_set_style_bg_opa(cancel, 170, 0);
+    lv_obj_set_style_border_width(cancel, 1, 0);
+    lv_obj_set_style_border_color(cancel, lv_color_hex(PAL.border), 0);
+    lv_obj_add_flag(cancel, LV_OBJ_FLAG_CLICKABLE);
+    ui_label_center(cancel, "取消", FONT_SM, PAL.text2, 0, 8, 90, 22);
+    lv_obj_add_event_cb(cancel, text_cancel_cb, LV_EVENT_CLICKED, app);
+    lv_obj_t *ok = ui_rect(panel, 620, 252, 110, 40, 20, PAL.accent);
+    lv_obj_set_style_bg_opa(ok, 230, 0);
+    lv_obj_add_flag(ok, LV_OBJ_FLAG_CLICKABLE);
+    ui_label_center(ok, "确定", FONT_SM, 0xFFFFFFFF, 0, 8, 110, 22);
+    lv_obj_add_event_cb(ok, text_confirm_cb, LV_EVENT_CLICKED, app);
+    modal_glass_fill(cancel, false, true);
+    lv_obj_set_style_border_width(ok, 1, 0);
+    lv_obj_set_style_border_color(ok, lv_color_hex(PAL.accent), 0);
+    lv_obj_set_style_border_opa(ok, 240, 0);
+    if (can_browse) {
+        lv_obj_t *btn = ui_rect(panel, 620, 26, 110, 38, 19, PAL.card);
+        lv_obj_set_style_bg_opa(btn, 170, 0);
+        lv_obj_set_style_border_width(btn, 1, 0);
+        lv_obj_set_style_border_color(btn, lv_color_hex(PAL.border_focus), 0);
+        lv_obj_set_style_border_opa(btn, 150, 0);
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+        ui_label_center(btn, app->text_purpose == TEXT_ROOT ? "浏览目录" : "浏览文件",
+                        FONT_SM, PAL.accent2, 0, 8, 110, 22);
+        lv_obj_add_event_cb(btn, text_browse_cb, LV_EVENT_CLICKED, app);
+        modal_glass_fill(btn, false, true);
+    }
+}
+
+/* ── Confirm ──────────────────────────────────────────────────────────────── */
+
+static void confirm_yes_cb(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    app->confirm_focus = 0;
+    /* Reuse the keyboard path. */
+    app_input(app, IN_CONFIRM, NULL);
+}
+
+static void confirm_no_cb(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    app_close_modal(app);
+}
+
+void ui_build_modal_confirm(App *app)
+{
+    lv_obj_t *panel = modal_panel(app, 600, 290);
+    lv_obj_t *title = ui_label(panel, app->modal_title, FONT_XL, PAL.text,
+                               30, 34, 540, 36);
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    lv_font_t *body_font = strlen(app->modal_body) > 120 ? FONT_XS : FONT_SM;
+    lv_obj_t *body = ui_label(panel, app->modal_body, body_font,
+                              PAL.text2, 30, 82, 540, 96);
+    lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
+    lv_obj_t *yes = ui_rect(panel, 170, 196, 120, 44, 22, PAL.card);
+    lv_obj_set_style_bg_opa(yes, 160, 0);
+    lv_obj_add_flag(yes, LV_OBJ_FLAG_CLICKABLE);
+    ui_label_center(yes, "确认", FONT_MD, PAL.text, 0, 10, 120, 24);
+    lv_obj_add_event_cb(yes, confirm_yes_cb, LV_EVENT_CLICKED, app);
+    lv_obj_t *no = ui_rect(panel, 310, 196, 120, 44, 22, PAL.card);
+    lv_obj_set_style_bg_opa(no, 160, 0);
+    lv_obj_add_flag(no, LV_OBJ_FLAG_CLICKABLE);
+    ui_label_center(no, "取消", FONT_MD, PAL.text, 0, 10, 120, 24);
+    lv_obj_add_event_cb(no, confirm_no_cb, LV_EVENT_CLICKED, app);
+    modal_glass_fill(yes, app->confirm_focus == 0, true);
+    modal_glass_fill(no, app->confirm_focus == 1, true);
+    ui_focus_rainbow_animate(app->confirm_focus == 0 ? yes : no);
+    char confirm_hint[96];
+    ui_button_hint(app, confirm_hint, sizeof(confirm_hint),
+                   "左右 选择 / {A} 确认 / {B} 取消");
+    ui_label_center(panel, confirm_hint, FONT_XS, PAL.text3, 0, 254, 600, 20);
+}
+
+/* ── Choice ───────────────────────────────────────────────────────────────── */
+
+static void choice_scroll_cb(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    if (app) app->core_scrolled = true;
+}
+
+static void choice_row_pressed_cb(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    if (app) app->core_scrolled = false;
+}
+
+static void choice_click_cb(lv_event_t *e)
+{
+    ModalCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx) return;
+    App *app = ctx->app;
+    /* A swipe inside the scrollable core list must not launch the core that
+     * happens to be under the finger when it is released. */
+    if (app->choice_purpose == CHOICE_CORE && app->core_scrolled) {
+        app->core_scrolled = false;
+        return;
+    }
+    int values[8] = {0, 4, 5, 6, 7, 8};
+    int value = ctx->index;
+    if (app->choice_purpose == CHOICE_THEME) value = ctx->index;
+    else if (app->choice_purpose == CHOICE_COLUMNS) value = values[ctx->index];
+    else if (app->choice_purpose == CHOICE_SORT) value = ctx->index;
+    else if (app->choice_purpose == CHOICE_UI_SCALE) {
+        int vals[16];
+        int n = app_ui_scale_values(vals, 16, app_ui_scale_max(app));
+        value = (ctx->index >= 0 && ctx->index < n) ? vals[ctx->index] : 100;
+    }
+    else value = ctx->index;
+    app_do_choice(app, ctx->index, value);
+}
+
+static void choice_default_cb(lv_event_t *e)
+{
+    lv_event_stop_bubbling(e);
+    ModalCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx || !ctx->app) return;
+    App *app = ctx->app;
+    if (ctx->index < 0 || ctx->index >= app->files_open_with_count) return;
+    int app_index = app->files_open_with_apps[ctx->index];
+    app_close_modal(app);
+    app_files_open_with(app, app_index, true);
+}
+
+void ui_build_modal_choice(App *app)
+{
+    const char *opts[512];
+    int n = 0;
+    app->core_scrolled = false;
+    if (app->choice_purpose == CHOICE_CORE) {
+        n = app->core_item_count;
+        if (n > 64) n = 64;
+        for (int i = 0; i < n; i++) opts[i] = app->core_items[i].label;
+    } else if (app->choice_purpose == CHOICE_THEME) {
+        n = theme_preset_count() + 1;
+        for (int i = 0; i < n - 1 && i < 15; i++) opts[i] = theme_preset_name(i);
+        opts[n - 1] = "自动（深色/浅色）";
+    } else if (app->choice_purpose == CHOICE_COLUMNS) {
+        n = 6;
+        const char *o[] = {"自动（按窗口宽度）", "4 列", "5 列", "6 列", "7 列", "8 列"};
+        for (int i = 0; i < 6; i++) opts[i] = o[i];
+    } else if (app->choice_purpose == CHOICE_SORT) {
+        n = 4;
+        const char *o[] = {"名称 A-Z", "最近游玩", "最多游玩", "收藏优先"};
+        for (int i = 0; i < 4; i++) opts[i] = o[i];
+    } else if (app->choice_purpose == CHOICE_RENDERER) {
+        n = 4;
+        const char *o[] = {"OpenGL", "OpenGL ES", "VULKAN", "软件（兼容）"};
+        for (int i = 0; i < 4; i++) opts[i] = o[i];
+    } else if (app->choice_purpose == CHOICE_LANGUAGE) {
+        n = 2;
+        opts[0] = "中文";
+        opts[1] = "English";
+    } else if (app->choice_purpose == CHOICE_EXTRACT_TARGET) {
+        n = 2;
+        opts[0] = "解压到当前目录";
+        opts[1] = "解压到指定目录…";
+    } else if (app->choice_purpose == CHOICE_OPEN_WITH) {
+        n = app->files_open_with_count + (app->files_open_with_builtin ? 1 : 0);
+        if (n > 64) n = 64;
+        for (int i = 0; i < n; i++) {
+            if (app->files_open_with_builtin) {
+                if (i == 0) { opts[i] = "内置文本编辑器"; continue; }
+                opts[i] = app->apps.apps[app->files_open_with_apps[i - 1]].name;
+            } else {
+                opts[i] = app->apps.apps[app->files_open_with_apps[i]].name;
+            }
+        }
+    } else if (app->choice_purpose == CHOICE_ARCHIVE_FORMAT) {
+        n = 3;
+        opts[0] = "7Z";
+        opts[1] = "ZIP";
+        opts[2] = "TAR";
+    } else if (app->choice_purpose == CHOICE_TIMEZONE) {
+        n = app_timezone_option_count(app);
+        if (n > 64) n = 64;
+        for (int i = 0; i < n; i++) opts[i] = app_timezone_option_label(app, i);
+    } else if (app->choice_purpose == CHOICE_UI_SCALE) {
+        static char labels[16][24];
+        int vals[16];
+        int max = app_ui_scale_max(app);
+        n = app_ui_scale_values(vals, 16, max);
+        for (int i = 0; i < n; i++) {
+            snprintf(labels[i], sizeof(labels[i]), "%.2fx  (%d%%)",
+                     (double)vals[i] / 100.0, vals[i]);
+            opts[i] = labels[i];
+        }
+    } else {
+        n = 4;
+        const char *o[] = {"全部游戏", "仅收藏", "未游玩", "多人游戏"};
+        for (int i = 0; i < 4; i++) opts[i] = o[i];
+    }
+    if (n <= 0) {
+        fprintf(stderr, "[modal] choice without options\n");
+        app_close_modal(app);
+        return;
+    }
+    /* A list can shrink (e.g. timezone/cores) while the saved focus still
+     * points past the end; clamp before indexing options[]. */
+    if (app->choice_focus < 0) app->choice_focus = 0;
+    if (app->choice_focus >= n) app->choice_focus = n - 1;
+
+    int current = -1;
+    if (app->choice_purpose == CHOICE_TIMEZONE) {
+        current = app_timezone_current_option(app);
+    } else if (app->choice_purpose == CHOICE_LANGUAGE) {
+        current = app->config.language == 1 ? 1 : 0;
+    } else if (app->choice_purpose == CHOICE_THEME) {
+        current = app->config.theme_auto ? theme_preset_count()
+                                         : app->config.theme;
+    } else if (app->choice_purpose == CHOICE_COLUMNS) {
+        const int vals[] = {0, 4, 5, 6, 7, 8};
+        for (int i = 0; i < 6; i++)
+            if (vals[i] == app->grid_columns) current = i;
+    } else if (app->choice_purpose == CHOICE_RENDERER) {
+        const char *cfg = app->config.renderer;
+        if (strstr(cfg, "gles") || strstr(cfg, "GLES")) current = 1;
+        else if (strstr(cfg, "vulkan") || strstr(cfg, "Vulkan")) current = 2;
+        else if (strstr(cfg, "software") || strstr(cfg, "Software") ||
+                 strcmp(cfg, "sw") == 0 || strcmp(cfg, "sdl") == 0) current = 3;
+        else if (*cfg) current = 0;
+    } else if (app->choice_purpose == CHOICE_SORT) {
+        current = app->sort_mode;
+    } else if (app->choice_purpose == CHOICE_FILTER) {
+        current = app->filter_mode;
+    } else if (app->choice_purpose == CHOICE_UI_SCALE &&
+               !app->config.ui_scale_auto) {
+        int vals[16];
+        int vn = app_ui_scale_values(vals, 16, app_ui_scale_max(app));
+        for (int i = 0; i < vn; i++)
+            if (vals[i] == app->config.ui_scale) current = i;
+    }
+    if (current >= n) current = -1;
+
+    /* 超过 8 项时才使用滚动容器；短列表保持原有紧凑布局。 */
+    int max_visible = 8;
+    int phys_h = app->backend.height > 0 ? app->backend.height : app->layout.h;
+    if (phys_h <= 260) max_visible = 2;
+    else if (phys_h <= 360) max_visible = 5;
+    else if (phys_h <= 520) max_visible = 6;
+    int visible = n < max_visible ? n : max_visible;
+    if (visible < 1) visible = 1;
+    int list_h = visible * 48;
+    /* LVGL 会在可视区底部多画一行，预留一行高度避免压住按键提示。 */
+    int h = 170 + list_h;
+    lv_obj_t *panel = modal_panel(app, 600, h);
+    lv_obj_t *title = ui_label(panel, app->modal_title, FONT_XL, PAL.text,
+                               30, 26, 540, 34);
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    lv_obj_t *line = ui_rect(panel, 30, 72, 540, 1, 0, PAL.border);
+    lv_obj_set_style_bg_opa(line, 150, 0);
+
+    /* The shared modal cap may make the panel shorter than the requested
+     * list; recompute how many rows actually fit so nothing clips. */
+    {
+        lv_obj_update_layout(panel);
+        int panel_h = ui_unscale_y(lv_obj_get_height(panel));
+        int avail = panel_h - 88 - 28;
+        int fit = avail > 0 ? avail / 48 : 1;
+        if (fit < 1) fit = 1;
+        if (visible > fit) visible = fit;
+        list_h = visible * 48;
+    }
+
+    int start_index = 0;
+    if (n > visible) {
+        start_index = app->choice_focus - visible / 2;
+        if (start_index < 0) start_index = 0;
+        if (start_index + visible > n) start_index = n - visible;
+    }
+
+    /* Core lists can be long; use a real scroll container so touch users can
+     * reach every core and the trailing "all installed"/"back" rows. */
+    lv_obj_t *list_parent = panel;
+    lv_obj_t *scroll = NULL;
+    int list_x = 30, list_y = 80;
+    if (app->choice_purpose == CHOICE_CORE) {
+        scroll = lv_obj_create(panel);
+        lv_obj_remove_style_all(scroll);
+        lv_obj_set_pos(scroll, ui_scale_x(30), ui_scale_y(88));
+        lv_obj_set_size(scroll, ui_scale_x(540), ui_scale_y(list_h));
+        lv_obj_set_style_bg_opa(scroll, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(scroll, 0, 0);
+        lv_obj_set_style_pad_all(scroll, 0, 0);
+        lv_obj_set_style_radius(scroll, 0, 0);
+        lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
+        ui_scrollbar_style(scroll);
+        lv_obj_add_flag(scroll, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(scroll, choice_scroll_cb, LV_EVENT_SCROLL, app);
+        list_parent = scroll;
+        list_x = 0;
+        list_y = 0;
+    }
+    int first = scroll ? 0 : start_index;
+    int last = scroll ? n : start_index + visible;
+    lv_obj_t *focus_row = NULL;
+    for (int i = first; i < last && i < n; i++) {
+        bool sel = i == app->choice_focus;
+        int ry = list_y + (scroll ? i * 48 : (i - start_index) * 48);
+        lv_obj_t *row = ui_rect(list_parent, list_x, ry, 540, 44, 14,
+                                PAL.card);
+        lv_obj_set_style_bg_opa(row, 80, 0);
+        modal_glass_fill(row, sel, false);
+        if (sel) {
+            lv_obj_set_style_border_width(row, 2, 0);
+            lv_obj_set_style_border_color(row, lv_color_hex(PAL.border_focus), 0);
+            lv_obj_set_style_border_opa(row, 255, 0);
+        }
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(row, choice_row_pressed_cb, LV_EVENT_PRESSED, app);
+        int text_x = 18;
+        int text_w = 480;
+        if (app->choice_purpose == CHOICE_OPEN_WITH) {
+            bool builtin = app->files_open_with_builtin;
+            bool is_builtin = builtin && i == 0;
+            int list_index = builtin ? i - 1 : i;
+            text_x = 54;
+            text_w = 380;
+            if (is_builtin) {
+                ui_label(row, LV_SYMBOL_EDIT, FONT_MD, PAL.accent2,
+                         14, 9, 28, 24);
+            } else {
+                int app_index = (list_index >= 0 &&
+                                 list_index < app->files_open_with_count) ?
+                                app->files_open_with_apps[list_index] : -1;
+                AppEntry *ae = (app_index >= 0) ? &app->apps.apps[app_index] : NULL;
+                char *src = (ae && ae->icon[0] && file_exists(ae->icon)) ?
+                            ui_img_src(ae->icon) : NULL;
+                if (src) {
+                    lv_obj_t *icon = lv_image_create(row);
+                    lv_obj_remove_flag(icon, LV_OBJ_FLAG_CLICKABLE);
+                    lv_obj_remove_style_all(icon);
+                    lv_obj_set_pos(icon, 14, 10);
+                    lv_obj_set_size(icon, 28, 28);
+                    lv_image_set_src(icon, src);
+                    lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
+                    free(src);
+                } else {
+                    ui_label(row, LV_SYMBOL_FILE, FONT_MD, PAL.text2,
+                             14, 9, 28, 24);
+                }
+            }
+            int def_index = builtin ? app->files_open_with_default + 1
+                                    : app->files_open_with_default;
+            if (is_builtin) {
+                /* The built-in editor has no "set as default" action. */
+            } else if (def_index >= 0 && i == def_index) {
+                ui_label(row, "当前默认", FONT_XS, PAL.accent2,
+                         386, 16, 146, 18);
+            } else {
+                lv_obj_t *def = ui_rect(row, 452, 11, 76, 26, 13, PAL.card_soft);
+                lv_obj_set_style_bg_opa(def, 180, 0);
+                lv_obj_set_style_border_width(def, 1, 0);
+                lv_obj_set_style_border_color(def, lv_color_hex(PAL.border_focus), 0);
+                lv_obj_set_style_border_opa(def, 90, 0);
+                lv_obj_add_flag(def, LV_OBJ_FLAG_CLICKABLE);
+                ui_label_center(def, "设为默认", FONT_XS, PAL.text2,
+                                0, 5, 76, 16);
+                ModalCtx *dctx = xmalloc(sizeof(*dctx));
+                dctx->app = app;
+                dctx->index = list_index;
+                dctx->id[0] = '\0';
+                lv_obj_add_event_cb(def, choice_default_cb, LV_EVENT_CLICKED, dctx);
+                lv_obj_add_event_cb(def, modal_ctx_free, LV_EVENT_DELETE, dctx);
+            }
+        }
+        lv_obj_t *opt = ui_label(row, opts[i], FONT_MD, PAL.text,
+                                 text_x, 12, text_w, 24);
+        lv_label_set_long_mode(opt, LV_LABEL_LONG_DOT);
+        if (i == current && app->choice_purpose != CHOICE_OPEN_WITH) {
+            ui_label_center(row, LV_SYMBOL_OK, FONT_SM, PAL.success,
+                            498, 14, 24, 20);
+        } else if (sel && app->choice_purpose != CHOICE_OPEN_WITH) {
+            lv_obj_t *dot = ui_rect(row, 500, 14, 20, 20, 10, PAL.accent);
+            lv_obj_set_style_bg_opa(dot, 230, 0);
+        }
+        ModalCtx *ctx = xmalloc(sizeof(*ctx));
+        ctx->app = app;
+        ctx->index = i;
+        ctx->id[0] = '\0';
+        lv_obj_add_event_cb(row, choice_click_cb, LV_EVENT_CLICKED, ctx);
+        lv_obj_add_event_cb(row, modal_ctx_free, LV_EVENT_DELETE, ctx);
+        if (i == app->choice_focus)
+            focus_row = row;
+    }
+    if (scroll && focus_row) {
+        lv_obj_update_layout(scroll);
+        lv_obj_scroll_to_view(focus_row, LV_ANIM_OFF);
+    }
+    if (focus_row) ui_focus_rainbow_animate(focus_row);
+    const char *hint;
+    if (app->choice_purpose == CHOICE_CORE)
+        hint = app->core_picker_all ?
+            "上下 选择 / {A} 确认 / {B} 返回兼容核心" :
+            "上下 选择 / {A} 确认 / {B} 取消";
+    else if (app->choice_purpose == CHOICE_OPEN_WITH)
+        hint = (app->files_open_with_builtin &&
+                app->files_open_with_count == 0)
+            ? "上下 选择 / {A} 打开 / {B} 返回"
+            : "上下 选择 / {A} 仅本次打开 / {Y} 设为默认 / {B} 返回";
+    else
+        hint = "上下 选择 / {A} 确认 / {B} 取消";
+    char hintbuf[160];
+    ui_button_hint(app, hintbuf, sizeof(hintbuf), hint);
+    ui_label_center(panel, hintbuf, FONT_XS, PAL.text3, 0, h - 36, 600, 20);
+}
+
+/* ── Menu ─────────────────────────────────────────────────────────────────── */
+
+static void menu_click_cb(lv_event_t *e)
+{
+    ModalCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx) return;
+    App *app = ctx->app;
+    const char *labels[20];
+    MenuAction acts[20];
+    int n = 0;
+    app_menu_labels(app, labels, acts, &n);
+    if (ctx->index >= 0 && ctx->index < n) app_run_menu_action(app, acts[ctx->index]);
+}
+
+static void menu_info_close_cb(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    app_close_modal(app);
+}
+
+static void ui_build_modal_menu_info(App *app)
+{
+    static const char *keys[5] = {"名称", "类型", "大小", "修改时间", "位置"};
+    const char *vals[5] = {
+        app->file_info_name, app->file_info_type, app->file_info_size,
+        app->file_info_time, app->file_info_path,
+    };
+    int n = 5;
+    int h = 130 + n * 50;
+    lv_obj_t *panel = modal_panel(app, 560, h);
+    ui_label(panel, "文件属性", FONT_XL, PAL.text, 30, 26, 500, 34);
+    lv_obj_t *line = ui_rect(panel, 30, 72, 500, 1, 0, PAL.border);
+    lv_obj_set_style_bg_opa(line, 150, 0);
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *row = ui_rect(panel, 30, 84 + i * 50, 500, 42, 12, PAL.card);
+        lv_obj_set_style_bg_opa(row, 55, 0);
+        modal_glass_fill(row, false, false);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        ui_label(row, keys[i], FONT_XS, PAL.text3, 18, 12, 84, 20);
+        lv_obj_t *v = ui_label(row, vals[i], i == 0 ? FONT_MD : FONT_SM,
+                               i == 0 ? PAL.accent2 : PAL.text,
+                               110, i == 0 ? 9 : 11, 372, 24);
+        lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
+        lv_obj_add_event_cb(row, menu_info_close_cb, LV_EVENT_CLICKED, app);
+    }
+    char hint[64];
+    ui_button_hint(app, hint, sizeof(hint), "{A} / {B} / Esc 关闭");
+    ui_label_center(panel, hint, FONT_XS, PAL.text3, 0, h - 34, 560, 20);
+}
+
+static int g_menu_scroll_y;
+
+static void menu_scroll_cb(lv_event_t *e)
+{
+    lv_obj_t *list = lv_event_get_target(e);
+    if (list) g_menu_scroll_y = (int)lv_obj_get_scroll_y(list);
+}
+
+void ui_build_modal_menu(App *app)
+{
+    if (app->menu_info) {
+        ui_build_modal_menu_info(app);
+        return;
+    }    const char *labels[20];
+    MenuAction acts[20];
+    int n = 0;
+    app_menu_labels(app, labels, acts, &n);
+    /* Long menus (the file manager has up to 15 entries) used to be scaled
+     * down until the whole list fitted, which made the text unreadable.
+     * Cap the panel to the available height and scroll the rows instead. */
+    UiLayout *L = &app->layout;
+    int max_h = L->h - L->pad * 2;
+    if (max_h < 200) max_h = 200;
+    int h = 130 + n * 50;
+    if (h > max_h) h = max_h;
+    lv_obj_t *panel = modal_panel(app, 560, h);
+    ui_label(panel, "工具菜单", FONT_XL, PAL.text, 30, 26, 500, 34);
+    lv_obj_t *line = ui_rect(panel, 30, 72, 500, 1, 0, PAL.border);
+    lv_obj_set_style_bg_opa(line, 150, 0);
+    int list_top = 84;
+    lv_obj_update_layout(panel);
+    int panel_h = ui_unscale_y(lv_obj_get_height(panel));
+    int list_h = panel_h - list_top - 46;
+    if (list_h < 50) list_h = 50;
+    lv_obj_t *list = ui_rect(panel, 30, list_top, 500, list_h, 0, PAL.card);
+    lv_obj_set_style_bg_opa(list, 0, 0);
+    lv_obj_set_style_pad_all(list, 0, 0);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    ui_scrollbar_style(list);
+    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(list, menu_scroll_cb, LV_EVENT_SCROLL, NULL);
+    app->ui.modal_scroll = list;
+    lv_obj_t *focus_row = NULL;
+    for (int i = 0; i < n; i++) {
+        bool sel = i == app->menu_focus;
+        lv_obj_t *row = ui_rect(list, 0, i * 50, 500, 42, 12,
+                                PAL.card);
+        lv_obj_set_style_bg_opa(row, 65, 0);
+        modal_glass_fill(row, sel, false);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        ui_label(row, labels[i], FONT_MD, PAL.text, 18, 9, 450, 24);
+        if (acts[i] == MENU_QUIT) lv_obj_set_style_text_color(
+            lv_obj_get_child(row, 0), lv_color_hex(PAL.danger), 0);
+        ModalCtx *ctx = xmalloc(sizeof(*ctx));
+        ctx->app = app;
+        ctx->index = i;
+        ctx->id[0] = '\0';
+        lv_obj_add_event_cb(row, menu_click_cb, LV_EVENT_CLICKED, ctx);
+        lv_obj_add_event_cb(row, modal_ctx_free, LV_EVENT_DELETE, ctx);
+        if (sel) focus_row = row;
+    }
+    if (focus_row) {
+        lv_obj_update_layout(list);
+        lv_obj_scroll_to_y(list, g_menu_scroll_y, LV_ANIM_OFF);
+        int row_y = ui_scale_y(app->menu_focus * 50);
+        int row_h = ui_scale_y(42);
+        int view_h = lv_obj_get_height(list);
+        int sy = (int)lv_obj_get_scroll_y(list);
+        if (row_y < sy)
+            lv_obj_scroll_to_y(list, row_y, LV_ANIM_OFF);
+        else if (row_y + row_h > sy + view_h)
+            lv_obj_scroll_to_y(list, row_y + row_h - view_h, LV_ANIM_OFF);
+        ui_focus_rainbow_animate(focus_row);
+    }
+    char hint[128];
+    ui_button_hint(app, hint, sizeof(hint),
+                   "{A} 执行 / 上下 滚动 / {B} 关闭");
+    ui_label_center(panel, hint, FONT_XS, PAL.text3, 0, h - 34, 560, 20);
+}
+
+/* ── Roots ────────────────────────────────────────────────────────────────── */
+
+static void roots_row_cb(lv_event_t *e)
+{
+    ModalCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx) return;
+    App *app = ctx->app;
+    app->roots_focus = ctx->index;
+    if (app->config.root_count > 0) {
+        app_open_confirm(app, CONFIRM_REMOVE_ROOT, ctx->index,
+                         "移除这个目录？", app->config.roots[ctx->index]);
+    }
+}
+
+void ui_build_modal_roots(App *app)
+{
+    int count = app->config.root_count;
+    int visible = count > 8 ? 8 : (count > 0 ? count : 1);
+    int h = 116 + visible * 44 + 26;
+    lv_obj_t *panel = modal_panel(app, 820, h);
+    modal_common_title(app, panel, "游戏目录",
+                       "太极会扫描这些目录下的平台子文件夹");
+    if (count == 0) {
+        ui_label(panel, "还没有添加目录。", FONT_MD, PAL.text2, 34, 140, 700, 30);
+    } else {
+        if (app->roots_focus >= count) app->roots_focus = count - 1;
+        if (app->roots_focus < 0) app->roots_focus = 0;
+        /* The old builder stopped at eight roots, while the input handler
+         * still let the focus run to the end of a longer list.  Scroll instead
+         * so every configured directory stays reachable. */
+        lv_obj_t *list = lv_obj_create(panel);
+        lv_obj_remove_style_all(list);
+        lv_obj_set_pos(list, ui_scale_x(30), ui_scale_y(116));
+        lv_obj_set_size(list, ui_scale_x(760), ui_scale_y(visible * 44));
+        lv_obj_set_style_pad_all(list, 0, 0);
+        lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+        lv_obj_set_scroll_dir(list, LV_DIR_VER);
+        ui_scrollbar_style(list);
+        lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *roots_focus_row = NULL;
+        for (int i = 0; i < count; i++) {
+            bool sel = i == app->roots_focus;
+            lv_obj_t *row = ui_rect(list, 0, i * 44, 760, 38, 12, PAL.card);
+            lv_obj_set_style_bg_opa(row, 75, 0);
+            modal_glass_fill(row, sel, false);
+            lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_t *path = ui_label(row, app->config.roots[i], FONT_SM,
+                                      PAL.text, 14, 8, 730, 22);
+            lv_label_set_long_mode(path, LV_LABEL_LONG_DOT);
+            ModalCtx *ctx = xmalloc(sizeof(*ctx));
+            ctx->app = app;
+            ctx->index = i;
+            ctx->id[0] = '\0';
+            lv_obj_add_event_cb(row, roots_row_cb, LV_EVENT_CLICKED, ctx);
+            lv_obj_add_event_cb(row, modal_ctx_free, LV_EVENT_DELETE, ctx);
+            if (sel) roots_focus_row = row;
+        }
+        if (roots_focus_row) {
+            lv_obj_update_layout(list);
+            lv_obj_scroll_to_view(roots_focus_row, LV_ANIM_OFF);
+            ui_focus_rainbow_animate(roots_focus_row);
+        }
+    }
+    char roots_hint[96];
+    ui_button_hint(app, roots_hint, sizeof(roots_hint),
+                   "{X} 添加目录 / {A} 移除选中目录 / {B} 关闭");
+    ui_label(panel, roots_hint, FONT_XS, PAL.text3, 30,
+             116 + visible * 44 + 2, 760, 20);
+}
+
+/* ── Mapping ──────────────────────────────────────────────────────────────── */
+
+void ui_build_modal_mapping(App *app)
+{
+    lv_obj_t *panel = modal_panel(app, 700, 436);
+    ui_label(panel, "手动按键映射", FONT_XL, PAL.text, 30, 26, 640, 34);
+    ui_label(panel, "依次按下手柄上要绑定的按键。Esc 取消。", FONT_SM, PAL.text2, 30, 66, 640, 24);
+    char step_a[64], step_b[64], step_x[64], step_y[64];
+    snprintf(step_a, sizeof(step_a), "确认键（%s）",
+             backend_button_confirm_label(&app->backend));
+    snprintf(step_b, sizeof(step_b), "取消键（%s）",
+             backend_button_cancel_label(&app->backend));
+    snprintf(step_x, sizeof(step_x), "主菜单键（%s）",
+             backend_button_west_label(&app->backend));
+    snprintf(step_y, sizeof(step_y), "次菜单键（%s）",
+             backend_button_north_label(&app->backend));
+    const char *steps[] = {step_a, step_b, step_x, step_y};
+    int x = 30;
+    for (int i = 0; i < 4; i++) {
+        int y = 104 + i * 58;
+        bool cur = i == app->mapping_step;
+        bool done = i < app->mapping_step;
+        lv_obj_t *row = ui_rect(panel, x, y, 640, 46, 14,
+                                cur ? PAL.accent : PAL.card);
+        lv_obj_set_style_bg_opa(row, cur ? 36 : 75, 0);
+        modal_glass_fill(row, cur, false);
+        ui_label(row, steps[i], FONT_MD, cur ? PAL.accent2 : PAL.text, 18, 11, 300, 24);
+        char val[64];
+        if (done) snprintf(val, sizeof(val), "按钮 #%d", app->mapping_values[i]);
+        else if (cur) snprintf(val, sizeof(val), "请按键...");
+        else snprintf(val, sizeof(val), "等待");
+        lv_obj_t *v = ui_label(row, val, FONT_SM, cur ? PAL.warning : PAL.text3, 380, 12, 240, 24);
+        lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
+    }
+    ui_label(panel, "捕获后会自动保存并启用自定义映射", FONT_XS, PAL.text3,
+             30, 396, 500, 20);
+    lv_obj_t *mcancel = ui_rect(panel, 560, 380, 110, 40, 20, PAL.card);
+    lv_obj_set_style_bg_opa(mcancel, 170, 0);
+    lv_obj_set_style_border_width(mcancel, 1, 0);
+    lv_obj_set_style_border_color(mcancel, lv_color_hex(PAL.border), 0);
+    lv_obj_add_flag(mcancel, LV_OBJ_FLAG_CLICKABLE);
+    ui_label_center(mcancel, "取消", FONT_SM, PAL.text2, 0, 8, 110, 22);
+    lv_obj_add_event_cb(mcancel, text_cancel_cb, LV_EVENT_CLICKED, app);
+    modal_glass_fill(mcancel, false, true);
+    (void)panel_title;
+}
+
+/* ── Help ─────────────────────────────────────────────────────────────────── */
+
+void ui_build_modal_help(App *app)
+{
+    lv_obj_t *panel = modal_panel(app, 840, 604);
+    ui_label(panel, "操作帮助", FONT_XL, PAL.text, 30, 26, 720, 34);
+    lv_obj_t *line = ui_rect(panel, 30, 72, 720, 1, 0, PAL.border);
+    lv_obj_set_style_bg_opa(line, 150, 0);
+    static const struct { const char *k; const char *d; } rows[] = {
+        {"方向键", "移动焦点"},
+        {"{A} / Enter", "进入平台 / 启动或恢复应用"},
+        {"{B} / Esc", "关闭弹窗或退一层"},
+        {"{X}", "搜索 / 编辑应用"},
+        {"{Y} / {START}", "工具菜单 / 新增应用"},
+        {"{L1} / {R1}", "切换顶部栏目"},
+        {"{L2} / {R2}", "切换应用分类 / 文件页隐藏与刷新"},
+        {"{BACK}", "显示本帮助"},
+        {"首行 / 侧栏首项", "按上进入顶部导航，再进状态栏"},
+        {"长按电源键", "打开电源菜单"},
+        {"{GUIDE}", "从外部程序返回太极"},
+        {"F11 / F5", "全屏 / 扫描"},
+        {"Ctrl+Q", "退出太极"},
+        {"模拟器命令", "设置 / 模拟器；支持 %ROM% %NAME% %PLATFORM% %DIR%"},
+    };
+    int nr = (int)(sizeof(rows) / sizeof(rows[0]));
+    int label_w = 0;
+    char lab[96];
+    for (int i = 0; i < nr; i++) {
+        ui_button_hint(app, lab, sizeof(lab), rows[i].k);
+        int tw = ui_text_width(lab, (uint32_t)strlen(lab), FONT_MD, 0);
+        if (tw > label_w) label_w = tw;
+    }
+    label_w = ui_clamp(label_w + 16, 120, 260);
+    int desc_x = 36 + label_w;
+    int desc_w = 768 - label_w;
+    lv_obj_update_layout(panel);
+    int panel_h = ui_unscale_y(lv_obj_get_height(panel));
+    int scroll_h = panel_h - 90 - 28;
+    if (scroll_h < 80) scroll_h = 80;
+    lv_obj_t *scroll = lv_obj_create(panel);
+    lv_obj_remove_style_all(scroll);
+    lv_obj_set_pos(scroll, ui_scale_x(36), ui_scale_y(90));
+    lv_obj_set_size(scroll, ui_scale_x(768), ui_scale_y(scroll_h));
+    lv_obj_set_style_pad_all(scroll, 0, 0);
+    lv_obj_set_style_bg_opa(scroll, LV_OPA_TRANSP, 0);
+    lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
+    ui_scrollbar_style(scroll);
+    lv_obj_add_flag(scroll, LV_OBJ_FLAG_SCROLLABLE);
+    int row_h = 24;
+    for (int i = 0; i < nr; i++) {
+        ui_button_hint(app, lab, sizeof(lab), rows[i].k);
+        lv_obj_t *kl = ui_label(scroll, lab, FONT_MD, PAL.accent2, 0,
+                                i * row_h, label_w - 8, 22);
+        lv_label_set_long_mode(kl, LV_LABEL_LONG_DOT);
+        lv_obj_t *d = ui_label(scroll, rows[i].d, FONT_SM, PAL.text2,
+                              label_w, i * row_h + 2, desc_w - 6, 22);
+        lv_label_set_long_mode(d, LV_LABEL_LONG_DOT);
+    }
+    app->ui.modal_scroll = scroll;
+    char close_hint[96];
+    ui_button_hint(app, close_hint, sizeof(close_hint),
+                   "上下 滚动 / {A} / {B} / Esc 关闭");
+    ui_label_center(panel, close_hint, FONT_XS, PAL.text3, 0,
+                    panel_h - 22, 840, 20);
+    (void)app;
+}
+
+
+/* ── Editor key hints ─────────────────────────────────────────────────────── */
+
+void ui_build_modal_editor_help(App *app)
+{
+    UiLayout *L = &app->layout;
+    int max_h = L->h - L->pad * 2;
+    if (max_h < 260) max_h = 260;
+    int h = max_h < 392 ? max_h : 392;
+    lv_obj_t *panel = modal_panel(app, 640, h);
+    ui_label(panel, "文本编辑器", FONT_XL, PAL.text, 30, 22, 580, 34);
+    ui_label(panel, "手柄按键 / 键盘按键", FONT_XS, PAL.text3, 30, 58, 580, 18);
+    lv_obj_t *line = ui_rect(panel, 30, 84, 580, 1, 0, PAL.border);
+    lv_obj_set_style_bg_opa(line, 150, 0);
+
+    static const struct { const char *keys; const char *desc; } rows[] = {
+        { "方向键 / 左摇杆", "移动光标（左右可跨行）" },
+        { "{A}",   "呼出屏幕键盘，输入直接插入光标位置" },
+        { "{Y}",   "退格（删除光标前的字符）" },
+        { "{X}",   "在光标处换行" },
+        { "{B}",   "返回文件管理器" },
+        { "{START}", "保存文件" },
+        { "{BACK}", "显示本按键提示" },
+        { "{L1} / {R1}", "上下翻 10 行" },
+        { "{L2} / {R2}", "跳到首行 / 末行" },
+    };
+    int n = (int)(sizeof(rows) / sizeof(rows[0]));
+    int y = 92;
+    for (int i = 0; i < n; i++) {
+        char keys[80];
+        ui_button_hint(app, keys, sizeof(keys), rows[i].keys);
+        lv_obj_t *row = ui_rect(panel, 26, y - 3, 590, 28, 10, PAL.surface);
+        modal_glass_fill(row, false, false);
+        ui_label(row, keys, FONT_MD, PAL.accent2, 8, 2, 220, 24);
+        lv_obj_t *d = ui_label(row, rows[i].desc, FONT_SM, PAL.text2,
+                               234, 4, 340, 22);
+        lv_label_set_long_mode(d, LV_LABEL_LONG_DOT);
+        y += 30;
+    }
+    char close_hint[64];
+    ui_button_hint(app, close_hint, sizeof(close_hint), "{A} / {B} 关闭");
+    ui_label_center(panel, close_hint, FONT_XS, PAL.text3, 0, h - 22, 640, 18);
+}
+
+/* ── Local SMB share settings ────────────────────────────────────────────── */
+
+typedef struct {
+    App *app;
+    int index;
+} SmbShareCtx;
+
+static void smb_share_row_cb(lv_event_t *e)
+{
+    SmbShareCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx || !ctx->app) return;
+    ctx->app->smb_ui.edit_focus = ctx->index;
+    app_input(ctx->app, IN_CONFIRM, NULL);
+}
+
+static void smb_share_ctx_free(lv_event_t *e)
+{
+    free(lv_event_get_user_data(e));
+}
+
+void ui_build_modal_smb_share(App *app)
+{
+    SmbUi *ui = &app->smb_ui;
+    bool is_new = ui->edit_index < 0;
+    SmbLocalShare temp;
+    const SmbLocalShare *sh;
+    if (is_new) {
+        memset(&temp, 0, sizeof(temp));
+        const char *base = strrchr(ui->pending_path, '/');
+        base = base ? base + 1 : ui->pending_path;
+        snprintf(temp.name, sizeof(temp.name), "%s", *base ? base : "share");
+        snprintf(temp.path, sizeof(temp.path), "%s", ui->pending_path);
+        temp.writable = ui->pending_writable;
+        sh = &temp;
+    } else {
+        if (ui->edit_index >= ui->local_count) return;
+        sh = &ui->local[ui->edit_index];
+    }
+
+    lv_obj_t *panel = modal_panel(app, 700, 340);
+    ui_label(panel, is_new ? "共享文件夹" : "共享设置", FONT_XL, PAL.text,
+             30, 22, 640, 34);
+    lv_obj_t *name = ui_label(panel, sh->name, FONT_MD, PAL.accent2,
+                              30, 60, 640, 24);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+    lv_obj_t *path = ui_label(panel, sh->path, FONT_XS, PAL.text3, 30, 88, 640, 18);
+    lv_label_set_long_mode(path, LV_LABEL_LONG_DOT);
+    lv_obj_t *line = ui_rect(panel, 30, 116, 640, 1, 0, PAL.border);
+    lv_obj_set_style_bg_opa(line, 150, 0);
+
+    for (int i = 0; i < 2; i++) {
+        bool focus = ui->edit_focus == i;
+        lv_obj_t *row = ui_rect(panel, 30, 130 + i * 64, 640, 54, 12,
+                                PAL.card);
+        lv_obj_set_style_bg_opa(row, 45, 0);
+        modal_glass_fill(row, focus, false);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        if (focus) ui_set_focus_ring(row, true, PAL.accent);
+        int lh = ui_text_height(FONT_MD);
+        if (i == 0) {
+            ui_label(row, "访问权限", FONT_MD, PAL.text, 18,
+                     (54 - lh) / 2, 300, lh);
+            lv_obj_t *v = ui_label(row, sh->writable ? "访客读写" : "访客只读",
+                                   FONT_SM, sh->writable ? PAL.warning : PAL.success,
+                                   380, (54 - lh) / 2, 240, lh);
+            lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
+        } else {
+            ui_label(row, is_new ? "创建共享" : "删除共享", FONT_MD,
+                     is_new ? PAL.accent2 : PAL.danger, 18,
+                     (54 - lh) / 2, 320, lh);
+        }
+        SmbShareCtx *ctx = xmalloc(sizeof(*ctx));
+        ctx->app = app;
+        ctx->index = i;
+        lv_obj_add_event_cb(row, smb_share_row_cb, LV_EVENT_CLICKED, ctx);
+        lv_obj_add_event_cb(row, smb_share_ctx_free, LV_EVENT_DELETE, ctx);
+    }
+
+    char hintbuf[96];
+    ui_button_hint(app, hintbuf, sizeof(hintbuf), "{A} 确认 / {B} 关闭");
+    ui_label_center(panel, hintbuf, FONT_XS, PAL.text3, 0, 292, 700, 18);
+}
+
+/* ── Power menu ───────────────────────────────────────────────────────────── */
+
+static void power_clicked(lv_event_t *e)
+{
+    ModalCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx) return;
+    ctx->app->power_focus = ctx->index;
+    ui_update_power_focus(ctx->app);
+    app_power_action(ctx->app, ctx->index);
+}
+
+void ui_update_power_focus(App *app)
+{
+    for (int i = 0; i < app->ui.power_button_count; i++) {
+        lv_obj_t *btn = app->ui.power_buttons[i];
+        if (!btn) continue;
+        bool focused = i == app->power_focus;
+        lv_obj_set_style_bg_color(btn,
+            lv_color_hex(PAL.surface), 0);
+        lv_obj_set_style_bg_opa(btn, PAL.is_light ? 150 : 85, 0);
+        lv_obj_set_style_border_width(btn, 1, 0);
+        lv_obj_set_style_border_color(btn,
+            lv_color_hex(PAL.border), 0);
+        lv_obj_set_style_border_opa(btn, PAL.is_light ? 170 : 115, 0);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
+        if (focused) ui_focus_rainbow_animate(btn);
+    }
+}
+
+void ui_build_modal_power(App *app)
+{
+    lv_obj_t *panel = modal_panel(app, 460, 396);
+    ui_label(panel, "电源菜单", FONT_XL, PAL.text, 30, 22, 400, 36);
+    ui_label(panel, "长按电源键打开", FONT_XS, PAL.text2, 30, 60, 400, 20);
+    lv_obj_t *line = ui_rect(panel, 30, 90, 400, 1, 0, PAL.border);
+    lv_obj_set_style_bg_opa(line, 150, 0);
+
+    static const char *labels[4] = {"休眠", "重启", "关机", "登出"};
+    static const char *icons[4] = {
+        LV_SYMBOL_PAUSE, LV_SYMBOL_REFRESH, LV_SYMBOL_POWER, LV_SYMBOL_LEFT
+    };
+    app->ui.power_button_count = 0;
+    int bw = 380, bh = 54, gap = 12, x = 40, y = 108;
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t *btn = ui_rect(panel, x, y, bw, bh, 16, PAL.card);
+        lv_obj_set_style_bg_opa(btn, 100, 0);
+        lv_obj_set_style_border_width(btn, 2, 0);
+        lv_obj_set_style_border_color(btn, lv_color_hex(PAL.border_focus), 0);
+        lv_obj_set_style_border_opa(btn, 0, 0);
+        lv_obj_set_style_shadow_width(btn, 10, 0);
+        lv_obj_set_style_shadow_color(btn, lv_color_hex(PAL.accent), 0);
+        lv_obj_set_style_shadow_opa(btn, 0, 0);
+        modal_glass_fill(btn, i == app->power_focus, false);
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+        ui_label_center(btn, icons[i], FONT_LG, PAL.accent2, 8, (bh - 22) / 2, 42, 24);
+        ui_label(btn, labels[i], FONT_MD, PAL.text, 58, (bh - 24) / 2, 180, 24);
+        ModalCtx *ctx = xmalloc(sizeof(*ctx));
+        ctx->app = app;
+        ctx->index = i;
+        lv_obj_add_event_cb(btn, power_clicked, LV_EVENT_CLICKED, ctx);
+        lv_obj_add_event_cb(btn, modal_ctx_free, LV_EVENT_DELETE, ctx);
+        app->ui.power_buttons[app->ui.power_button_count++] = btn;
+        y += bh + gap;
+    }
+    char power_hint[64];
+    ui_button_hint(app, power_hint, sizeof(power_hint),
+                   "上下选择 / {A} 确认 / {B} 关闭");
+    ui_label_center(panel, power_hint, FONT_XS, PAL.text3,
+                    0, 372, 460, 20);
+    ui_update_power_focus(app);
+}
+
+/* ── Scan ─────────────────────────────────────────────────────────────────── */
+
+void ui_build_modal_scan(App *app)
+{
+    lv_obj_t *panel = modal_panel(app, 460, 190);
+    lv_obj_t *spinner = lv_spinner_create(panel);
+    int pw = lv_obj_get_width(panel);
+    int ph = lv_obj_get_height(panel);
+    int ss = ui_clamp(pw * 42 / 460, 26, 42);
+    lv_obj_set_size(spinner, ss, ss);
+    lv_obj_set_pos(spinner, pw * 40 / 460, ph * 74 / 190);
+    lv_obj_set_style_arc_color(spinner, lv_color_hex(PAL.accent), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_width(spinner, 3, LV_PART_INDICATOR);
+    ui_label(panel, "正在扫描游戏库...", FONT_LG, PAL.text,
+             104, 64, 300, 30);
+    ui_label(panel, "识别平台、封面与游戏资料", FONT_SM, PAL.text2,
+             104, 102, 300, 24);
+    ui_label(panel, "文件较多时可能需要几秒", FONT_XS, PAL.text3,
+             40, 146, 380, 20);
+    (void)app;
+}
+
+/* ── OOBE date & time ─────────────────────────────────────────────────────── */
+
+typedef struct {
+    App *app;
+    int field;
+} DateFieldCtx;
+
+static void oobe_date_field_cb(lv_event_t *e)
+{
+    DateFieldCtx *ctx = lv_event_get_user_data(e);
+    if (ctx && ctx->app) app_oobe_date_set_field(ctx->app, ctx->field);
+}
+
+static void oobe_date_apply_cb(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    if (app) app_oobe_date_apply(app);
+}
+
+static void oobe_date_cancel_cb(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    if (app) app_close_modal(app);
+}
+
+void ui_build_modal_oobe_date(App *app)
+{
+    if (app->oobe_date[0] < 1970) {
+        time_t now = time(NULL);
+        struct tm tm;
+        if (localtime_r(&now, &tm)) {
+            app->oobe_date[0] = tm.tm_year + 1900;
+            app->oobe_date[1] = tm.tm_mon + 1;
+            app->oobe_date[2] = tm.tm_mday;
+            app->oobe_date[3] = tm.tm_hour;
+            app->oobe_date[4] = tm.tm_min;
+        }
+    }
+    lv_obj_t *panel = modal_panel(app, 640, 340);
+    ui_label(panel, tr("设置日期与时间"), FONT_XL, PAL.text, 30, 26, 580, 36);
+    lv_obj_t *sub = ui_label(panel, tr("左右选择要修改的部分，上下调整数值；应用后会关闭自动时间同步。"),
+                             FONT_XS, PAL.text3, 30, 70, 580, 20);
+    lv_label_set_long_mode(sub, LV_LABEL_LONG_DOT);
+
+    static const char *units[5] = {"年", "月", "日", "时", "分"};
+    for (int i = 0; i < 5; i++) {
+        app->ui.oobe_date_boxes[i] = NULL;
+        app->ui.oobe_date_values[i] = NULL;
+    }
+    int bw = 96, gap = 12, bh = 88;
+    int total = 5 * bw + 4 * gap;
+    int x0 = (640 - total) / 2;
+    int y0 = 108;
+    for (int i = 0; i < 5; i++) {
+        bool sel = app->oobe_date_field == i;
+        lv_obj_t *box = ui_rect(panel, x0 + i * (bw + gap), y0, bw, bh, 14,
+                                PAL.card_soft);
+        lv_obj_set_style_bg_opa(box, 140, 0);
+        lv_obj_set_style_border_width(box, 1, 0);
+        lv_obj_set_style_border_color(box, lv_color_hex(PAL.border), 0);
+        lv_obj_set_style_border_opa(box, 90, 0);
+        modal_glass_fill(box, sel, false);
+        if (sel) ui_focus_rainbow_animate(box);
+        lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
+        DateFieldCtx *ctx = xmalloc(sizeof(*ctx));
+        ctx->app = app;
+        ctx->field = i;
+        lv_obj_add_event_cb(box, oobe_date_field_cb, LV_EVENT_CLICKED, ctx);
+        lv_obj_add_event_cb(box, modal_ctx_free, LV_EVENT_DELETE, ctx);
+
+        char value[16];
+        if (i == 0) snprintf(value, sizeof(value), "%04d", app->oobe_date[0]);
+        else if (i == 1 || i == 2 || i == 3 || i == 4)
+            snprintf(value, sizeof(value), "%02d", app->oobe_date[i]);
+
+        lv_obj_t *v = ui_label_center(box, value, FONT_LG,
+                                      sel ? PAL.text : PAL.text2,
+                                      0, 16, bw, 34);
+        lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_CENTER, 0);
+        ui_label_center(box, tr(units[i]), FONT_XS, PAL.text3, 0, 56, bw, 18);
+        app->ui.oobe_date_boxes[i] = box;
+        app->ui.oobe_date_values[i] = v;
+    }
+
+    char preview[64];
+    snprintf(preview, sizeof(preview), "%04d-%02d-%02d  %02d:%02d",
+             app->oobe_date[0], app->oobe_date[1], app->oobe_date[2],
+             app->oobe_date[3], app->oobe_date[4]);
+    ui_label_center(panel, preview, FONT_MD, PAL.accent2, 0, 212, 640, 26);
+
+    lv_obj_t *apply = ui_rect(panel, 150, 258, 150, 44, 22, PAL.accent);
+    lv_obj_set_style_bg_opa(apply, 220, 0);
+    lv_obj_add_flag(apply, LV_OBJ_FLAG_CLICKABLE);
+    ui_label_center(apply, tr("应用修改"), FONT_MD, 0xFFFFFFFF, 0, 10, 150, 24);
+    lv_obj_add_event_cb(apply, oobe_date_apply_cb, LV_EVENT_CLICKED, app);
+
+    lv_obj_t *cancel = ui_rect(panel, 340, 258, 150, 44, 22, PAL.card);
+    lv_obj_set_style_bg_opa(cancel, 170, 0);
+    lv_obj_add_flag(cancel, LV_OBJ_FLAG_CLICKABLE);
+    ui_label_center(cancel, tr("取消"), FONT_MD, PAL.text2, 0, 10, 150, 24);
+    lv_obj_add_event_cb(cancel, oobe_date_cancel_cb, LV_EVENT_CLICKED, app);
+    modal_glass_fill(cancel, false, true);
+
+    char hint[160];
+    ui_button_hint(app, hint, sizeof(hint),
+                   tr("左右 选择 / 上下 调整 / {A} 应用 / {B} 取消"));
+    ui_label_center(panel, hint, FONT_XS, PAL.text3, 0, 310, 640, 20);
+}
+
+void ui_oobe_date_focus_update(App *app)
+{
+    for (int i = 0; i < 5; i++) {
+        lv_obj_t *box = app->ui.oobe_date_boxes[i];
+        if (!box) continue;
+        bool sel = i == app->oobe_date_field;
+        lv_obj_set_style_bg_color(box, lv_color_hex(PAL.card_soft), 0);
+        lv_obj_set_style_bg_opa(box, 140, 0);
+        lv_obj_set_style_border_width(box, 1, 0);
+        lv_obj_set_style_border_color(box, lv_color_hex(PAL.border), 0);
+        lv_obj_set_style_border_opa(box, 90, 0);
+        if (app->ui.oobe_date_values[i])
+            lv_obj_set_style_text_color(
+                app->ui.oobe_date_values[i],
+                lv_color_hex(sel ? PAL.text : PAL.text2), 0);
+        if (sel) ui_focus_rainbow_animate(box);
+    }
+}

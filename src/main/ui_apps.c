@@ -1,0 +1,868 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "app.h"
+#include "ui_glass_components.h"
+#include "apps.h"
+#include "theme.h"
+#include "util.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    App *app;
+    int index;
+    bool long_fired;
+    bool pressed;
+    uint32_t press_ms;
+} AppClickCtx;
+
+typedef struct {
+    App *app;
+    int cat;
+} AppCatCtx;
+
+typedef struct {
+    App *app;
+    int row;
+} AppEditRowCtx;
+
+typedef struct {
+    App *app;
+    int dir;
+} AppCatNavCtx;
+
+static void ctx_free(lv_event_t *e)
+{
+    free(lv_event_get_user_data(e));
+}
+
+static void scroll_settled(lv_event_t *e)
+{
+    lv_obj_t *obj = lv_event_get_target(e);
+    lv_obj_invalidate(obj);
+    if (lv_event_get_code(e) == LV_EVENT_SCROLL_END) {
+        lv_obj_t *parent = lv_obj_get_parent(obj);
+        if (parent) lv_obj_invalidate(parent);
+    }
+}
+
+
+static void app_card_clicked(lv_event_t *e)
+{
+    AppClickCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx) return;
+    if (ctx->long_fired) {
+        ctx->long_fired = false;
+        return;
+    }
+    App *app = ctx->app;
+    app->app_on_categories = false;
+    for (int i = 0; i < app->app_filter_count; i++) {
+        if (app->app_filter[i] == ctx->index) {
+            app->app_focus = i;
+            app->app_focus_want = i;
+            break;
+        }
+    }
+    /* Touch selection shows the same frame as the pad. */
+    lv_obj_t *card = lv_event_get_target(e);
+    if (card) {
+        ui_focus_rainbow_animate(card);
+        lv_refr_now(NULL);
+    }
+    audio_play(SND_ENTER);
+    app_launch_external(app);
+}
+
+static void app_edit_row_free(lv_event_t *e)
+{
+    free(lv_event_get_user_data(e));
+}
+
+static void app_edit_row_clicked(lv_event_t *e)
+{
+    AppEditRowCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx) return;
+    App *app = ctx->app;
+    app->app_edit_row = ctx->row;
+    ui_update_modal_app(app);
+    audio_play(SND_NAV);
+    app_input(app, IN_CONFIRM, NULL);
+}
+
+static void app_card_pressed(lv_event_t *e)
+{
+    AppClickCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx) return;
+    ctx->pressed = true;
+    ctx->press_ms = lv_tick_get();
+}
+
+static void app_card_released(lv_event_t *e)
+{
+    AppClickCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx || !ctx->pressed) return;
+    ctx->pressed = false;
+    lv_indev_t *indev = lv_indev_active();
+    if (indev && (lv_indev_get_scroll_obj(indev) ||
+                  lv_indev_get_scroll_dir(indev) != LV_DIR_NONE ||
+                  lv_indev_get_gesture_dir(indev) != LV_DIR_NONE))
+        return;
+    if (lv_tick_get() - ctx->press_ms < 450) return;
+
+    App *app = ctx->app;
+    ctx->long_fired = true;
+    app->app_on_categories = false;
+    for (int i = 0; i < app->app_filter_count; i++) {
+        if (app->app_filter[i] == ctx->index) {
+            app->app_focus = i;
+            app->app_focus_want = i;
+            break;
+        }
+    }
+    audio_play(SND_NAV_STRONG);
+    app_open_app_editor(app, ctx->index);
+}
+
+static void category_clicked(lv_event_t *e)
+{
+    AppCatCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx) return;
+    app_set_app_category(ctx->app, apps_category_id(ctx->cat));
+    audio_play(SND_NAV_STRONG);
+}
+
+static void add_app_clicked(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    int idx = apps_add(&app->apps, "新应用", "true");
+    if (idx < 0) return;
+    app_set_app_category(app, "all");
+    app->app_focus = app->app_filter_count > 0 ? app->app_filter_count - 1 : 0;
+    app->app_focus_want = app->app_focus;
+    app_open_app_editor(app, idx);
+}
+
+static void show_all_clicked(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    app_set_app_category(app, "all");
+}
+
+static const char *app_status_text(App *app, const AppEntry *entry)
+{
+    static char buf[32];
+    if (app_task_state(app, entry->id, buf, sizeof(buf)))
+        return buf;
+    if (app->launcher.active && app->launcher.external && app->launcher.game_id &&
+        strcmp(app->launcher.game_id, entry->id) == 0) {
+        if (strcmp(app->runtime.foreground, "taiji") == 0 &&
+            strcmp(app->runtime.app_state, "background") == 0)
+            return "后台";
+        if (app->ui_suspended) {
+            if (strcmp(app->runtime.foreground, "taiji") == 0)
+                return "暂停";
+            return "运行";
+        }
+        return "前台";
+    }
+    snprintf(buf, sizeof(buf), "%s", apps_runtime_state_label(&app->runtime, entry));
+    return buf;
+}
+
+static uint32_t app_status_color(const char *status)
+{
+    if (strcmp(status, "前台") == 0) return PAL.success;
+    if (strcmp(status, "暂停") == 0) return PAL.accent2;
+    if (strcmp(status, "运行") == 0 || strcmp(status, "后台") == 0) return PAL.warning;
+    if (strcmp(status, "失败") == 0) return PAL.danger;
+    return PAL.text3;
+}
+
+static int category_count(App *app, const char *id)
+{
+    int n = 0;
+    for (int i = 0; i < app->apps.count; i++) {
+        if (apps_category_matches(&app->apps.apps[i], id)) n++;
+    }
+    return n;
+}
+
+static void apps_add_btn_cb(lv_event_t *e)
+{
+    app_input(lv_event_get_user_data(e), IN_Y, NULL);
+}
+
+static void category_nav_free(lv_event_t *e)
+{
+    free(lv_event_get_user_data(e));
+}
+
+static void category_nav_clicked(lv_event_t *e)
+{
+    AppCatNavCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx) return;
+    app_input(ctx->app, ctx->dir > 0 ? IN_RT : IN_LT, NULL);
+}
+
+static lv_obj_t *build_category_nav(App *app, int x, int w, const char *label, bool right)
+{
+    UiLayout *L = &app->layout;
+    int navd = L->app_cat_h;
+    lv_obj_t *nav = ui_glass_chip(app->ui.root, x + (w - navd) / 2, L->app_cat_y,
+                                  navd, navd, false);
+    char hint[32];
+    if (right) snprintf(hint, sizeof(hint), "%s " LV_SYMBOL_RIGHT, label);
+    else snprintf(hint, sizeof(hint), LV_SYMBOL_LEFT " %s", label);
+    ui_label_center(nav, right ? LV_SYMBOL_RIGHT : LV_SYMBOL_LEFT,
+                    FONT_SM, PAL.accent, 0, 0, navd, navd);
+    lv_obj_add_flag(nav, LV_OBJ_FLAG_CLICKABLE);
+    AppCatNavCtx *ctx = xmalloc(sizeof(*ctx));
+    ctx->app = app;
+    ctx->dir = right ? 1 : -1;
+    lv_obj_add_event_cb(nav, category_nav_clicked, LV_EVENT_CLICKED, ctx);
+    lv_obj_add_event_cb(nav, category_nav_free, LV_EVENT_DELETE, ctx);
+    return nav;
+}
+
+static void build_category_tabs(App *app, lv_obj_t *bar)
+{
+    UiLayout *L = &app->layout;
+    int cats = apps_category_count();
+    bool compact = ui_embedded_compact();
+    int gap = compact ? 6 : ui_clamp(L->w * 8 / 1000, 6, 14);
+    int x = 0;
+    lv_obj_t *focus_tab = NULL;
+    lv_obj_t *selected_tab = NULL;
+    app->ui.app_cat_count = 0;
+    for (int i = 0; i < cats; i++) {
+        const char *id = apps_category_id(i);
+        bool selected = strcmp(app->app_cat, id) == 0;
+        bool focused = app->app_on_categories && app->app_cat_focus == i;
+        /* Compact: one chip (the active category) plus the ZL/ZR paging
+         * controls. Rendering every label in a 300px-tall panel caused the
+         * overlapping text seen at 640x480. */
+        if (compact && !selected && !focused) continue;
+        int count = category_count(app, id);
+        char label[64];
+        snprintf(label, sizeof(label), "%s %d", apps_category_label(i), count);
+        lv_point_t sz = {0, 0};
+        lv_txt_get_size(&sz, label, FONT_XS, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        int min_w = ui_clamp((int)(72.0f * (float)L->h / 1080.0f), 64, 120);
+        int tab_w = sz.x + 28;
+        if (tab_w < min_w) tab_w = min_w;
+        lv_obj_t *tab = ui_glass_chip(bar, x, 0, tab_w, L->app_cat_h,
+                                     selected || focused);
+        lv_obj_add_flag(tab, LV_OBJ_FLAG_CLICKABLE);
+        if (focused) {
+            ui_set_focus_ring(tab, true, PAL.accent);
+            lv_obj_set_style_shadow_width(tab, 0, 0);
+        }
+        lv_obj_t *tabl = ui_label_center(tab, label, FONT_XS,
+                        selected ? PAL.accent : PAL.text2, 6,
+                        (L->app_cat_h - 16) / 2, tab_w - 12, 18);
+        lv_label_set_long_mode(tabl, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(tabl, LV_TEXT_ALIGN_CENTER, 0);
+        AppCatCtx *ctx = xmalloc(sizeof(*ctx));
+        ctx->app = app;
+        ctx->cat = i;
+        lv_obj_add_event_cb(tab, category_clicked, LV_EVENT_CLICKED, ctx);
+        lv_obj_add_event_cb(tab, ctx_free, LV_EVENT_DELETE, ctx);
+        app->ui.app_cat_tabs[app->ui.app_cat_count++] = tab;
+        if (focused) focus_tab = tab;
+        if (selected) selected_tab = tab;
+        x += tab_w + gap;
+    }
+    lv_obj_update_layout(bar);
+    if (focus_tab) lv_obj_scroll_to_view(focus_tab, LV_ANIM_OFF);
+    else if (selected_tab) lv_obj_scroll_to_view(selected_tab, LV_ANIM_OFF);
+    lv_obj_invalidate(bar);
+    lv_obj_invalidate(lv_screen_active());
+}
+
+static bool app_badge_wanted(const char *status)
+{
+    return status && (strcmp(status, "暂停") == 0 ||
+                      strcmp(status, "后台") == 0);
+}
+
+static void app_status_badge_create(App *app, int slot, lv_obj_t *card,
+                                    const char *status, int w, int h)
+{
+    if (!app_badge_wanted(status)) return;
+    int badge_w = ui_clamp(w * 32 / 100, 42, 92);
+    int badge_text_h = ui_text_height(FONT_XS);
+    int badge_h = ui_clamp(h * 9 / 100, 18, 28);
+    if (badge_h < badge_text_h + 4) badge_h = badge_text_h + 4;
+    lv_obj_t *badge = ui_rect(card, w - badge_w - 8, 8, badge_w, badge_h,
+                              badge_h / 2, app_status_color(status));
+    lv_obj_set_style_bg_opa(badge, 36, 0);
+    lv_obj_set_style_border_width(badge, 1, 0);
+    lv_obj_set_style_border_color(badge, lv_color_hex(app_status_color(status)), 0);
+    lv_obj_set_style_border_opa(badge, 130, 0);
+    app->ui.app_status[slot] = ui_label_center(badge, status, FONT_XS,
+                              app_status_color(status), 0,
+                              (badge_h - badge_text_h) / 2,
+                              badge_w, badge_text_h);
+}
+
+static void build_app_card(App *app, AppEntry *entry, int global_index, int slot,
+                           int x, int y, int w, int h)
+{
+    int radius = ui_clamp(ui_min(w, h) * 9 / 100, 12, 28);
+    lv_obj_t *card = ui_comp_card(app->ui.app_grid ? app->ui.app_grid : app->ui.root,
+                             x, y, w, h, radius);
+    /* ui_comp_card already installs an opaque theme-coloured base under the
+     * baked glass.  Do not make it translucent again: an undefined bake would
+     * then show the previous page through the whole card. */
+    lv_obj_set_style_border_opa(card, PAL.is_light ? 120 : 80, 0);
+    lv_obj_set_style_clip_corner(card, true, 0);
+    lv_obj_set_style_shadow_width(card, 18, 0);
+    lv_obj_set_style_shadow_color(card, lv_color_hex(PAL.is_light ? 0x406080 : 0x000000), 0);
+    lv_obj_set_style_shadow_opa(card, PAL.is_light ? 35 : 60, 0);
+    lv_obj_set_style_shadow_offset_y(card, 5, 0);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+
+    bool tight = h < 110;
+    lv_font_t *title_font = h > 190 ? FONT_LG : (h > 140 ? FONT_MD : FONT_SM);
+    int title_line = ui_text_height(title_font);
+    int sub_line = ui_text_height(FONT_XS);
+    int bottom_pad = tight ? 4 : 8;
+    bool show_sub = !tight;
+    int block_h = title_line + (show_sub ? sub_line + 4 : 0);
+    int block_top = h - bottom_pad - block_h;
+
+    /* 小卡片优先保证图标和文字不互相挤压；空间不足时先去掉副标题。 */
+    int icon_y = tight ? 4 : ui_clamp(h * 9 / 100, 8, 26);
+    if (block_top < icon_y + 18 && show_sub) {
+        show_sub = false;
+        block_h = title_line;
+        block_top = h - bottom_pad - block_h;
+    }
+    int icon_size = ui_min(w - 24, tight ? h * 42 / 100 : h * 56 / 100);
+    int icon_x = (w - icon_size) / 2;
+    int icon_room = block_top - 4 - icon_y;
+    if (icon_room < 18) icon_room = 18;
+    if (icon_size > icon_room) icon_size = icon_room;
+    if (entry->icon[0] && file_exists(entry->icon)) {
+        lv_obj_t *img = ui_image(card, entry->icon, icon_x, icon_y, icon_size, icon_size, 18, false);
+        lv_obj_set_style_bg_opa(img, LV_OPA_TRANSP, 0);
+    } else {
+        char glyph[8] = {0};
+        const char *p = entry->name[0] ? entry->name : "?";
+        int bytes = 1;
+        unsigned char c = (unsigned char)*p;
+        if ((c & 0xE0) == 0xC0) bytes = 2;
+        else if ((c & 0xF0) == 0xE0) bytes = 3;
+        else if ((c & 0xF8) == 0xF0) bytes = 4;
+        memcpy(glyph, p, (size_t)bytes);
+        lv_obj_t *disc = ui_rect(card, icon_x, icon_y, icon_size, icon_size,
+                                 icon_size / 2, PAL.elevated);
+        lv_obj_set_style_bg_opa(disc, 150, 0);
+        lv_font_t *glyph_font = icon_size > 120 ? FONT_HERO :
+                                (icon_size > 72 ? FONT_XXL :
+                                 (icon_size > 48 ? FONT_XL : FONT_LG));
+        ui_label_center(disc, glyph, glyph_font,
+                        0xFFFFFFFF, 0, 0, icon_size, icon_size);
+    }
+
+    const char *status = app_status_text(app, entry);
+    app->ui.app_status[slot] = NULL;
+    app_status_badge_create(app, slot, card, status, w, h);
+    if (app_favorite_contains(app, entry->id))
+        ui_label_center(card, LV_SYMBOL_OK, FONT_XS, PAL.accent,
+                        w - 22, 6, 16, 16);
+
+    int title_y = block_top;
+    lv_obj_t *title = ui_label_center(card, entry->name, title_font, PAL.text,
+                                      4, title_y, w - 8, title_line);
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    app->ui.app_titles[slot] = title;
+
+    const char *mode = entry->mode == APP_MODE_HANDOFF ? "太极退出" :
+                       entry->mode == APP_MODE_RESIDENT ? "太极留在后台" : "自动";
+    const char *cat = apps_category_label(apps_category_index(entry->category));
+    char sub[96];
+    snprintf(sub, sizeof(sub), "%s / %s%s", cat, mode,
+             entry->background ? " / 后台" : "");
+    if (show_sub) {
+        int sub_y = h - bottom_pad - sub_line;
+        lv_obj_t *sl = ui_label_center(card, sub, FONT_XS, PAL.text3,
+                                       6, sub_y, w - 12, sub_line);
+        lv_label_set_long_mode(sl, LV_LABEL_LONG_DOT);
+    }
+
+    AppClickCtx *ctx = xmalloc(sizeof(*ctx));
+    ctx->app = app;
+    ctx->index = global_index;
+    ctx->long_fired = false;
+    ctx->pressed = false;
+    ctx->press_ms = 0;
+    lv_obj_add_event_cb(card, app_card_pressed, LV_EVENT_PRESSED, ctx);
+    lv_obj_add_event_cb(card, app_card_released, LV_EVENT_RELEASED, ctx);
+    lv_obj_add_event_cb(card, app_card_clicked, LV_EVENT_CLICKED, ctx);
+    lv_obj_add_event_cb(card, ctx_free, LV_EVENT_DELETE, ctx);
+    app->ui.app_cards[slot] = card;
+    app->ui.app_card_indices[slot] = global_index;
+    app->ui.app_card_count = slot + 1;
+}
+
+
+static void apps_fill_grid(App *app, int count)
+{
+    lv_obj_t *grid = app->ui.app_grid;
+    if (!grid) return;
+    int cols = app->app_cols_rendered > 0 ? app->app_cols_rendered : 4;
+    int cw = app->ui.app_card_w, ch = app->ui.app_card_h;
+    int gap = app->ui.app_card_gap;
+    if (cw < 40 || ch < 40) return;
+    app->ui.app_card_count = 0;
+    int items = count < 256 ? count : 256;
+    for (int i = 0; i < items; i++) {
+        int c = i % cols, r = i / cols;
+        int gi = app->app_filter[i];
+        build_app_card(app, &app->apps.apps[gi], gi, i,
+                       c * (cw + gap), r * (ch + gap), cw, ch);
+    }
+}
+
+/* Category switch without rebuilding the page frame: only the chip strip and
+ * the cards are recreated, so a switch costs milliseconds instead of
+ * re-baking every glass surface on the screen. */
+void ui_apps_refresh_grid(App *app)
+{
+    if (!app || !app->ui.app_grid || !lv_obj_is_valid(app->ui.app_grid)) return;
+    if (app->ui.app_catbar && lv_obj_is_valid(app->ui.app_catbar)) {
+        lv_obj_clean(app->ui.app_catbar);
+        build_category_tabs(app, app->ui.app_catbar);
+        if (app->ui.app_add_btn && lv_obj_is_valid(app->ui.app_add_btn))
+            lv_obj_move_foreground(app->ui.app_add_btn);
+    }
+    lv_obj_clean(app->ui.app_grid);
+    apps_fill_grid(app, app->app_filter_count);
+    app->ui.app_focus_drawn = -1;
+    ui_update_apps(app);
+    lv_refr_now(NULL);
+    backend_present(&app->backend);
+}
+
+static const char *apps_focus_name(App *app)
+{
+    if (app && app->app_focus >= 0 && app->app_focus < app->app_filter_count) {
+        int gi = app->app_filter[app->app_focus];
+        if (gi >= 0 && gi < app->apps.count && app->apps.apps[gi].name)
+            return app->apps.apps[gi].name;
+    }
+    return "应用";
+}
+
+void ui_build_apps(App *app)
+{
+    UiLayout *L = &app->layout;
+    if (app->app_reset_focus) {
+        app->app_reset_focus = false;
+        app->app_focus = 0;
+        app->app_focus_want = 0;
+        app->app_page = 0;
+        app->app_on_categories = false;
+    }
+    app_filter_apps(app);
+    ui_screen_background(app, NULL, PAL.accent);
+    /* One build per screen: pages are rebuilt after a resize, and appending a
+     * second card set over the previous one produced overlapping grids. */
+    lv_obj_clean(app->ui.root);
+    app->ui.app_card_count = 0;
+    app->ui.app_focus_drawn = -1;
+    app->ui.app_focus_ring = NULL;
+    app->ui.app_cat_count = 0;
+    app->ui.app_page_label = NULL;
+
+    int count = app->app_filter_count;
+    if (app->app_focus < 0) app->app_focus = 0;
+    if (app->app_focus >= count && count > 0) app->app_focus = count - 1;
+    app->app_page = 0;
+    app->ui.app_page_start = 0;
+    app->ui.app_grid = NULL;
+    app->ui.app_catbar = NULL;
+    app->ui.app_add_btn = NULL;
+    app->app_cols_rendered = 0;
+
+    char sub[160];
+    int cat_count = category_count(app, app->app_cat);
+    snprintf(sub, sizeof(sub), "%s / %d 个应用 / %s 返回",
+             app->app_cat[0] ? apps_category_label(apps_category_index(app->app_cat)) : "全部",
+             cat_count, backend_guide_label(&app->backend));
+    int sub_w = L->w - L->pad * 2 - 110;
+    if (sub_w < 80) sub_w = 80;
+    app->ui.app_grid_count = ui_label(app->ui.root, sub, FONT_XS, PAL.text2,
+                                      L->app_inset, L->content_y, sub_w, 22);
+    lv_obj_add_flag(app->ui.app_grid_count, LV_OBJ_FLAG_HIDDEN);
+    int add_h = L->app_cat_h;
+    int add_w = 96;
+    /* Scale the shoulder pills with the content padding.  Absolute caps made
+     * them shrink to half size on HiDPI, where the logical canvas is 2x. */
+    int nav_w = ui_clamp(L->app_cat_h, 36, 72);
+    int nav_gap = ui_clamp(L->app_inset + 12, 14, 22);
+    int nav_inset = 0;
+    int nav_lx = L->app_inset;
+    int nav_rx = L->w - L->app_inset - nav_w;
+    build_category_nav(app, nav_lx, nav_w, backend_trigger_left_label(&app->backend), false);
+    build_category_nav(app, nav_rx, nav_w, backend_trigger_right_label(&app->backend), true);
+
+    /* Keep "+ 新增" clear of the right shoulder pill, and end the category
+     * strip before it.  Previously the chip sat on top of ZR and the last
+     * category was clipped underneath both. */
+    int add_x = nav_rx - nav_gap - add_w;
+    lv_obj_t *add = NULL;
+    if (!ui_embedded_compact() &&
+        add_x > nav_lx + nav_w + nav_gap) {
+        add = ui_glass_chip(app->ui.root, add_x, L->app_cat_y, add_w, add_h, false);
+    }
+    if (add) {
+    lv_obj_set_style_border_width(add, 1, 0);
+    lv_obj_set_style_border_color(add, lv_color_hex(PAL.accent2), 0);
+    lv_obj_add_flag(add, LV_OBJ_FLAG_CLICKABLE);
+    ui_label_center(add, "+ 新增", FONT_XS, PAL.accent2, 0, 0, add_w, add_h);
+    lv_obj_add_event_cb(add, apps_add_btn_cb, LV_EVENT_CLICKED, app);
+    }
+
+    int cat_x = nav_lx + nav_w + nav_gap;
+    int cat_right = add ? add_x - nav_gap : nav_rx - nav_gap;
+    lv_obj_t *catbar = lv_obj_create(app->ui.root);
+    lv_obj_remove_style_all(catbar);
+    lv_obj_set_pos(catbar, ui_scale_x(cat_x), ui_scale_y(L->app_cat_y));
+    /* Taller than the chips: their baked glass rim/shadow extends a few px
+     * below the pill and was being clipped flat by the strip's own bounds. */
+    lv_obj_set_size(catbar, ui_scale_x(cat_right - cat_x),
+                    ui_scale_y(L->app_cat_h + 14));
+    lv_obj_set_style_clip_corner(catbar, true, 0);
+    lv_obj_set_style_pad_all(catbar, 0, 0);
+    lv_obj_set_style_bg_opa(catbar, LV_OPA_TRANSP, 0);
+    lv_obj_set_scroll_dir(catbar, LV_DIR_HOR);
+    lv_obj_set_scrollbar_mode(catbar, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_flag(catbar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(catbar, scroll_settled, LV_EVENT_SCROLL, NULL);
+    lv_obj_add_event_cb(catbar, scroll_settled, LV_EVENT_SCROLL_END, NULL);
+    build_category_tabs(app, catbar);
+    /* The chip strip is created after the add button; keep the button on top
+     * so the last (partially scrolled) chip never covers it. */
+    if (add) lv_obj_move_foreground(add);
+
+    if (count == 0) {
+        int pw = ui_min(L->w - L->pad * 2, 560);
+        int ph = ui_min(L->app_grid_h, 300);
+        int px = (L->w - pw) / 2;
+        int py = L->app_grid_y + (L->app_grid_h - ph) / 2;
+        lv_obj_t *panel = ui_rect(app->ui.root, px, py, pw, ph, 24, PAL.surface);
+        lv_obj_set_style_bg_opa(panel, 220, 0);
+        const char *title = app->apps.count == 0 ? "还没有应用" : "这个分类还没有应用";
+        bool show_sub = ph >= 150;
+        lv_font_t *title_font = ph < 150 ? FONT_MD : FONT_XL;
+        int title_line = lv_font_get_line_height(title_font);
+        int title_y = ph < 150 ? 8 : ui_clamp(ph * 12 / 100, 10, 30);
+        int title_h = title_line + 4;
+        ui_label_center(panel, title, title_font, PAL.text,
+                        20, title_y, pw - 40, title_h);
+        lv_font_t *sub_font = ph < 220 ? FONT_XS : FONT_SM;
+        int sub_line = lv_font_get_line_height(sub_font);
+        int sub_y = title_y + title_h + 6;
+        int sub_h = show_sub ? sub_line * 2 + 4 : 0;
+        if (show_sub) {
+            lv_obj_t *sub = ui_label_center(panel,
+                app->apps.count == 0
+                    ? "添加常用的播放器、工具或模拟器，启动后会进入前台独占。"
+                    : "切换到“全部”，或编辑应用修改分类。",
+                sub_font, PAL.text2, 30, sub_y, pw - 60, sub_h);
+            lv_label_set_long_mode(sub, LV_LABEL_LONG_WRAP);
+        }
+        int bw = ui_min(pw - 80, 220);
+        int bh = ui_clamp(ph * 16 / 100, 34, 52);
+        int by = ph - bh - 10;
+        if (by < sub_y + sub_h + 8) by = sub_y + sub_h + 8;
+        if (by + bh > ph - 6) by = ph - bh - 6;
+        lv_obj_t *btn = ui_rect(panel, (pw - bw) / 2, by, bw, bh, bh / 2, PAL.accent);
+        lv_obj_set_style_bg_opa(btn, 230, 0);
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+        ui_label_center(btn, app->apps.count == 0 ? "添加应用" : "显示全部",
+                        FONT_MD, 0xFFFFFFFF, 0, (bh - 20) / 2, bw, 24);
+        lv_obj_add_event_cb(btn, app->apps.count == 0 ? add_app_clicked : show_all_clicked,
+                            LV_EVENT_CLICKED, app);
+    } else {
+        int gap = ui_clamp(L->w * 12 / 1000, 6, 24);
+        lv_obj_t *grid = lv_obj_create(app->ui.root);
+        lv_obj_remove_style_all(grid);
+        lv_obj_set_pos(grid, ui_scale_x(L->app_grid_x), ui_scale_y(L->app_grid_y));
+        /* Use the whole content slot: card pitch is chosen so 2.45 rows are
+         * visible, and the rest scrolls.  Clipping this viewport to 2.45 rows
+         * left an empty band below it on 1080p. */
+        int grid_h = L->app_grid_h;
+        if (grid_h < 60) grid_h = 60;
+        lv_obj_set_size(grid, ui_scale_x(L->app_grid_w), ui_scale_y(grid_h));
+        lv_obj_set_style_pad_all(grid, 0, 0);
+        lv_obj_set_style_bg_opa(grid, LV_OPA_TRANSP, 0);
+        lv_obj_set_scroll_dir(grid, LV_DIR_VER);
+        ui_scrollbar_style(grid);
+        lv_obj_add_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(grid, scroll_settled, LV_EVENT_SCROLL, NULL);
+        lv_obj_add_event_cb(grid, scroll_settled, LV_EVENT_SCROLL_END, NULL);
+        app->app_cols_rendered = L->app_cols;
+        app->ui.app_grid = grid;
+        app->ui.app_catbar = catbar;
+        app->ui.app_add_btn = add;
+        app->ui.app_card_w = L->app_card_w;
+        app->ui.app_card_h = L->app_card_h;
+        app->ui.app_card_gap = gap;
+        ui_bottom_fade(app->ui.root, L->app_grid_x,
+                       L->app_grid_y + grid_h - 24, L->app_grid_w, 24);
+
+        /* No pagination: every filtered application is a child of the scroller
+         * and the viewport decides what is visible. */
+        uint32_t _tc0 = lv_tick_get();
+        apps_fill_grid(app, count);
+        lv_obj_update_layout(grid);
+        /* One ring object for the whole grid. Changing styles on the cards
+         * themselves left the old ring visible for a frame when moving fast. */
+        lv_obj_t *ring = lv_obj_create(grid);
+        lv_obj_remove_style_all(ring);
+        lv_obj_set_style_bg_opa(ring, LV_OPA_TRANSP, 0);
+        /* No LVGL border: the focus frame is drawn by the presenter. */
+        lv_obj_set_style_border_width(ring, 0, 0);
+        lv_obj_set_style_shadow_width(ring, 0, 0);
+        lv_obj_remove_flag(ring, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(ring, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        app->ui.app_focus_ring = ring;
+        ui_focus_rainbow_animate(ring);
+        lv_obj_scroll_to_y(grid, 0, LV_ANIM_OFF);
+        if (app->ui.app_card_count > 0) {
+            int focus = app->app_focus;
+            if (focus < 0) focus = 0;
+            if (focus >= app->ui.app_card_count) focus = app->ui.app_card_count - 1;
+            ui_scroll_into_view(app->ui.app_cards[focus], false);
+            lv_obj_invalidate(grid);
+            lv_obj_invalidate(lv_screen_active());
+        }
+    }
+
+    ui_footer_pill(app, apps_focus_name(app), count,
+                   "A 启动", "上下左右 移动", "X 编辑", "Y 新增");
+    app->ui.app_page_label = NULL;
+    ui_update_apps(app);
+}
+
+void ui_update_apps(App *app)
+{
+    int old_focus = app->ui.app_focus_drawn;
+    bool full = old_focus < 0;
+    for (int i = 0; i < app->ui.app_card_count; i++) {
+        int gi = app->ui.app_card_indices[i];
+        if (gi < 0 || gi >= app->apps.count) continue;
+        bool focused = i == app->app_focus;
+        AppEntry *entry = &app->apps.apps[gi];
+        /* Only the title colour changes on the cards themselves. */
+        if (full || i == old_focus || i == app->app_focus) {
+            if (app->ui.app_titles[i]) {
+                lv_obj_set_style_text_color(app->ui.app_titles[i],
+                                            lv_color_hex(focused ? PAL.text : PAL.text2), 0);
+            }
+        }
+        const char *status = app_status_text(app, entry);
+        if (!app_badge_wanted(status)) {
+            if (app->ui.app_status[i]) {
+                lv_obj_t *badge = lv_obj_get_parent(app->ui.app_status[i]);
+                app->ui.app_status[i] = NULL;
+                if (badge) lv_obj_del(badge);
+            }
+        } else if (!app->ui.app_status[i]) {
+            lv_obj_t *card = app->ui.app_cards[i];
+            if (card) {
+                int vw = ui_unscale_x(lv_obj_get_width(card));
+                int vh = ui_unscale_y(lv_obj_get_height(card));
+                app_status_badge_create(app, i, card, status, vw, vh);
+            }
+        } else {
+            lv_label_set_text(app->ui.app_status[i], status);
+            lv_obj_t *badge = lv_obj_get_parent(app->ui.app_status[i]);
+            if (badge) {
+                lv_obj_set_style_border_color(badge,
+                    lv_color_hex(app_status_color(status)), 0);
+                lv_obj_set_style_bg_color(badge,
+                    lv_color_hex(app_status_color(status)), 0);
+            }
+        }
+        if (focused && app->ui.app_grid)
+            ui_scroll_into_view(app->ui.app_cards[i], true);
+    }
+    /* Move the single ring object onto the focused card. LVGL invalidates the
+     * old and new ring areas, and no other card can keep a stale ring. */
+    if (app->ui.app_focus_ring) {
+        int f = app->app_focus;
+        if (f >= 0 && f < app->ui.app_card_count && app->ui.app_cards[f]) {
+            lv_obj_t *card = app->ui.app_cards[f];
+            int old = app->ui.app_focus_drawn;
+            /* Erase the old ring first: hide it, then repaint the old card. */
+            lv_obj_add_flag(app->ui.app_focus_ring, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_invalidate(app->ui.app_focus_ring);
+            if (old >= 0 && old < app->ui.app_card_count &&
+                app->ui.app_cards[old])
+                lv_obj_invalidate(app->ui.app_cards[old]);
+            lv_obj_set_pos(app->ui.app_focus_ring,
+                           lv_obj_get_x(card), lv_obj_get_y(card));
+            lv_obj_set_size(app->ui.app_focus_ring,
+                            lv_obj_get_width(card), lv_obj_get_height(card));
+            lv_obj_set_style_radius(app->ui.app_focus_ring,
+                                    lv_obj_get_style_radius(card, 0), 0);
+            /* The border colour is driven by the rainbow animation; do not
+             * overwrite it here or the ring stays a fixed blue. */
+            lv_obj_set_style_shadow_width(app->ui.app_focus_ring,
+                app->config.low_power ? 0 : 22, 0);
+            lv_obj_clear_flag(app->ui.app_focus_ring, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(app->ui.app_focus_ring);
+            ui_focus_rainbow_animate(card);
+            lv_obj_invalidate(app->ui.app_focus_ring);
+            lv_obj_invalidate(card);
+        } else {
+            lv_obj_add_flag(app->ui.app_focus_ring, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    app->ui.app_focus_drawn = app->app_focus;
+    /* lv_obj_invalidate() normally resumes the display refresh timer, but on
+     * this build the timer stayed paused and the screen only updated a few
+     * times per second. Resume it explicitly after a focus change. */
+    {
+        lv_timer_t *rt = lv_display_get_refr_timer(lv_display_get_default());
+        if (rt) lv_timer_resume(rt);
+    }
+    if (app->ui.app_grid_count) {
+        char sub[160];
+        snprintf(sub, sizeof(sub), "%s / %d 个应用 / %s 返回",
+                 apps_category_label(apps_category_index(app->app_cat)),
+                 category_count(app, app->app_cat),
+                 backend_guide_label(&app->backend));
+        lv_label_set_text(app->ui.app_grid_count, sub);
+    }
+    ui_footer_update(app, apps_focus_name(app), app->app_filter_count);
+}
+
+static void app_edit_fill_values(const AppEntry *a, char values[11][640])
+{
+    snprintf(values[0], 640, "%s", a->name);
+    snprintf(values[1], 640, "%s", a->command);
+    snprintf(values[2], 640, "%s", a->icon[0] ? a->icon : "自动文字图标");
+    int cat = apps_category_index(a->category);
+    if (cat == 0) cat = apps_category_count() - 1;
+    snprintf(values[3], 640, "%s", apps_category_label(cat));
+    snprintf(values[4], 640, "%s", a->mode == APP_MODE_HANDOFF ? "太极退出" :
+             a->mode == APP_MODE_RESIDENT ? "太极留在后台" : "自动");
+    snprintf(values[5], 640, "%s", a->on_return == APP_ON_RETURN_RUN ? "继续运行" :
+             a->on_return == APP_ON_RETURN_CLOSE ? "关闭" : "暂停");
+    snprintf(values[6], 640, "%s", a->backend == APP_BACKEND_WAYLAND ? "Wayland" :
+             a->backend == APP_BACKEND_X11 ? "X11" : "自动");
+    snprintf(values[7], 640, "%s", a->heavy ? "是" : "否");
+    snprintf(values[8], 640, "%s", a->background ? "不抢前台" : "显示前台");
+    snprintf(values[9], 640, "%s", a->terminal == APP_TERMINAL_YES ? "是" :
+             a->terminal == APP_TERMINAL_NO ? "否" : "自动");
+    snprintf(values[10], 640, "删除“%s”", a->name);
+}
+
+void ui_build_modal_app(App *app)
+{
+    if (app->app_edit_index < 0 || app->app_edit_index >= app->apps.count) return;
+    AppEntry *a = &app->apps.apps[app->app_edit_index];
+    lv_obj_t *panel = ui_modal_panel(app, 760, 560);
+    int w = 760;
+    int h = 560;
+    int inner = ui_clamp(w * 4 / 100, 14, 32);
+    int edit_title_h = ui_text_height(FONT_XL);
+    int edit_sub_h = ui_text_height(FONT_XS);
+    ui_label(panel, "应用设置", FONT_XL, PAL.text, inner, 12,
+             w - inner * 2, edit_title_h);
+    char edit_hint[96];
+    ui_button_hint(app, edit_hint, sizeof(edit_hint),
+                   "上下 选择 / 左右 修改 / {A} 编辑 / {B} 保存");
+    ui_label(panel, edit_hint, FONT_XS,
+             PAL.text3, inner, 12 + edit_title_h, w - inner * 2, edit_sub_h);
+
+    const char *labels[11] = {
+        "名称", "启动命令", "图标路径", "分类", "启动方式", "返回太极时",
+        "显示后端", "重型程序", "启动时", "终端模式", "删除应用"
+    };
+    char values[11][640];
+    app_edit_fill_values(a, values);
+
+    int top = 82;
+    int list_h = h - top - 42;
+    int rh = ui_clamp(list_h * 18 / 100, 42, 64);
+    lv_obj_t *list = lv_obj_create(panel);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_pos(list, ui_scale_x(inner), ui_scale_y(top));
+    lv_obj_set_size(list, ui_scale_x(w - inner * 2), ui_scale_y(list_h));
+    lv_obj_set_style_pad_all(list, 0, 0);
+    lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    ui_scrollbar_style(list);
+    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    app->ui.app_edit_list = list;
+    app->ui.app_edit_row_count = 11;
+
+    int rw = w - inner * 2;
+    for (int row = 0; row < 11; row++) {
+        bool sel = row == app->app_edit_row;
+        lv_obj_t *r = ui_rect(list, 0, row * (rh + 4), rw, rh, 12,
+                              PAL.card);
+        lv_obj_set_style_bg_opa(r, 70, 0);
+        lv_obj_set_style_border_width(r, 1, 0);
+        lv_obj_set_style_border_color(r, lv_color_hex(PAL.border), 0);
+        lv_obj_set_style_border_opa(r, 70, 0);
+        if (sel) ui_focus_rainbow_animate(r);
+        lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+        int label_h = ui_text_height(FONT_SM);
+        int value_h = ui_text_height(FONT_XS);
+        int row_text_h = label_h > value_h ? label_h : value_h;
+        ui_label(r, labels[row], FONT_SM,
+                 row == 10 ? PAL.danger : PAL.text,
+                 12, (rh - row_text_h) / 2, rw * 35 / 100, label_h);
+        lv_obj_t *v = ui_label(r, values[row], FONT_XS,
+                               row == 10 ? PAL.danger : PAL.text2,
+                               rw * 36 / 100, (rh - row_text_h) / 2,
+                               rw * 61 / 100 - 12, value_h);
+        lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
+        app->ui.app_edit_rows[row] = r;
+        app->ui.app_edit_values[row] = v;
+        AppEditRowCtx *ectx = xmalloc(sizeof(*ectx));
+        ectx->app = app;
+        ectx->row = row;
+        lv_obj_add_event_cb(r, app_edit_row_clicked, LV_EVENT_CLICKED, ectx);
+        lv_obj_add_event_cb(r, app_edit_row_free, LV_EVENT_DELETE, ectx);
+    }
+    if (app->app_edit_row >= 0 && app->app_edit_row < 11 &&
+        app->ui.app_edit_rows[app->app_edit_row])
+        lv_obj_scroll_to_view(app->ui.app_edit_rows[app->app_edit_row], LV_ANIM_OFF);
+}
+
+void ui_update_modal_app(App *app)
+{
+    if (!app || app->app_edit_index < 0 || app->app_edit_index >= app->apps.count)
+        return;
+    AppEntry *a = &app->apps.apps[app->app_edit_index];
+    char values[11][640];
+    app_edit_fill_values(a, values);
+    for (int row = 0; row < app->ui.app_edit_row_count && row < 11; row++) {
+        lv_obj_t *r = app->ui.app_edit_rows[row];
+        if (!r) continue;
+        bool sel = row == app->app_edit_row;
+        (void)sel;
+        lv_obj_set_style_bg_color(r, lv_color_hex(PAL.card), 0);
+        lv_obj_set_style_bg_opa(r, 70, 0);
+        lv_obj_set_style_border_width(r, 1, 0);
+        lv_obj_set_style_border_color(r, lv_color_hex(PAL.border), 0);
+        lv_obj_set_style_border_opa(r, 70, 0);
+        if (app->ui.app_edit_values[row])
+            lv_label_set_text(app->ui.app_edit_values[row], values[row]);
+    }
+    if (app->app_edit_row >= 0 && app->app_edit_row < app->ui.app_edit_row_count &&
+        app->ui.app_edit_rows[app->app_edit_row])
+        ui_scroll_into_view(app->ui.app_edit_rows[app->app_edit_row], true);
+}

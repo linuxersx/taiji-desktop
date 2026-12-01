@@ -1,0 +1,152 @@
+#!/bin/sh
+# Return from the multitask overview to native Taiji without a visible resize.
+#
+# The overview normally runs at the app's output scale (1.5).  Closing it used
+# to call "taiji-scale taiji" while the overview was still on screen, so the
+# window visibly shrank/reflowed before the home appeared.  Instead: freeze the
+# current overview frame in the OSD (same still-cover technique as the summon),
+# ask Taiji to leave the page, change the scale, wait for the native home to be
+# presented, then drop the cover.
+set -u
+
+STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/taiji"
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || printf '.')
+. "$SELF_DIR/taiji-task-lib" 2>/dev/null || . /usr/libexec/taiji/taiji-task-lib
+SCALE_HELPER="${TAIJI_SCALE_HELPER:-$SELF_DIR/taiji-scale}"
+[ -x "$SCALE_HELPER" ] || SCALE_HELPER="/usr/libexec/taiji/taiji-scale"
+
+PPM="$STATE_DIR/overview-close-$$.ppm"
+COVERED=0
+SENT=0
+DONE=0
+
+sway_socket() {
+    if [ -n "${SWAYSOCK:-}" ] && [ -S "$SWAYSOCK" ]; then
+        printf '%s\n' "$SWAYSOCK"
+        return 0
+    fi
+    [ -n "${XDG_RUNTIME_DIR:-}" ] || return 1
+    for s in "$XDG_RUNTIME_DIR"/sway-ipc.*; do
+        [ -S "$s" ] || continue
+        printf '%s\n' "$s"
+        return 0
+    done
+    return 1
+}
+
+SOCK="$(sway_socket || true)"
+
+osd_msg() {
+    [ -n "${XDG_RUNTIME_DIR:-}" ] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 - "$XDG_RUNTIME_DIR/taiji/osd.sock" "$1" <<'PY' 2>/dev/null
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+s.sendto(sys.argv[2].encode(), sys.argv[1])
+PY
+}
+
+cleanup() {
+    rm -f "$PPM" "$PPM.tmp.$$" 2>/dev/null || true
+    if [ "$SENT" = 0 ]; then
+        # Never leave the user stuck on the overview if the helper dies early.
+        taiji_lookup_window >/dev/null 2>&1 || true
+        write_request close_overview_request
+        SENT=1
+    fi
+    if [ "$COVERED" = 1 ]; then
+        osd_msg coverhide
+        COVERED=0
+    fi
+}
+trap 'cleanup' EXIT
+trap 'cleanup; exit 0' INT TERM HUP
+
+rm -f "$STATE_DIR/overview_close_ready" "$STATE_DIR/overview_home_ready" 2>/dev/null || true
+
+# Address the Taiji window that is currently showing the overview.
+taiji_lookup_window >/dev/null 2>&1 || true
+
+# 1. Capture the overview exactly as it is on screen (logical pixels).
+if command -v grim >/dev/null 2>&1; then
+    if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+        for w in "$XDG_RUNTIME_DIR"/wayland-*; do
+            [ -S "$w" ] || continue
+            case "$w" in *.lock) continue ;; esac
+            WAYLAND_DISPLAY=${w##*/}
+            export WAYLAND_DISPLAY
+            break
+        done
+    fi
+    if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v jq >/dev/null 2>&1; then
+        if [ -n "$SOCK" ]; then
+            _oout=$(SWAYSOCK="$SOCK" swaymsg -s "$SOCK" -t get_outputs -r 2>/dev/null || true)
+        else
+            _oout=$(swaymsg -t get_outputs -r 2>/dev/null || true)
+        fi
+        _orect=$(printf '%s\n' "$_oout" | jq -r '
+            ([.[] | select(.focused == true)][0] // .[0])
+            | "\(.rect.x // 0) \(.rect.y // 0) \(.rect.width // 0) \(.rect.height // 0)"' \
+            2>/dev/null | head -n 1)
+        if [ -n "$_orect" ]; then
+            set -- $_orect
+            if [ "$#" -ge 4 ] && [ "$3" -gt 0 ] 2>/dev/null && [ "$4" -gt 0 ] 2>/dev/null; then
+                if grim -s 1.0 -g "$1,$2 ${3}x${4}" -t ppm "$PPM.tmp.$$" 2>/dev/null && \
+                   [ -s "$PPM.tmp.$$" ]; then
+                    chmod 600 "$PPM.tmp.$$" 2>/dev/null || true
+                    mv -f "$PPM.tmp.$$" "$PPM" 2>/dev/null || true
+                fi
+                rm -f "$PPM.tmp.$$" 2>/dev/null || true
+            fi
+        fi
+    fi
+fi
+
+# 2. Freeze that frame full-screen, pixel-identical, before anything changes.
+if [ -f "$PPM" ]; then
+    printf 'shot_pending\n' > "$STATE_DIR/osd_state" 2>/dev/null || true
+    osd_msg "shotppm $PPM"
+    _k=0
+    while [ "$_k" -lt 20 ]; do
+        [ "$(cat "$STATE_DIR/osd_state" 2>/dev/null)" = "shot" ] && break
+        sleep 0.02
+        _k=$((_k + 1))
+    done
+    COVERED=1
+    sleep 0.03
+fi
+
+# 3. Leave the page with the window still at the app scale (hidden by cover).
+write_request close_overview_request
+SENT=1
+_k=0
+while [ "$_k" -lt 40 ]; do
+    [ -f "$STATE_DIR/overview_close_ready" ] && break
+    sleep 0.02
+    _k=$((_k + 1))
+done
+
+# 4. Restore native output scale under the cover, then explicitly ask Taiji to
+#    build the home at the new scale (the internal render size may not change,
+#    so there is no resize event to rely on).  It acknowledges the first
+#    presented native frame.
+if [ -f "$STATE_DIR/output_scaled" ]; then
+    [ -x "$SCALE_HELPER" ] && "$SCALE_HELPER" taiji >/dev/null 2>&1 || true
+    sleep 0.08
+fi
+write_request render_overview_home
+_k=0
+while [ "$_k" -lt 60 ]; do
+    [ -f "$STATE_DIR/overview_home_ready" ] && break
+    sleep 0.03
+    _k=$((_k + 1))
+done
+DONE=1
+
+# 5. Reveal the already-presented native home.
+sleep 0.03
+osd_msg coverhide
+COVERED=0
+rm -f "$STATE_DIR/overview_close_ready" "$STATE_DIR/overview_home_ready" "$PPM" 2>/dev/null || true
+[ "$DONE" = 1 ] && exit 0
+exit 0

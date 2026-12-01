@@ -1,0 +1,271 @@
+#!/bin/sh
+# Shared helpers for Taiji managed tasks.  Source after STATE_DIR is set.
+if [ -r "${TAIJI_WM_LIB:-/usr/libexec/taiji/taiji-wm-lib}" ]; then
+    . "${TAIJI_WM_LIB:-/usr/libexec/taiji/taiji-wm-lib}"
+fi
+
+TASKS_DIR="$STATE_DIR/tasks"
+MAX_TASKS="${TAIJI_MAX_PAUSED:-6}"
+APPS_FILE="${TAIJI_APPS_FILE:-${TAIJI_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/taiji}/apps.tsv}"
+
+# Friendly name for an app id: the apps.tsv name column when available, then
+# the raw id.  Task cards must never show the raw id while a name exists.
+app_name() {
+    _an_id="$1"
+    _an_name=""
+    if [ -n "$_an_id" ] && [ -r "$APPS_FILE" ]; then
+        _an_name=$(awk -F '\t' -v id="$_an_id" '$1 == id { print $2; exit }' \
+                   "$APPS_FILE" 2>/dev/null || true)
+    fi
+    [ -n "$_an_name" ] || _an_name="$_an_id"
+    printf '%s\n' "$_an_name"
+}
+
+pgrp_of() {
+    [ -r "/proc/$1/stat" ] || return 1
+    awk '{ sub(/^[0-9]+ \([^)]*\) /, ""); print $3 }' "/proc/$1/stat" 2>/dev/null
+}
+
+pid_alive() {
+    [ -n "$1" ] && [ "$1" -gt 0 ] 2>/dev/null && kill -0 "$1" 2>/dev/null
+}
+
+task_filename() {
+    safe=$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')
+    printf '%s/%s.task' "$TASKS_DIR" "$safe"
+}
+
+task_get() {
+    [ -f "$1" ] || return 1
+    sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1
+}
+
+task_set() {
+    [ -f "$1" ] || return 1
+    tmp="$1.tmp.$$"
+    awk -v k="$2" -v v="$3" '
+        BEGIN { done = 0 }
+        index($0, k "=") == 1 { print k "=" v; done = 1; next }
+        { print }
+        END { if (!done) print k "=" v }
+    ' "$1" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    chmod 600 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$1" 2>/dev/null
+}
+
+task_find() {
+    [ -n "$1" ] || return 1
+    for f in "$TASKS_DIR"/*.task; do
+        [ -f "$f" ] || continue
+        [ "$(task_get "$f" id)" = "$1" ] && { printf '%s\n' "$f"; return 0; }
+    done
+    return 1
+}
+
+task_prune() {
+    for f in "$TASKS_DIR"/*.task; do
+        [ -f "$f" ] || continue
+        pid=$(task_get "$f" pid)
+        pid_alive "$pid" || rm -f "$f" 2>/dev/null || true
+    done
+}
+
+task_count() {
+    n=0
+    for f in "$TASKS_DIR"/*.task; do
+        [ -f "$f" ] || continue
+        pid=$(task_get "$f" pid)
+        pid_alive "$pid" && n=$((n + 1))
+    done
+    printf '%s\n' "$n"
+}
+
+task_free_workspace() {
+    used=" "
+    for f in "$TASKS_DIR"/*.task; do
+        [ -f "$f" ] || continue
+        ws=$(task_get "$f" workspace)
+        [ -n "$ws" ] && used="$used$ws "
+    done
+    i=1
+    while [ "$i" -le "$MAX_TASKS" ]; do
+        case "$used" in
+            *" taiji-app-$i "*) ;;
+            *) printf 'taiji-app-%s\n' "$i"; return 0 ;;
+        esac
+        i=$((i + 1))
+    done
+    printf 'app\n'
+}
+
+task_oldest_id() {
+    best=""
+    best_t=99999999999
+    for f in "$TASKS_DIR"/*.task; do
+        [ -f "$f" ] || continue
+        pid=$(task_get "$f" pid)
+        pid_alive "$pid" || continue
+        t=$(task_get "$f" started)
+        case "$t" in ''|*[!0-9]*) t=0 ;; esac
+        if [ "$t" -lt "$best_t" ] 2>/dev/null; then
+            best_t="$t"
+            best=$(task_get "$f" id)
+        fi
+    done
+    [ -n "$best" ] && printf '%s\n' "$best"
+}
+
+task_write() {
+    # task_write <file> <id> <name> <pid> <pgid> <workspace> <on_return> <state>
+    file="$1"; id="$2"; name="$3"; pid="$4"; pgid="$5"
+    ws="$6"; ret="$7"; state="$8"
+    mkdir -p "$TASKS_DIR" 2>/dev/null || true
+    chmod 700 "$STATE_DIR" "$TASKS_DIR" 2>/dev/null || true
+    tmp="$file.tmp.$$"
+    {
+        printf 'id=%s\n' "$id"
+        printf 'name=%s\n' "$name"
+        printf 'pid=%s\n' "$pid"
+        printf 'pgid=%s\n' "$pgid"
+        printf 'workspace=%s\n' "$ws"
+        printf 'on_return=%s\n' "$ret"
+        printf 'state=%s\n' "$state"
+        printf 'started=%s\n' "$(date +%s 2>/dev/null || echo 0)"
+    } > "$tmp"
+    chmod 600 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$file" 2>/dev/null || true
+}
+
+# PID of the Taiji window selected by focus_taiji (0 when unknown).
+TAIJI_FOCUS_PID=""
+# Sway container id of that window, when it can be determined.
+TAIJI_FOCUS_CON=""
+
+# Resolve the Taiji window without touching the compositor.  Used to address a
+# targeted request before switching workspaces, so two Taiji instances cannot
+# race for the same generic request file.
+taiji_lookup_window() {
+    TAIJI_FOCUS_PID=""
+    TAIJI_FOCUS_CON=""
+    command -v swaymsg >/dev/null 2>&1 || return 1
+    command -v jq >/dev/null 2>&1 || return 1
+    _tl_sock="${SWAYSOCK:-}"
+    if [ -z "$_tl_sock" ] || [ ! -S "$_tl_sock" ]; then
+        _tl_sock=""
+        if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+            for s in "$XDG_RUNTIME_DIR"/sway-ipc.*; do
+                [ -S "$s" ] || continue
+                _tl_sock="$s"
+                break
+            done
+        fi
+    fi
+    if [ -n "$_tl_sock" ]; then
+        _tl_tree=$(SWAYSOCK="$_tl_sock" swaymsg -s "$_tl_sock" -t get_tree 2>/dev/null || true)
+    else
+        _tl_tree=$(swaymsg -t get_tree 2>/dev/null || true)
+    fi
+    [ -n "$_tl_tree" ] || return 1
+    _tl_info=$(printf '%s\n' "$_tl_tree" | jq -r '
+        .. | objects
+        | select(.id? != null)
+        | select((((.app_id // "") | test("taiji"; "i")) or
+                  ((.window_properties.class // "") | test("taiji"; "i")) or
+                  ((.name // "") | test("^(太极|Taiji)"; "i"))))
+        | "\(.id) \(.pid // 0) \(.focused // false)"' 2>/dev/null || true)
+    [ -n "$_tl_info" ] || return 1
+    _tl_line=$(printf '%s\n' "$_tl_info" | awk '$3 == "true" { print; exit }')
+    [ -n "$_tl_line" ] || _tl_line=$(printf '%s\n' "$_tl_info" | head -n 1)
+    [ -n "$_tl_line" ] || return 1
+    OLDIFS=$IFS
+    IFS=' '
+    set -- $_tl_line
+    IFS=$OLDIFS
+    TAIJI_FOCUS_CON="$1"
+    case "$2" in (*[!0-9]*|'') return 1 ;; esac
+    [ "$2" -gt 0 ] 2>/dev/null || return 1
+    TAIJI_FOCUS_PID="$2"
+    return 0
+}
+
+focus_taiji() {
+    TAIJI_FOCUS_PID=""
+    if command -v swaymsg >/dev/null 2>&1; then
+        sock="${SWAYSOCK:-}"
+        if [ -z "$sock" ] || [ ! -S "$sock" ]; then
+            sock=""
+            if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+                for s in "$XDG_RUNTIME_DIR"/sway-ipc.*; do
+                    [ -S "$s" ] || continue
+                    sock="$s"
+                    break
+                done
+            fi
+        fi
+        sway() {
+            if [ -n "$sock" ]; then
+                SWAYSOCK="$sock" swaymsg -s "$sock" "$@" >/dev/null 2>&1
+            else
+                swaymsg "$@" >/dev/null 2>&1
+            fi
+        }
+        sway workspace taiji
+        cid=""
+        cpid=""
+        if command -v jq >/dev/null 2>&1; then
+            if [ -n "$sock" ]; then
+                tree=$(SWAYSOCK="$sock" swaymsg -s "$sock" -t get_tree 2>/dev/null)
+            else
+                tree=$(swaymsg -t get_tree 2>/dev/null)
+            fi
+            # Prefer the window that is already focused (the most recently
+            # used Taiji instance); fall back to the first Taiji window.
+            info=$(printf '%s\n' "$tree" | jq -r '
+                .. | objects
+                | select(.id? != null)
+                | select((((.app_id // "") | test("taiji"; "i")) or
+                          ((.window_properties.class // "") | test("taiji"; "i")) or
+                          ((.name // "") | test("^(太极|Taiji)"; "i"))))
+                | "\(.id) \(.pid // 0) \(.focused // false)"' 2>/dev/null)
+            line=$(printf '%s\n' "$info" | awk '$3 == "true" { print; exit }')
+            [ -n "$line" ] || line=$(printf '%s\n' "$info" | head -n 1)
+            if [ -n "$line" ]; then
+                set -- $line
+                cid="$1"
+                cpid="$2"
+            fi
+        fi
+        if [ -n "$cid" ]; then
+            sway "[con_id=$cid]" focus
+            case "$cpid" in (*[!0-9]*|'') cpid="" ;; esac
+            TAIJI_FOCUS_PID="$cpid"
+        else
+            sway "[app_id=taiji]" focus
+            sway "[class=taiji]" focus
+        fi
+        return 0
+    fi
+    if command -v wmctrl >/dev/null 2>&1; then
+        wmctrl -a "太极 / Taiji" >/dev/null 2>&1 || wmctrl -a "Taiji" >/dev/null 2>&1 || true
+    fi
+}
+
+# Write a one-shot request for the Taiji instance selected by focus_taiji.
+# A targeted file (name.<pid>) keeps multiple Taiji instances from racing for
+# the same request; the generic file is kept as a fallback.
+write_request() {
+    _name="$1"
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    for _f in "$STATE_DIR/$_name".*; do
+        [ -e "$_f" ] || continue
+        _pid=${_f##*.}
+        case "$_pid" in (*[!0-9]*|'') continue ;; esac
+        kill -0 "$_pid" 2>/dev/null || rm -f "$_f" 2>/dev/null || true
+    done
+    if [ -n "${TAIJI_FOCUS_PID:-}" ] && [ "$TAIJI_FOCUS_PID" -gt 0 ] 2>/dev/null; then
+        printf '1\n' > "$STATE_DIR/$_name.$TAIJI_FOCUS_PID" 2>/dev/null || true
+    fi
+    # Keep the generic file for Taiji builds that predate targeted requests.
+    # A current build consumes the targeted file and clears both.
+    printf '1\n' > "$STATE_DIR/$_name" 2>/dev/null || true
+}

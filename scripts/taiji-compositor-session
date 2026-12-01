@@ -1,0 +1,33 @@
+#!/bin/sh
+# Taiji production session: taiji-compositor + kiosk supervisor.
+set -eu
+
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=Taiji
+export TAIJI_SESSION_MODE=wayland
+export TAIJI_COMPOSITOR=taiji-compositor
+export WAYLAND_DISPLAY=wayland-taiji
+export TAIJI_COMPOSITOR_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/taiji-compositor.sock"
+export TAIJI_WM=/usr/libexec/taiji/taiji-wm
+export TAIJI_WM_LIB=/usr/libexec/taiji/taiji-wm-lib
+export TAIJI_OSD="${TAIJI_OSD:-/usr/libexec/taiji/taiji-osd}"
+export TAIJI_OSD_FALLBACK="${TAIJI_OSD_FALLBACK:-/usr/libexec/taiji/taiji-osd-fallback}"
+# DRM drives rendering from page-flip frame events; the nested repaint timer
+# would fight the atomic flips.
+export TAIJI_REPAINT_HZ="${TAIJI_REPAINT_HZ:-0}"
+
+# Panel orientation: auto uses the DRM connector property. Platforms that know
+# better (the armdeck hardware/session layer) can provide a generic override
+# in /etc/taiji/orientation (normal|90|180|270) or via TAIJI_ORIENTATION.
+# No model-specific quirks live in the compositor/session.
+_taiji_orient="${TAIJI_ORIENTATION:-auto}"
+if [ "$_taiji_orient" = "auto" ] && [ -r /etc/taiji/orientation ]; then
+    _taiji_orient="$(head -n 1 /etc/taiji/orientation 2>/dev/null || echo auto)"
+fi
+[ -n "$_taiji_orient" ] || _taiji_orient=auto
+export TAIJI_ORIENTATION="$_taiji_orient"
+export TAIJI_OUTPUT_SCALE="${TAIJI_OUTPUT_SCALE:-1.0}"
+
+LOG_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/taiji"
+mkdir -p "$LOG_DIR"
+exec /usr/libexec/taiji/taiji-compositor-supervisor >>"$LOG_DIR/compositor-session.log" 2>&1

@@ -1,0 +1,146 @@
+#!/bin/sh
+# Supervisor for the taiji-compositor kiosk session.
+# Restarts a crashed compositor/session, keeps adb/sddm recovery possible by
+# exiting cleanly on SIGTERM, and never invokes sway/swaymsg.
+set -u
+
+LOG_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/taiji"
+mkdir -p "$LOG_DIR"
+LOG="$LOG_DIR/supervisor.log"
+RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+COMPOSITOR="${TAIJI_COMPOSITOR_BIN:-/usr/bin/taiji-compositor}"
+SESSION_LOOP="${TAIJI_SESSION_LOOP:-/usr/libexec/taiji/taiji-session-loop}"
+HOTKEYD="${TAIJI_HOTKEYD:-/usr/libexec/taiji/taiji-hotkeyd}"
+SOCKET_NAME="${TAIJI_SOCKET:-wayland-taiji}"
+IPC_NAME="${TAIJI_IPC_SOCKET_NAME:-taiji-compositor.sock}"
+
+export WAYLAND_DISPLAY="$SOCKET_NAME"
+export TAIJI_SESSION_MODE=wayland
+export TAIJI_COMPOSITOR=taiji-compositor
+export TAIJI_COMPOSITOR_SOCKET="$RUNTIME/$IPC_NAME"
+export TAIJI_WM=/usr/libexec/taiji/taiji-wm
+export TAIJI_WM_LIB=/usr/libexec/taiji/taiji-wm-lib
+export LIBSEAT_BACKEND="${LIBSEAT_BACKEND:-logind}"
+
+COMP_PID=""
+LOOP_PID=""
+HOTKEY_PID=""
+INHIBIT_PID=""
+
+log() { printf '[%s] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo --:--:--)" "$*" >>"$LOG"; }
+
+cleanup() {
+    trap - TERM INT HUP EXIT
+    log "shutdown requested"
+    [ -n "$LOOP_PID" ] && kill -TERM "-$LOOP_PID" 2>/dev/null || true
+    [ -n "$HOTKEY_PID" ] && kill -TERM "$HOTKEY_PID" 2>/dev/null || true
+    [ -n "$INHIBIT_PID" ] && kill -TERM "$INHIBIT_PID" 2>/dev/null || true
+    [ -n "$COMP_PID" ] && kill -TERM "$COMP_PID" 2>/dev/null || true
+    sleep 1
+    [ -n "$LOOP_PID" ] && kill -KILL "-$LOOP_PID" 2>/dev/null || true
+    [ -n "$COMP_PID" ] && kill -KILL "$COMP_PID" 2>/dev/null || true
+    rm -f "$RUNTIME/$IPC_NAME"
+    exit 0
+}
+trap cleanup TERM INT HUP EXIT
+
+wait_socket() {
+    i=0
+    while [ "$i" -lt 150 ]; do
+        [ -S "$RUNTIME/$SOCKET_NAME" ] && return 0
+        [ -n "$COMP_PID" ] && ! kill -0 "$COMP_PID" 2>/dev/null && return 1
+        sleep 0.1
+        i=$((i + 1))
+    done
+    return 1
+}
+
+start_compositor() {
+    rm -f "$RUNTIME/$IPC_NAME"
+    log "starting compositor: $COMPOSITOR (backend=${WLR_BACKENDS:-drm,libinput} renderer=${WLR_RENDERER:-auto})"
+    # The compositor must not see the child WAYLAND_DISPLAY we export; with it
+    # set, wlr_backend_autocreate would choose the nested Wayland backend.
+    (
+        unset WAYLAND_DISPLAY
+        WLR_BACKENDS="${WLR_BACKENDS:-drm,libinput}" \
+            "$COMPOSITOR" -w taiji -r "${TAIJI_OUTPUT_SCALE:-1.0}" \
+            -S "$SOCKET_NAME" -I "$IPC_NAME" -n
+    ) >>"$LOG" 2>&1 &
+    COMP_PID=$!
+    log "compositor pid=$COMP_PID"
+}
+
+start_session() {
+    log "starting session loop"
+    setsid "$SESSION_LOOP" >>"$LOG" 2>&1 &
+    LOOP_PID=$!
+    log "session loop pid=$LOOP_PID"
+    if [ -x "$HOTKEYD" ]; then
+        "$HOTKEYD" >>"$LOG" 2>&1 &
+        HOTKEY_PID=$!
+        log "hotkeyd pid=$HOTKEY_PID"
+    fi
+}
+
+# Keep the kiosk awake: no idle suspend/lock while the session is up.
+if command -v systemd-inhibit >/dev/null 2>&1; then
+    systemd-inhibit --what=idle:sleep:handle-lid-switch \
+        --who=Taiji --why="Taiji kiosk" --mode=block sleep infinity \
+        >/dev/null 2>&1 &
+    INHIBIT_PID=$!
+    log "sleep inhibitor pid=$INHIBIT_PID"
+fi
+
+log "supervisor start runtime=$RUNTIME"
+RETRIES=0
+while :; do
+    start_compositor
+    if ! wait_socket; then
+        log "compositor did not create $SOCKET_NAME"
+        kill -TERM "$COMP_PID" 2>/dev/null || true
+        wait "$COMP_PID" 2>/dev/null || true
+        COMP_PID=""
+        RETRIES=$((RETRIES + 1))
+        [ "$RETRIES" -ge 5 ] && { log "too many compositor failures"; exit 1; }
+        sleep 2
+        continue
+    fi
+    RETRIES=0
+    # XWayland chooses :N dynamically. The compositor publishes it so the
+    # session children (Taiji and launched apps) can connect.
+    for _i in $(seq 1 20); do
+        if [ -r "$RUNTIME/taiji-xwayland.display" ]; then
+            DISPLAY="$(head -n1 "$RUNTIME/taiji-xwayland.display" 2>/dev/null)"
+            [ -n "$DISPLAY" ] && export DISPLAY
+            break
+        fi
+        sleep 0.1
+    done
+    log "DISPLAY=${DISPLAY:-<none>}"
+    start_session
+
+    while kill -0 "$COMP_PID" 2>/dev/null && kill -0 "$LOOP_PID" 2>/dev/null; do
+        sleep 1
+    done
+
+    if ! kill -0 "$COMP_PID" 2>/dev/null; then
+        log "compositor exited; restarting session"
+        kill -TERM "-$LOOP_PID" 2>/dev/null || true
+        kill -TERM "$HOTKEY_PID" 2>/dev/null || true
+        wait "$LOOP_PID" 2>/dev/null || true
+        COMP_PID=""; LOOP_PID=""; HOTKEY_PID=""
+        sleep 1
+        continue
+    fi
+
+    wait "$LOOP_PID"; LOOP_STATUS=$?
+    log "session loop exited status=$LOOP_STATUS"
+    kill -TERM "$COMP_PID" 2>/dev/null || true
+    wait "$COMP_PID" 2>/dev/null || true
+    COMP_PID=""; LOOP_PID=""; HOTKEY_PID=""
+    if [ "$LOOP_STATUS" -eq 0 ]; then
+        log "clean session end"
+        exit 0
+    fi
+    sleep 1
+done

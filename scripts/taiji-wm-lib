@@ -1,0 +1,18 @@
+# Shell bridge for Taiji helpers. Source after STATE_DIR.
+# On a custom compositor this shadows swaymsg with taiji-wm compat, so existing
+# helpers keep their structure while using the production abstraction. On sway
+# nothing is shadowed and the real swaymsg path is byte-for-byte unchanged.
+
+TAIJI_WM="${TAIJI_WM:-/usr/libexec/taiji/taiji-wm}"
+[ -x "$TAIJI_WM" ] || TAIJI_WM="$(command -v taiji-wm 2>/dev/null || true)"
+
+TAIJI_WM_BACKEND="none"
+if [ -n "${TAIJI_WM:-}" ] && [ -x "$TAIJI_WM" ]; then
+    TAIJI_WM_BACKEND="$("$TAIJI_WM" backend 2>/dev/null || echo none)"
+fi
+
+if [ "$TAIJI_WM_BACKEND" = "custom" ]; then
+    swaymsg() {
+        "$TAIJI_WM" compat "$@"
+    }
+fi

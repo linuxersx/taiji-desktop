@@ -1,0 +1,612 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <wayland-server-core.h>
+#include <wlr/types/wlr_compositor.h>
+#include <wlr/types/wlr_data_device.h>
+#include <wlr/types/wlr_fractional_scale_v1.h>
+#include <wlr/types/wlr_layer_shell_v1.h>
+#include <wlr/types/wlr_primary_selection_v1.h>
+#include <wlr/types/wlr_scene.h>
+#include <wlr/types/wlr_screencopy_v1.h>
+#include <wlr/types/wlr_subcompositor.h>
+#include <wlr/types/wlr_viewporter.h>
+#include <wlr/types/wlr_xdg_decoration_v1.h>
+#include <wlr/util/log.h>
+
+#include "taiji-compositor/input.h"
+#include "taiji-compositor/ipc.h"
+#include "taiji-compositor/blur.h"
+#include "taiji-compositor/layer_shell.h"
+#include "taiji-compositor/osd.h"
+#include "taiji-compositor/output.h"
+#include "taiji-compositor/server.h"
+#include "taiji-compositor/view.h"
+#include "taiji-compositor/xdg_shell.h"
+#include "taiji-compositor/xwayland.h"
+
+const char *taiji_workspace_name(enum taiji_workspace workspace) {
+	switch (workspace) {
+	case TAIJI_WORKSPACE_TAIJI:
+		return "taiji";
+	case TAIJI_WORKSPACE_APP:
+		return "app";
+	case TAIJI_WORKSPACE_TRANSITION:
+		return "taiji-transition";
+	default:
+		return "unknown";
+	}
+}
+
+int taiji_workspace_from_name(const char *name) {
+	if (name == NULL) {
+		return -1;
+	}
+	for (int i = 0; i < TAIJI_WORKSPACE_COUNT; i++) {
+		if (strcmp(name, taiji_workspace_name((enum taiji_workspace)i)) == 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+void taiji_workspace_switch(struct taiji_server *server,
+		enum taiji_workspace workspace) {
+	if (workspace < 0 || workspace >= TAIJI_WORKSPACE_COUNT) {
+		return;
+	}
+	server->active_workspace = workspace;
+	for (int i = 0; i < TAIJI_WORKSPACE_COUNT; i++) {
+		wlr_scene_node_set_enabled(
+			&server->workspace_trees[i]->node, i == workspace);
+	}
+	wlr_log(WLR_INFO, "workspace -> %s", taiji_workspace_name(workspace));
+	taiji_workspace_focus(server);
+}
+
+struct taiji_view *taiji_focused_view(struct taiji_server *server) {
+	struct taiji_view *view = taiji_view_from_surface(
+		server->seat->keyboard_state.focused_surface);
+	return view;
+}
+
+void taiji_workspace_focus(struct taiji_server *server) {
+	struct taiji_view *view;
+	wl_list_for_each(view, &server->views, link) {
+		if (!view->mapped || view->workspace != server->active_workspace) {
+			continue;
+		}
+		taiji_focus_view(view);
+		return;
+	}
+	if (taiji_x11_workspace_focus(server)) {
+		return;
+	}
+	wlr_seat_keyboard_clear_focus(server->seat);
+}
+
+struct taiji_decoration {
+	struct wlr_xdg_toplevel_decoration_v1 *decoration;
+	struct wl_listener commit;
+	struct wl_listener destroy;
+};
+
+static void decoration_apply(struct taiji_decoration *decoration) {
+	struct wlr_xdg_toplevel_decoration_v1 *deco = decoration->decoration;
+	if (!deco->toplevel->base->initialized) {
+		return;
+	}
+	wlr_xdg_toplevel_decoration_v1_set_mode(deco,
+		WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+	wl_list_remove(&decoration->commit.link);
+	wl_list_init(&decoration->commit.link);
+	wlr_log(WLR_DEBUG, "xdg-decoration: client-side for app_id=%s",
+		deco->toplevel->app_id != NULL ? deco->toplevel->app_id : "?");
+}
+
+static void decoration_commit(struct wl_listener *listener, void *data) {
+	struct taiji_decoration *decoration =
+		wl_container_of(listener, decoration, commit);
+	(void)data;
+	decoration_apply(decoration);
+}
+
+static void decoration_destroy(struct wl_listener *listener, void *data) {
+	struct taiji_decoration *decoration =
+		wl_container_of(listener, decoration, destroy);
+	(void)data;
+	wl_list_remove(&decoration->commit.link);
+	wl_list_remove(&decoration->destroy.link);
+	free(decoration);
+}
+
+static void server_new_decoration(struct wl_listener *listener, void *data) {
+	struct wlr_xdg_toplevel_decoration_v1 *decoration = data;
+	struct taiji_decoration *state = calloc(1, sizeof(*state));
+	if (state == NULL) {
+		return;
+	}
+	state->decoration = decoration;
+	decoration->data = state;
+	state->destroy.notify = decoration_destroy;
+	wl_signal_add(&decoration->events.destroy, &state->destroy);
+	state->commit.notify = decoration_commit;
+	wl_list_init(&state->commit.link);
+	if (decoration->toplevel->base->initialized) {
+		decoration_apply(state);
+	} else {
+		wl_signal_add(
+			&decoration->toplevel->base->surface->events.commit,
+			&state->commit);
+	}
+	(void)listener;
+}
+
+static const struct wl_interface taiji_glass_interface = {
+	.name = "taiji_glass_v1",
+	.version = 1,
+	.method_count = 0,
+	.methods = NULL,
+	.event_count = 0,
+	.events = NULL,
+};
+
+static void glass_bind(struct wl_client *client, void *data,
+		uint32_t version, uint32_t id) {
+	(void)data;
+	/* Presence of this global tells taiji-osd that the compositor blurs the
+	 * scene behind its layer-shell surface, so the card can be more
+	 * translucent.  No requests; the resource only carries the capability. */
+	wl_resource_create(client, &taiji_glass_interface, (int)version, id);
+}
+
+static int handle_signal(int signo, void *data) {
+	struct taiji_server *server = data;
+	wlr_log(WLR_INFO, "received signal %d, shutting down", signo);
+	wl_display_terminate(server->wl_display);
+	return 0;
+}
+
+static int handle_sigchld(int signo, void *data) {
+	struct taiji_server *server = data;
+	int status;
+	pid_t pid;
+
+	(void)signo;
+	while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+		if (pid == server->child_pid) {
+			wlr_log(WLR_INFO, "startup client pid=%d exited (status=%d)",
+				(int)pid, status);
+			server->child_pid = 0;
+		}
+	}
+	return 0;
+}
+
+void taiji_server_terminate(struct taiji_server *server) {
+	if (server->wl_display != NULL) {
+		wl_display_terminate(server->wl_display);
+	}
+}
+
+void taiji_server_spawn_client(struct taiji_server *server) {
+	if (!server->config.spawn_client || server->config.startup_cmd == NULL ||
+			server->config.startup_cmd[0] == '\0') {
+		return;
+	}
+	if (server->child_pid > 0) {
+		wlr_log(WLR_DEBUG, "startup client already running (pid=%d)",
+			(int)server->child_pid);
+		return;
+	}
+
+	pid_t pid = fork();
+	if (pid < 0) {
+		wlr_log_errno(WLR_ERROR, "fork failed; no startup client");
+		return;
+	}
+	if (pid == 0) {
+		/* A new session keeps cleanup scoped to the nested compositor. */
+		if (setsid() < 0) {
+			_exit(127);
+		}
+		setenv("WAYLAND_DISPLAY", server->socket, true);
+		execl("/bin/sh", "/bin/sh", "-c", server->config.startup_cmd,
+			(char *)NULL);
+		wlr_log_errno(WLR_ERROR, "failed to exec startup client");
+		_exit(127);
+	}
+
+	server->child_pid = pid;
+	wlr_log(WLR_INFO, "spawned startup client pid=%d: %s", (int)pid,
+		server->config.startup_cmd);
+}
+
+static void server_finish_child(struct taiji_server *server) {
+	if (server->child_pid <= 0) {
+		return;
+	}
+
+	pid_t pid = server->child_pid;
+	server->child_pid = 0;
+	/* The child is a session leader because of setsid(); take its group. */
+	kill(-pid, SIGTERM);
+	kill(pid, SIGTERM);
+
+	for (int i = 0; i < 100; i++) {
+		int status;
+		pid_t ret = waitpid(pid, &status, WNOHANG);
+		if (ret == pid || (ret < 0 && errno == ECHILD)) {
+			return;
+		}
+		struct timespec ts = { .tv_sec = 0, .tv_nsec = 10000000 };
+		nanosleep(&ts, NULL);
+	}
+
+	kill(-pid, SIGKILL);
+	kill(pid, SIGKILL);
+	waitpid(pid, NULL, 0);
+}
+
+bool taiji_server_init(struct taiji_server *server,
+		const struct taiji_config *config) {
+	memset(server, 0, sizeof(*server));
+	server->config = *config;
+	server->cursor_mode = TAIJI_CURSOR_PASSTHROUGH;
+
+	wl_list_init(&server->outputs);
+	wl_list_init(&server->views);
+	wl_list_init(&server->keyboards);
+	wl_list_init(&server->layer_surfaces);
+	wl_list_init(&server->x11_views);
+	server->ipc_fd = -1;
+
+	/* Initialize listener links up front so partial init failures can still be
+	 * cleaned up safely. */
+	wl_list_init(&server->new_output.link);
+	wl_list_init(&server->new_xdg_toplevel.link);
+	wl_list_init(&server->new_xdg_popup.link);
+	wl_list_init(&server->new_input.link);
+	wl_list_init(&server->new_virtual_keyboard.link);
+	wl_list_init(&server->new_virtual_pointer.link);
+	wl_list_init(&server->new_layer_surface.link);
+	wl_list_init(&server->new_decoration.link);
+	wl_list_init(&server->new_x11_surface.link);
+	wl_list_init(&server->xwayland_ready.link);
+	wl_list_init(&server->xwayland_destroy.link);
+	wl_list_init(&server->cursor_motion.link);
+	wl_list_init(&server->cursor_motion_absolute.link);
+	wl_list_init(&server->cursor_button.link);
+	wl_list_init(&server->cursor_axis.link);
+	wl_list_init(&server->cursor_frame.link);
+	wl_list_init(&server->cursor_touch_down.link);
+	wl_list_init(&server->cursor_touch_up.link);
+	wl_list_init(&server->cursor_touch_motion.link);
+	wl_list_init(&server->cursor_touch_cancel.link);
+	wl_list_init(&server->cursor_touch_frame.link);
+	wl_list_init(&server->seat_request_cursor.link);
+	wl_list_init(&server->seat_pointer_focus_change.link);
+	wl_list_init(&server->seat_request_set_selection.link);
+
+	const char *socket_name = config->socket_name != NULL ?
+		config->socket_name : TAIJI_DEFAULT_SOCKET;
+	snprintf(server->socket, sizeof(server->socket), "%s", socket_name);
+	server->output_scale = config->output_scale > 0.0 ?
+		config->output_scale : 1.0;
+	int initial_workspace = taiji_workspace_from_name(
+		config->initial_workspace != NULL ? config->initial_workspace : "taiji");
+	if (initial_workspace < 0) {
+		initial_workspace = TAIJI_WORKSPACE_TAIJI;
+	}
+	server->active_workspace = (enum taiji_workspace)initial_workspace;
+	switch (server->config.orientation_override) {
+	case 90: server->orientation_override = WL_OUTPUT_TRANSFORM_90; break;
+	case 180: server->orientation_override = WL_OUTPUT_TRANSFORM_180; break;
+	case 270: server->orientation_override = WL_OUTPUT_TRANSFORM_270; break;
+	case 0: server->orientation_override = WL_OUTPUT_TRANSFORM_NORMAL; break;
+	default: server->orientation_override = -1; break;
+	}
+
+	const char *runtime_dir = getenv("XDG_RUNTIME_DIR");
+	const char *ipc_name = config->ipc_path != NULL ? config->ipc_path :
+		TAIJI_DEFAULT_IPC_SOCKET;
+	if (ipc_name[0] == '/') {
+		snprintf(server->ipc_path, sizeof(server->ipc_path), "%s", ipc_name);
+	} else if (runtime_dir != NULL) {
+		snprintf(server->ipc_path, sizeof(server->ipc_path), "%s/%s",
+			runtime_dir, ipc_name);
+	} else {
+		snprintf(server->ipc_path, sizeof(server->ipc_path), "/tmp/%s",
+			ipc_name);
+	}
+
+	server->wl_display = wl_display_create();
+	if (server->wl_display == NULL) {
+		wlr_log(WLR_ERROR, "failed to create wl_display");
+		return false;
+	}
+	/* Capability global consumed by taiji-osd: backdrop blur is available.
+	 * TAIJI_COMPOSITOR_NO_BLUR is a nested/diagnostic fallback switch. */
+	if (getenv("TAIJI_COMPOSITOR_NO_BLUR") == NULL) {
+		wl_global_create(server->wl_display, &taiji_glass_interface, 1, NULL,
+			glass_bind);
+	}
+
+	/*
+	 * Backend selection is environment driven: WLR_BACKENDS=wayland for the
+	 * nested path (works under sway, KWin, Weston, or another wlroots
+	 * compositor), WLR_BACKENDS=headless for smoke tests, and the default
+	 * DRM/libinput path when run from a seat in phase 2.
+	 */
+	server->backend = wlr_backend_autocreate(
+		wl_display_get_event_loop(server->wl_display), NULL);
+	if (server->backend == NULL) {
+		wlr_log(WLR_ERROR,
+			"failed to create backend (set WLR_BACKENDS=wayland to run nested)");
+		return false;
+	}
+
+	server->renderer = wlr_renderer_autocreate(server->backend);
+	if (server->renderer == NULL) {
+		wlr_log(WLR_ERROR, "failed to create renderer");
+		return false;
+	}
+	/* Compile the liquid-glass material while the GLES context is current. */
+	taiji_blur_gpu_init(server);
+	if (!wlr_renderer_init_wl_display(server->renderer, server->wl_display)) {
+		wlr_log(WLR_ERROR, "failed to initialize renderer wl_display");
+		return false;
+	}
+
+	server->allocator = wlr_allocator_autocreate(server->backend,
+		server->renderer);
+	if (server->allocator == NULL) {
+		wlr_log(WLR_ERROR, "failed to create allocator");
+		return false;
+	}
+
+	server->compositor = wlr_compositor_create(server->wl_display, 5,
+		server->renderer);
+	wlr_subcompositor_create(server->wl_display);
+	wlr_data_device_manager_create(server->wl_display);
+	wlr_primary_selection_v1_device_manager_create(server->wl_display);
+	/* Used by grim for the evidence captures. Harmless in production. */
+	wlr_screencopy_manager_v1_create(server->wl_display);
+	server->viewporter = wlr_viewporter_create(server->wl_display);
+	server->fractional_scale_mgr =
+		wlr_fractional_scale_manager_v1_create(server->wl_display, 1);
+
+	server->output_layout =
+		wlr_output_layout_create(server->wl_display);
+	wlr_xdg_output_manager_v1_create(server->wl_display,
+		server->output_layout);
+	server->scene = wlr_scene_create();
+	server->scene_layout =
+		wlr_scene_attach_output_layout(server->scene, server->output_layout);
+
+	server->background_tree = wlr_scene_tree_create(&server->scene->tree);
+	server->layer_background_tree =
+		wlr_scene_tree_create(&server->scene->tree);
+	server->layer_bottom_tree =
+		wlr_scene_tree_create(&server->scene->tree);
+	server->toplevel_tree = wlr_scene_tree_create(&server->scene->tree);
+	for (int i = 0; i < TAIJI_WORKSPACE_COUNT; i++) {
+		server->workspace_trees[i] =
+			wlr_scene_tree_create(server->toplevel_tree);
+		wlr_scene_node_set_enabled(&server->workspace_trees[i]->node,
+			i == server->active_workspace);
+	}
+	server->layer_top_tree = wlr_scene_tree_create(&server->scene->tree);
+	/* Blur lives between TOP and OVERLAY: the taiji-osd layer-shell surface
+	 * is an OVERLAY surface, so its translucent card composites over it. */
+	server->blur_tree = wlr_scene_tree_create(&server->scene->tree);
+	server->layer_overlay_tree =
+		wlr_scene_tree_create(&server->scene->tree);
+	taiji_osd_init(server);
+	if (getenv("TAIJI_COMPOSITOR_NO_BLUR") == NULL) {
+		taiji_blur_init(server);
+	}
+
+	/* Desktop backdrop. Kept behind every toplevel so screenshots make it
+	 * obvious that our compositor (not sway) drew the frame. */
+	float bg[4] = { 0.035f, 0.055f, 0.09f, 1.0f };
+	struct wlr_scene_rect *background = wlr_scene_rect_create(
+		server->background_tree, 8192, 8192, bg);
+	if (background != NULL) {
+		wlr_scene_node_set_position(&background->node, 0, 0);
+	}
+
+	taiji_xdg_shell_init(server);
+	server->layer_shell = wlr_layer_shell_v1_create(server->wl_display, 4);
+	if (server->layer_shell == NULL) {
+		wlr_log(WLR_ERROR, "failed to create layer-shell");
+		return false;
+	}
+	taiji_layer_shell_init(server);
+
+	server->decoration_mgr =
+		wlr_xdg_decoration_manager_v1_create(server->wl_display);
+	if (server->decoration_mgr != NULL) {
+		server->new_decoration.notify = server_new_decoration;
+		wl_signal_add(&server->decoration_mgr->events.new_toplevel_decoration,
+			&server->new_decoration);
+	}
+
+	taiji_input_init(server);
+	taiji_output_init(server);
+	taiji_xwayland_init(server);
+	taiji_xwayland_setup_seat(server);
+
+	/* Use an explicit socket name so the test client and input probe always
+	 * target this compositor, never the parent session's WAYLAND_DISPLAY. */
+	if (wl_display_add_socket(server->wl_display, server->socket) != 0) {
+		wlr_log_errno(WLR_ERROR, "failed to add Wayland socket '%s'",
+			server->socket);
+		return false;
+	}
+
+	if (!taiji_ipc_init(server)) {
+		wlr_log(WLR_ERROR, "control socket unavailable: %s", server->ipc_path);
+	}
+
+	struct wl_event_loop *loop =
+		wl_display_get_event_loop(server->wl_display);
+	server->sigint_source = wl_event_loop_add_signal(loop, SIGINT,
+		handle_signal, server);
+	server->sigterm_source = wl_event_loop_add_signal(loop, SIGTERM,
+		handle_signal, server);
+	server->sigchld_source = wl_event_loop_add_signal(loop, SIGCHLD,
+		handle_sigchld, server);
+
+	wlr_log(WLR_INFO, "Wayland socket ready: %s/%s",
+		getenv("XDG_RUNTIME_DIR") != NULL ? getenv("XDG_RUNTIME_DIR") : "?",
+		server->socket);
+	return true;
+}
+
+static int repaint_timer(void *data) {
+	struct taiji_server *server = data;
+	struct taiji_output *output;
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	wl_list_for_each(output, &server->outputs, link) {
+		struct wlr_scene_output *scene_output =
+			wlr_scene_get_scene_output(server->scene, output->wlr_output);
+		if (scene_output == NULL) {
+			continue;
+		}
+		taiji_blur_before_commit(server, output->wlr_output);
+		wlr_scene_output_commit(scene_output, NULL);
+		wlr_scene_output_send_frame_done(scene_output, &now);
+	}
+	if (server->repaint_hz > 0) {
+		wl_event_source_timer_update(server->repaint_source,
+			1000 / server->repaint_hz);
+	}
+	return 0;
+}
+
+static void repaint_timer_start(struct taiji_server *server) {
+	server->repaint_hz = server->config.repaint_hz;
+	if (server->repaint_hz <= 0 || server->repaint_hz > 240) {
+		return;
+	}
+	server->repaint_source = wl_event_loop_add_timer(
+		wl_display_get_event_loop(server->wl_display),
+		repaint_timer, server);
+	if (server->repaint_source != NULL) {
+		wl_event_source_timer_update(server->repaint_source,
+			1000 / server->repaint_hz);
+		wlr_log(WLR_INFO, "repaint timer: %d Hz (nested robustness)",
+			server->repaint_hz);
+	}
+}
+
+bool taiji_server_start(struct taiji_server *server) {
+	if (!wlr_backend_start(server->backend)) {
+		wlr_log(WLR_ERROR, "failed to start backend");
+		return false;
+	}
+
+	const char *parent_display = getenv("WAYLAND_DISPLAY");
+	wlr_log(WLR_INFO, "backend display (parent): %s",
+		parent_display != NULL ? parent_display : "(unset)");
+
+	/*
+	 * Only now point children at our socket. The compositor itself keeps the
+	 * parent's WAYLAND_DISPLAY so the nested backend stays connected.
+	 */
+	setenv("WAYLAND_DISPLAY", server->socket, true);
+	if (server->xwayland != NULL && server->xwayland->display_name != NULL) {
+		setenv("DISPLAY", server->xwayland->display_name, true);
+	}
+	setenv("TAIJI_COMPOSITOR_SOCKET", server->ipc_path, true);
+	setenv("TAIJI_COMPOSITOR", "taiji-compositor", true);
+	repaint_timer_start(server);
+	taiji_server_spawn_client(server);
+	return true;
+}
+
+void taiji_server_run(struct taiji_server *server) {
+	wlr_log(WLR_INFO, "event loop running; own socket=%s", server->socket);
+	wl_display_run(server->wl_display);
+}
+
+void taiji_server_fini(struct taiji_server *server) {
+	taiji_ipc_fini(server);
+	server_finish_child(server);
+
+	if (server->wl_display != NULL) {
+		wl_display_destroy_clients(server->wl_display);
+	}
+	taiji_xwayland_fini(server);
+
+	if (server->sigint_source != NULL) {
+		wl_event_source_remove(server->sigint_source);
+	}
+	if (server->sigterm_source != NULL) {
+		wl_event_source_remove(server->sigterm_source);
+	}
+	if (server->sigchld_source != NULL) {
+		wl_event_source_remove(server->sigchld_source);
+	}
+	if (server->repaint_source != NULL) {
+		wl_event_source_remove(server->repaint_source);
+	}
+	taiji_osd_fini(server);
+	taiji_blur_fini(server);
+
+	/* Detach every listener before destroying the objects they watch. wlroots
+	 * asserts that signal listener lists are empty at destroy time. */
+	wl_list_remove(&server->new_output.link);
+	wl_list_remove(&server->new_xdg_toplevel.link);
+	wl_list_remove(&server->new_xdg_popup.link);
+	wl_list_remove(&server->new_input.link);
+	wl_list_remove(&server->new_virtual_keyboard.link);
+	wl_list_remove(&server->new_virtual_pointer.link);
+	wl_list_remove(&server->new_layer_surface.link);
+	wl_list_remove(&server->new_decoration.link);
+	wl_list_remove(&server->cursor_motion.link);
+	wl_list_remove(&server->cursor_motion_absolute.link);
+	wl_list_remove(&server->cursor_button.link);
+	wl_list_remove(&server->cursor_axis.link);
+	wl_list_remove(&server->cursor_frame.link);
+	wl_list_remove(&server->cursor_touch_down.link);
+	wl_list_remove(&server->cursor_touch_up.link);
+	wl_list_remove(&server->cursor_touch_motion.link);
+	wl_list_remove(&server->cursor_touch_cancel.link);
+	wl_list_remove(&server->cursor_touch_frame.link);
+	wl_list_remove(&server->seat_request_cursor.link);
+	wl_list_remove(&server->seat_pointer_focus_change.link);
+	wl_list_remove(&server->seat_request_set_selection.link);
+
+	if (server->scene != NULL) {
+		wlr_scene_node_destroy(&server->scene->tree.node);
+	}
+	if (server->cursor_mgr != NULL) {
+		wlr_xcursor_manager_destroy(server->cursor_mgr);
+	}
+	if (server->cursor != NULL) {
+		wlr_cursor_destroy(server->cursor);
+	}
+	if (server->allocator != NULL) {
+		wlr_allocator_destroy(server->allocator);
+	}
+	if (server->renderer != NULL) {
+		wlr_renderer_destroy(server->renderer);
+	}
+	if (server->backend != NULL) {
+		wlr_backend_destroy(server->backend);
+	}
+	if (server->wl_display != NULL) {
+		wl_display_destroy(server->wl_display);
+	}
+}

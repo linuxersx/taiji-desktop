@@ -1,0 +1,6 @@
+#!/bin/sh
+# Manual recovery from a TTY: stop the custom compositor and restart sddm.
+pkill -TERM -x taiji-compositor 2>/dev/null || true
+sleep 1
+pkill -KILL -x taiji-compositor 2>/dev/null || true
+systemctl restart sddm 2>/dev/null || true

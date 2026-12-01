@@ -1,0 +1,396 @@
+#!/bin/sh
+# Capture the current foreground window and ask Taiji to open the multitask
+# overview. Triggered by a long press of the controller Guide/Home button.
+set -u
+
+STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/taiji"
+STATE_FILE="${TAIJI_STATE_FILE:-$STATE_DIR/state}"
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || printf '.')
+. "$SELF_DIR/taiji-task-lib" 2>/dev/null || . /usr/libexec/taiji/taiji-task-lib
+SCALE_HELPER="${TAIJI_SCALE_HELPER:-$SELF_DIR/taiji-scale}"
+[ -x "$SCALE_HELPER" ] || SCALE_HELPER="/usr/libexec/taiji/taiji-scale"
+THUMB_DIR="$STATE_DIR/thumbs"
+mkdir -p "$STATE_DIR" "$THUMB_DIR" 2>/dev/null || true
+chmod 700 "$STATE_DIR" "$THUMB_DIR" 2>/dev/null || true
+
+FG=""; APP_ID=""; APP_STATE=""; ON_RETURN=""; PID=""; PGID=""
+if [ -f "$STATE_FILE" ]; then
+    while IFS='=' read -r k v; do
+        case "$k" in
+            foreground) FG="$v" ;;
+            app_id) APP_ID="$v" ;;
+            app_state) APP_STATE="$v" ;;
+            on_return) ON_RETURN="$v" ;;
+            pid) PID="$v" ;;
+            pgid) PGID="$v" ;;
+        esac
+    done < "$STATE_FILE"
+fi
+
+sway_socket() {
+    if [ -n "${SWAYSOCK:-}" ] && [ -S "$SWAYSOCK" ]; then
+        printf '%s\n' "$SWAYSOCK"
+        return 0
+    fi
+    [ -n "${XDG_RUNTIME_DIR:-}" ] || return 1
+    for s in "$XDG_RUNTIME_DIR"/sway-ipc.*; do
+        [ -S "$s" ] || continue
+        printf '%s\n' "$s"
+        return 0
+    done
+    return 1
+}
+
+SOCK="$(sway_socket || true)"
+
+osd_msg() {
+    [ -n "${XDG_RUNTIME_DIR:-}" ] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 - "$XDG_RUNTIME_DIR/taiji/osd.sock" "$1" <<'PY' 2>/dev/null
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+s.sendto(sys.argv[2].encode(), sys.argv[1])
+PY
+}
+
+swaymsg_run() {
+    if [ -n "$SOCK" ]; then
+        SWAYSOCK="$SOCK" swaymsg -s "$SOCK" "$@" >/dev/null 2>&1 || true
+    else
+        swaymsg "$@" >/dev/null 2>&1 || true
+    fi
+}
+
+write_state() {
+    _fg="$1"; _st="$2"
+    tmp="$STATE_FILE.tmp.$$"
+    {
+        printf 'foreground=%s\n' "$_fg"
+        printf 'app_id=%s\n' "$APP_ID"
+        printf 'app_state=%s\n' "$_st"
+        printf 'on_return=%s\n' "$ON_RETURN"
+        printf 'pid=%s\n' "$PID"
+        printf 'pgid=%s\n' "$PGID"
+    } > "$tmp"
+    chmod 600 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$STATE_FILE" 2>/dev/null || true
+}
+
+# 1. Remember and screenshot the focused window before changing workspaces.
+ACK="$STATE_DIR/overview_ready"
+FINALIZED=0
+switch_to_taiji() {
+    # Never leave the user on the frozen app workspace.  This runs from the
+    # EXIT trap as well, so an interrupted/failed helper still lands on Taiji.
+    rm -f "$ACK" 2>/dev/null || true
+    if [ -n "$SOCK" ] || [ "${TAIJI_SESSION_MODE:-}" = "wayland" ]; then
+        # Do not change the output scale here: resizing a fullscreen Wayland
+        # window while the transition is running is what made the overview
+        # jump.  Keep the app's scale, put the identical screenshot frame on
+        # screen, build the overview behind it, then reveal and shrink.
+        swaymsg_run workspace taiji
+        focus_taiji
+        sleep 0.20
+        rm -f "$ACK" "$STATE_DIR/overview_present_ready" \
+              "$STATE_DIR/overview_rect" "$STATE_DIR/overview_shrink" 2>/dev/null || true
+        # The marker tells Taiji to keep the page behind an opaque backdrop
+        # because the OSD is about to shrink the real frame into its card.
+        if [ -n "$SHOT" ]; then
+            printf '%s\n' "$SHOT" > "$STATE_DIR/overview_shrink" 2>/dev/null || true
+            chmod 600 "$STATE_DIR/overview_shrink" 2>/dev/null || true
+        fi
+        write_request return_request
+        write_request overview_request
+        j=0
+        while [ "$j" -lt 50 ]; do
+            [ -f "$ACK" ] && break
+            sleep 0.05
+            j=$((j + 1))
+        done
+        j=0
+        while [ "$j" -lt 30 ]; do
+            [ -f "$STATE_DIR/overview_present_ready" ] && break
+            sleep 0.05
+            j=$((j + 1))
+        done
+        # The page is built behind the still cover; get the focused card rect
+        # and let the OSD (above every window) run the one and only shrink.
+        RECT="$STATE_DIR/overview_rect"
+        j=0
+        while [ -n "$SHOT" ] && [ "$j" -lt 20 ] && [ ! -f "$RECT" ]; do
+            sleep 0.02
+            j=$((j + 1))
+        done
+        if [ -n "$SHOT" ] && [ -f "$RECT" ]; then
+            _rect=$(cat "$RECT" 2>/dev/null || true)
+            set -- $_rect
+            if [ "$#" -ge 5 ]; then
+                _x=$1; _y=$2; _w=$3; _h=$4; _r=$5
+                _sw=${6:-0}; _sh=${7:-0}
+                # Taiji may render a 1920-wide LVGL surface into a 1280-wide
+                # logical window (output scale 1.5).  The OSD lives in the
+                # window's logical pixels, so convert the card rect.
+                if [ "$_sw" -gt 0 ] 2>/dev/null && [ "$OUT_W" -gt 0 ] 2>/dev/null; then
+                    _x=$(awk -v v="$_x" -v o="$OUT_W" -v s="$_sw" 'BEGIN{printf "%d", v*o/s+0.5}')
+                    _y=$(awk -v v="$_y" -v o="$OUT_H" -v s="$_sh" 'BEGIN{printf "%d", v*o/s+0.5}')
+                    _w=$(awk -v v="$_w" -v o="$OUT_W" -v s="$_sw" 'BEGIN{printf "%d", v*o/s+0.5}')
+                    _h=$(awk -v v="$_h" -v o="$OUT_H" -v s="$_sh" 'BEGIN{printf "%d", v*o/s+0.5}')
+                    _r=$(awk -v v="$_r" -v o="$OUT_W" -v s="$_sw" 'BEGIN{printf "%d", v*o/s+0.5}')
+                fi
+                osd_msg "shrink $_x $_y $_w $_h $_r 320"
+                # Reveal the fully built page under the still-opaque OSD just
+                # before it disappears, so the card never blinks out.
+                sleep 0.20
+                write_request overview_reveal
+                # Force the cover down only after the animation must have
+                # finished; if it already hid itself this is a no-op.
+                sleep 0.30
+                osd_msg coverhide
+                return 0
+            fi
+        fi
+        write_request overview_reveal
+        osd_msg coverhide
+    elif command -v wmctrl >/dev/null 2>&1; then
+        wmctrl -s 0 >/dev/null 2>&1 || true
+        wmctrl -a "太极 / Taiji" >/dev/null 2>&1 || \
+            wmctrl -a "Taiji" >/dev/null 2>&1 || true
+        write_request overview_reveal
+    elif command -v swaymsg >/dev/null 2>&1; then
+        swaymsg_run workspace taiji
+        focus_taiji
+        osd_msg coverhide
+        write_request overview_reveal
+    fi
+}
+
+finalize() {
+    if [ "$FINALIZED" = 1 ]; then
+        # A second invocation (interrupt/exit) must never leave the page
+        # behind the summon backdrop: always reveal and drop the cover.
+        write_request overview_reveal
+        osd_msg coverhide
+        return 0
+    fi
+    FINALIZED=1
+    switch_to_taiji
+}
+trap 'finalize' EXIT
+trap 'finalize; exit 0' INT TERM HUP
+
+FOCUS_PID=0
+if command -v swaymsg >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+    if [ -n "$SOCK" ]; then
+        TREE=$(SWAYSOCK="$SOCK" swaymsg -s "$SOCK" -t get_tree 2>/dev/null || true)
+    else
+        TREE=$(swaymsg -t get_tree 2>/dev/null || true)
+    fi
+    INFO=$(printf '%s\n' "$TREE" | jq -r '
+        .. | objects
+        | select(.focused? == true)
+        | select(.pid? != null and .pid > 0)
+        | [.pid, (.app_id // .window_properties.class // "-"),
+           (.rect.x // 0), (.rect.y // 0),
+           (.rect.width // 0), (.rect.height // 0)]
+        | @tsv' 2>/dev/null | head -n 1)
+    if [ -n "$INFO" ]; then
+        OLDIFS=$IFS
+        IFS="$(printf '\t')"
+        set -- $INFO
+        IFS=$OLDIFS
+        if [ "$#" -ge 6 ]; then
+            FOCUS_PID="$1"
+            FOCUS_APP="$2"
+            FX="$3"; FY="$4"; FW="$5"; FH="$6"
+            case "$FOCUS_APP" in
+                *taiji*|*Taiji*) FOCUS_PID=0 ;;
+            esac
+            if [ "$FOCUS_PID" -gt 0 ] 2>/dev/null && \
+               [ "$(cat "/proc/$FOCUS_PID/comm" 2>/dev/null)" = "taiji" ]; then
+                FOCUS_PID=0
+            fi
+
+        fi
+    fi
+fi
+
+# Capture while the target window is still visible.  When sway is not
+# available (X11 fallback) taiji-capture resolves the focus itself.
+# Capture the current app frame first: the overview build and the
+# shrink transition must use this exact screenshot.
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || printf '.')
+CAPTURE="${TAIJI_CAPTURE:-}"
+if [ -z "$CAPTURE" ]; then
+    if [ -x "$SELF_DIR/taiji-capture" ]; then
+        CAPTURE="$SELF_DIR/taiji-capture"
+    else
+        CAPTURE=/usr/libexec/taiji/taiji-capture
+    fi
+fi
+
+# A stuck capture (grim blocked on a dead compositor, ...) must not prevent
+# the workspace switch: run it with a hard timeout and swallow its output.
+run_capture_bounded() {
+    _rc_out="$STATE_DIR/.overview-capture.$$"
+    : > "$_rc_out" 2>/dev/null || true
+    "$@" >"$_rc_out" 2>/dev/null &
+    _rc_pid=$!
+    _rc_n=0
+    while [ "$_rc_n" -lt 40 ]; do
+        kill -0 "$_rc_pid" 2>/dev/null || break
+        sleep 0.05
+        _rc_n=$((_rc_n + 1))
+    done
+    if kill -0 "$_rc_pid" 2>/dev/null; then
+        kill -TERM "$_rc_pid" 2>/dev/null || true
+        sleep 0.05
+        kill -KILL "$_rc_pid" 2>/dev/null || true
+    fi
+    wait "$_rc_pid" 2>/dev/null || true
+    cat "$_rc_out" 2>/dev/null || true
+    rm -f "$_rc_out" 2>/dev/null || true
+}
+
+if [ -x "$CAPTURE" ]; then
+    if [ "$FOCUS_PID" -gt 0 ] 2>/dev/null; then
+        CAP_PID=$(run_capture_bounded "$CAPTURE" "$FOCUS_PID" "$FX" "$FY" "$FW" "$FH")
+    else
+        # Taiji itself is current: refresh both the card thumb and the
+        # full-resolution frame used by the task-open zoom.
+        CAP_PID=$(run_capture_bounded "$CAPTURE" --self)
+    fi
+    case "$CAP_PID" in
+        ''|*[!0-9]*) : ;;
+        *) [ "$FOCUS_PID" -gt 0 ] 2>/dev/null || FOCUS_PID="$CAP_PID" ;;
+    esac
+fi
+
+# Full-resolution (logical pixel) frame used for the seamless cover and the
+# shrink.  The normal thumbnail is deliberately small for the cards, but using
+# it full-screen made the app look enlarged/blurry.  grim -s 1.0 with the
+# output's logical rect yields exactly the window's logical size, which the OSD
+# layer can present 1:1 (the compositor applies the same output scale).
+FULL_SHOT=""
+OUT_W=""
+OUT_H=""
+if [ "$FOCUS_PID" -gt 0 ] 2>/dev/null && command -v grim >/dev/null 2>&1; then
+    if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+        for _w in "$XDG_RUNTIME_DIR"/wayland-*; do
+            [ -S "$_w" ] || continue
+            case "$_w" in *.lock) continue ;; esac
+            WAYLAND_DISPLAY=${_w##*/}
+            export WAYLAND_DISPLAY
+            break
+        done
+    fi
+    if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v jq >/dev/null 2>&1; then
+        _oout=""
+        if [ -n "$SOCK" ]; then
+            _oout=$(SWAYSOCK="$SOCK" swaymsg -s "$SOCK" -t get_outputs -r 2>/dev/null || true)
+        else
+            _oout=$(swaymsg -t get_outputs -r 2>/dev/null || true)
+        fi
+        _orect=$(printf '%s\n' "$_oout" | jq -r '
+            ([.[] | select(.focused == true)][0] // .[0])
+            | "\(.rect.x // 0) \(.rect.y // 0) \(.rect.width // 0) \(.rect.height // 0)"' \
+            2>/dev/null | head -n 1)
+        if [ -n "$_orect" ]; then
+            set -- $_orect
+            if [ "$#" -ge 4 ] && [ "$3" -gt 0 ] 2>/dev/null && [ "$4" -gt 0 ] 2>/dev/null; then
+                OUT_W="$3"
+                OUT_H="$4"
+                rm -f "$THUMB_DIR"/summon-"$FOCUS_PID"-* 2>/dev/null || true
+                # PPM (uncompressed) is uploaded once to the OSD as a GPU
+                # texture; the shrink never redraws or copies it.
+                _full="$THUMB_DIR/summon-$FOCUS_PID-$$.ppm"
+                _ftmp="$_full.tmp.$$"
+                if grim -s 1.0 -g "$1,$2 ${3}x${4}" -t ppm "$_ftmp" 2>/dev/null && [ -s "$_ftmp" ]; then
+                    chmod 600 "$_ftmp" 2>/dev/null || true
+                    mv -f "$_ftmp" "$_full" 2>/dev/null && FULL_SHOT="$_full"
+                fi
+                rm -f "$_ftmp" 2>/dev/null || true
+            fi
+        fi
+    fi
+fi
+
+# Show the captured frame as a full-screen OSD layer immediately, while the
+# app is still visible: the user sees no change, and every workspace/scale
+# switch that follows happens behind this still image.
+SHOT=""
+if [ -n "$FOCUS_PID" ] && [ "$FOCUS_PID" -gt 0 ] 2>/dev/null; then
+    for key in "$PGID" "$FOCUS_PID"; do
+        [ -n "$key" ] || continue
+        for ext in png bmp; do
+            if [ -f "$THUMB_DIR/thumb-$key.$ext" ]; then
+                SHOT="$THUMB_DIR/thumb-$key.$ext"
+                break 2
+            fi
+        done
+    done
+fi
+# Prefer the full-size GPU frame.  Fall back to the small card thumb on
+# sessions without grim (the OSD then uses its legacy LVGL cover).
+if [ -n "$FULL_SHOT" ] && [ -f "$FULL_SHOT" ]; then
+    SHOT="$FULL_SHOT"
+fi
+if [ -n "$SHOT" ]; then
+    printf 'shot_pending\n' > "$STATE_DIR/osd_state" 2>/dev/null || true
+    case "$SHOT" in
+        *.ppm)
+            # The OSD writes the same full-resolution frame as a BMP; the
+            # focused card prefers .bmp over the small launch thumbnail.
+            _cardkey="$PGID"
+            [ -n "$_cardkey" ] || _cardkey="$FOCUS_PID"
+            _cardpng="$THUMB_DIR/thumb-$_cardkey.png"
+            rm -f "$THUMB_DIR/thumb-$_cardkey.bmp" 2>/dev/null || true
+            rm -f "$_cardpng" 2>/dev/null || true
+            osd_msg "shotppm $SHOT $_cardpng"
+            ;;
+        *) osd_msg "shotfull $SHOT" ;;
+    esac
+    # Wait until the cover layer has actually been shown before touching the
+    # workspace or the output scale, otherwise the switch can flash through.
+    _k=0
+    while [ "$_k" -lt 20 ]; do
+        [ "$(cat "$STATE_DIR/osd_state" 2>/dev/null)" = "shot" ] && break
+        sleep 0.02
+        _k=$((_k + 1))
+    done
+    sleep 0.05
+fi
+
+
+# 2. Pause the managed foreground app. Close-on-return still keeps it alive for
+#    the overview, so it can be resumed from a card.
+if [ "$FG" = "app" ] || [ "$FG" = "music" ]; then
+    TASK_FILE="$(task_find "$APP_ID" || true)"
+    if [ "$ON_RETURN" = "run" ]; then
+        [ -n "$TASK_FILE" ] && task_set "$TASK_FILE" state background || true
+        write_state taiji background
+    else
+        if [ -n "$PGID" ] && [ "$PGID" -gt 0 ] 2>/dev/null; then
+            kill -STOP "-$PGID" 2>/dev/null || true
+        fi
+        [ -n "$TASK_FILE" ] && task_set "$TASK_FILE" state paused || true
+        write_state taiji paused
+    fi
+fi
+
+# 3. Address the request to the Taiji window we are about to show.  The
+#    overview is built only after the window has been resized (see
+#    switch_to_taiji), so the transition is not rebuilt mid-animation.
+rm -f "$ACK" 2>/dev/null || true
+taiji_lookup_window >/dev/null 2>&1 || true
+
+# 4. Capture the app while it is still the visible window.  The OSD then shows
+#    that frame full-screen, so every workspace/scale change happens behind a
+#    still image that is pixel-identical to the app.
+# 0 means "no external window was focused" (Taiji itself, or unknown).
+printf '%s\n' "$FOCUS_PID" > "$STATE_DIR/overview_focus_pid" 2>/dev/null || true
+
+# 5. finalize() switches to Taiji, waits for the resize, builds the overview
+#    and then reveals it.  It runs from the EXIT trap too, so a broken Taiji
+#    can never leave the user stuck on the app.
+finalize
+exit 0

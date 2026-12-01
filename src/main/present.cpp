@@ -1,0 +1,125 @@
+/*
+ * present.cpp -- C bridge around the GPU presenter.
+ *
+ * backend.c calls these functions to composite and swap the LVGL framebuffer.
+ */
+#include "present.h"
+
+#include <SDL.h>
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+extern "C" {
+
+void present_set_preference(const char *renderer);
+
+bool present_create(SDL_Window *window, int width, int height,
+                    char *error, size_t error_size);
+void present_destroy(void);
+bool present_valid(void);
+const char *present_backend_name(void);
+bool present_wants_vulkan(void);
+void present_resize(int width, int height);
+void present_frame(const uint32_t *fb, int width, int height, int stride,
+                   int x, int y, int rw, int rh);
+}
+
+static gpu::Presenter *g_presenter = nullptr;
+static gpu::BackendApi g_pref = gpu::BackendApi::Auto;
+
+static gpu::BackendApi parse_pref(const char *name)
+{
+    if (!name || !*name) return gpu::BackendApi::Auto;
+    if (strstr(name, "vulkan") || strstr(name, "Vulkan")) return gpu::BackendApi::Vulkan12;
+    if (strstr(name, "gles") || strstr(name, "GLES") ||
+        strstr(name, "opengles")) return gpu::BackendApi::OpenGLES30;
+    if (strstr(name, "software") || strstr(name, "Software") ||
+        strcmp(name, "sw") == 0 || strcmp(name, "sdl") == 0)
+        return gpu::BackendApi::Software;
+    if (strstr(name, "opengl") || strstr(name, "OpenGL") ||
+        strcmp(name, "gl") == 0) return gpu::BackendApi::OpenGL33;
+    return gpu::BackendApi::Auto;
+}
+
+extern "C" void present_set_preference(const char *renderer)
+{
+    g_pref = parse_pref(renderer);
+}
+
+extern "C" bool present_create(SDL_Window *window, int width, int height,
+                               char *error, size_t error_size)
+{
+    present_destroy();
+    std::string err;
+    g_presenter = gpu::gpu_create_presenter(g_pref, window, &err);
+    if (!g_presenter) {
+        if (error && error_size) {
+            snprintf(error, error_size, "%s", err.empty() ? "presenter init failed"
+                                                          : err.c_str());
+        }
+        fprintf(stderr, "[present] init failed: %s\n",
+                err.empty() ? "unknown" : err.c_str());
+        return false;
+    }
+    if (width > 0 && height > 0) g_presenter->resize(width, height);
+    g_presenter->set_fade(1.0f);
+    fprintf(stderr, "[present] backend: %s\n", g_presenter->name());
+    return true;
+}
+
+extern "C" void present_destroy(void)
+{
+    delete g_presenter;
+    g_presenter = nullptr;
+}
+
+extern "C" bool present_valid(void) { return g_presenter != nullptr; }
+
+extern "C" const char *present_backend_name(void)
+{
+    return g_presenter ? g_presenter->name() : "";
+}
+
+extern "C" bool present_wants_vulkan(void)
+{
+    return g_pref == gpu::BackendApi::Vulkan12;
+}
+
+extern "C" bool present_wants_software(void)
+{
+    return g_pref == gpu::BackendApi::Software;
+}
+
+
+extern "C" void present_resize(int width, int height)
+{
+    if (g_presenter && width > 0 && height > 0) g_presenter->resize(width, height);
+}
+
+extern "C" void present_set_focus_rect(int x, int y, int w, int h, int radius, int on)
+{
+    static int n;
+    if (getenv("TGD_RING_DEBUG") && (n++ % 30) == 0)
+        fprintf(stderr, "[ring] %d,%d %dx%d r=%d on=%d presenter=%p\n", x, y, w, h, radius, on,
+                (void *)g_presenter);
+    if (g_presenter) g_presenter->set_focus_rect(x, y, w, h, radius, on != 0);
+}
+
+extern "C" void present_frame(const uint32_t *fb, int width, int height, int stride,
+                              int x, int y, int rw, int rh)
+{
+    if (!g_presenter || !fb) return;
+    g_presenter->begin_frame();
+
+    /* rw/rh == 0 means nothing changed; the overlay texture from the previous
+     * frame is still valid. */
+    if (rw > 0 && rh > 0) {
+        if (x == 0 && y == 0 && rw >= width && rh >= height)
+            g_presenter->set_overlay(fb, width, height, stride);
+        else
+            g_presenter->set_overlay_region(fb, width, height, stride, x, y, rw, rh);
+    }
+    g_presenter->end_frame();
+}
