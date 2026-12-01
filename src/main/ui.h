@@ -49,6 +49,18 @@ typedef struct {
     lv_obj_t *shelf_layer;
 
     lv_obj_t *home_cards[64];
+    /* Game desktop: objects kept around so focus moves patch styles instead of
+     * rebuilding the whole screen (a rebuild flashes on a light background). */
+    lv_obj_t *desk_side[8];
+    int desk_side_count;
+    lv_obj_t *desk_caps[64];
+    lv_obj_t *desk_chips[16];
+    int desk_chip_count;
+    lv_obj_t *desk_title;
+    lv_obj_t *desk_platform_label;
+    lv_obj_t *desk_badge_label;
+    lv_obj_t *desk_play;
+    lv_obj_t *desk_play_label;
     int home_card_count;
     int home_page_start;
     lv_obj_t *home_page_label;
@@ -232,6 +244,12 @@ void ui_draw_spinner_overlay(struct App *app, const char *title, const char *det
 
 /* screen builders */
 void ui_build_home(struct App *app);
+void ui_build_desktop(struct App *app);
+void ui_update_desktop(struct App *app);
+int ui_desktop_focus_info(struct App *app, char *name, size_t name_size, char *pf, size_t pf_size, int *count);
+int ui_desktop_total(struct App *app);
+int ui_desktop_side_count(void);
+void ui_desktop_side_activate(struct App *app, int index);
 void ui_build_museum_home(struct App *app);
 void ui_build_museum_hall(struct App *app);
 void ui_build_museum_shelf(struct App *app);

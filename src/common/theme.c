@@ -57,6 +57,15 @@ static const Preset PRESETS[] = {
         .border = 0xFF2A3B30, .border_focus = 0xFF7BE5B4, .overlay = 0xCC000000,
         .is_light = false,
     }},
+    {"冰川 / Glacier", {
+        .bg = 0xFFEAF2FB, .bg_bottom = 0xFFDCE9F7,
+        .surface = 0xFFFFFFFF, .card = 0xFFFFFFFF, .card_soft = 0xFFF3F8FD,
+        .elevated = 0xFFFDFEFF, .text = 0xFF17233A, .text2 = 0xFF5C6B85, .text3 = 0xFF93A2B8,
+        .accent = 0xFF3A86FF, .accent2 = 0xFF00C2FF, .success = 0xFF22B573,
+        .warning = 0xFFF5A742, .danger = 0xFFE85D5D,
+        .border = 0xFFCBD9EA, .border_focus = 0xFF3A86FF, .overlay = 0x55102038,
+        .is_light = true,
+    }},
 };
 
 void theme_set_preset(int preset)

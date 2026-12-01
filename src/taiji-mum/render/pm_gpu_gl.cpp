@@ -527,7 +527,15 @@ public:
     }
     void set_overlay(const uint32_t* argb, int w, int h, int stride) override
     {
+        set_overlay_region(argb, w, h, stride, 0, 0, w, h);
+    }
+
+    void set_overlay_region(const uint32_t* argb, int w, int h, int stride,
+                            int x, int y, int rw, int rh) override
+    {
         if (!argb || w <= 0 || h <= 0) return;
+        if (stride <= 0) stride = w;
+        bool fresh = false;
         if (!ui_tex_ || ui_w_ != w || ui_h_ != h) {
             if (ui_tex_) glDeleteTextures(1, &ui_tex_);
             glGenTextures(1, &ui_tex_);
@@ -540,21 +548,27 @@ public:
             glBindTexture(GL_TEXTURE_2D, 0);
             ui_w_ = w;
             ui_h_ = h;
+            fresh = true;
         }
+        int dx = x, dy = y, dw = rw, dh = rh;
+        if (fresh) { dx = 0; dy = 0; dw = w; dh = h; }
+        if (dx < 0) { dw += dx; dx = 0; }
+        if (dy < 0) { dh += dy; dy = 0; }
+        if (dx + dw > w) dw = w - dx;
+        if (dy + dh > h) dh = h - dy;
+        has_overlay_ = true;
+        if (dw <= 0 || dh <= 0) return;
         glBindTexture(GL_TEXTURE_2D, ui_tex_);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, stride);
         /* Screen row 0 becomes texture row 0 (v=0), so the composite shader can
          * sample straight through. Doing the flip here keeps exactly one
          * orientation conversion in the pipeline.
          * The overlay is 0xAARRGGBB packed in a uint32: little-endian memory
          * order is B,G,R,A, i.e. GL_BGRA. */
-        upload_scratch_.resize((size_t)w * (size_t)h);
-        for (int y = 0; y < h; ++y) {
-            const uint32_t* src = argb + (size_t)y * (size_t)(stride > 0 ? stride : w);
-            std::memcpy(&upload_scratch_[(size_t)y * w], src, (size_t)w * sizeof(uint32_t));
-        }
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_BGRA, GL_UNSIGNED_BYTE,
-                        upload_scratch_.data());
+        glTexSubImage2D(GL_TEXTURE_2D, 0, dx, dy, dw, dh, GL_BGRA, GL_UNSIGNED_BYTE,
+                        argb + (size_t)dy * (size_t)stride + (size_t)dx);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glBindTexture(GL_TEXTURE_2D, 0);
 #if !defined(PM_HAVE_GLES) || (PM_HAVE_GLES == 0)
         /* Desktop-only diagnostic: glGetTexImage does not exist in GLES. */
@@ -573,10 +587,9 @@ public:
             std::fprintf(stderr, "[probe] tex row0 lit=%d row%d lit=%d | src row0 lit=%d row%d lit=%d\n",
                          count_row(&back[0]), h - 1, count_row(&back[(size_t)(h - 1) * w]),
                          count_row(argb), h - 1,
-                         count_row(argb + (size_t)(h - 1) * (stride > 0 ? stride : w)));
+                         count_row(argb + (size_t)(h - 1) * stride));
         }
 #endif
-        has_overlay_ = true;
     }
 
     void set_exposure(float e) override { exposure_ = std::max(0.05f, e); }
@@ -726,6 +739,10 @@ public:
             glUniform1i(glGetUniformLocation(copy_prog_, "u_tex"), 0);
             blit_fullscreen();
         }
+        /* Submit the queued commands before the buffer is handed over, same
+         * reason as the GLES path: the implicit fence cannot cover work that
+         * the driver has not submitted yet. */
+        glFlush();
         SDL_GL_SwapWindow(win_);
 
         static int frames = 0;

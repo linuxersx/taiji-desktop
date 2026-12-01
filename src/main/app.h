@@ -388,6 +388,10 @@ typedef struct App {
     bool dirty;
 
     int home_focus;
+    /* New game desktop: sidebar focus and platform filter (0 = all). */
+    int desk_side;
+    bool desk_on_side;
+    int desk_platform;
     int museum_platform;
     int museum_game;
     int museum_layout;
@@ -677,6 +681,7 @@ Game *app_selected_game(App *app);
 void app_enter_collection(App *app, const char *id);
 void app_open_game(App *app, const char *game_id);
 void app_launch_game(App *app, Game *game);
+void app_launch_store(App *app);
 void app_launch_external(App *app);
 void app_resume_external(App *app);
 void app_resume_app(App *app, const char *id);

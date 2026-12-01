@@ -1165,6 +1165,7 @@ void Stage::upload_accent_textures()
 void Stage::build_scene(float focus, float open_amount)
 {
     if (!gpu_) return;
+
     if (accent_dirty_) upload_accent_textures();
 
     if (picker_) {
@@ -1686,6 +1687,9 @@ void Stage::build_scene(float focus, float open_amount)
         GpuCamera cam;
         cam.eye = {0.0f, 0.0f, 4.0f};
         cam.target = {0.0f, 0.0f, 0.0f};
+        /* No 3D behind the UI means no bloom: end_frame() then skips the
+         * bright-pass and both blur passes. */
+        gpu_->set_flags(0.0f, 0.0f);
         gpu_->begin_frame(cam, color_from_hex(theme_.bg_top),
                           color_from_hex(theme_.bg_bottom));
         gpu_->end_frame();

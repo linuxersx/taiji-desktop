@@ -29,6 +29,27 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
         fprintf(stderr, "[draw] %d,%d %dx%d\n", area->x1, area->y1,
                 area->x2 - area->x1 + 1, area->y2 - area->y1 + 1);
     }
+    if (b && area && b->width > 0 && b->height > 0) {
+        int x1 = area->x1, y1 = area->y1, x2 = area->x2, y2 = area->y2;
+        if (x1 < 0) x1 = 0;
+        if (y1 < 0) y1 = 0;
+        if (x2 > b->width - 1) x2 = b->width - 1;
+        if (y2 > b->height - 1) y2 = b->height - 1;
+        if (x2 >= x1 && y2 >= y1) {
+            if (!b->overlay_dirty) {
+                b->dirty_x1 = x1;
+                b->dirty_y1 = y1;
+                b->dirty_x2 = x2;
+                b->dirty_y2 = y2;
+            } else {
+                if (x1 < b->dirty_x1) b->dirty_x1 = x1;
+                if (y1 < b->dirty_y1) b->dirty_y1 = y1;
+                if (x2 > b->dirty_x2) b->dirty_x2 = x2;
+                if (y2 > b->dirty_y2) b->dirty_y2 = y2;
+            }
+            b->overlay_dirty = true;
+        }
+    }
     b->needs_present = true;
     lv_display_flush_ready(disp);
 }
@@ -863,6 +884,14 @@ static void backend_apply_size(Backend *b, int w, int h)
 
     bool ui_changed = (w != b->width || h != b->height);
     if (ui_changed) {
+        /* A new framebuffer is all zeros: the overlay texture must be replaced
+         * completely on the next present. */
+        b->overlay_full = true;
+        b->overlay_dirty = true;
+        b->dirty_x1 = 0;
+        b->dirty_y1 = 0;
+        b->dirty_x2 = w - 1;
+        b->dirty_y2 = h - 1;
         size_t fb_bytes = (size_t)w * (size_t)h * 4u;
         uint32_t *fb = (uint32_t *)malloc(fb_bytes);
         if (!fb) return;
@@ -1234,9 +1263,14 @@ void backend_museum_shelf_motion(Backend *b, bool on)
 
 void backend_present(Backend *b)
 {
-    /* Always submit a frame at the display refresh rate. Submitting only when
-     * something changed made the 120 Hz compositor schedule sparse frames
-     * badly, which looked like the focus jumping backwards. */
+    if (!b) return;
+
+    /* Always commit one frame per loop iteration. Sparse commits make the
+     * 120 Hz compositor schedule frames badly on this panel (the UI visibly
+     * "jumps" / redraws at random), so the cadence stays fixed. The savings
+     * come from what a frame costs, not from skipping frames:
+     *   - only the damaged overlay rect is uploaded;
+     *   - flat data pages skip the bloom chain. */
     b->needs_present = false;
     if (b->mum) {
         static uint32_t last_mum_ms;
@@ -1245,11 +1279,25 @@ void backend_present(Backend *b)
         last_mum_ms = now;
         if (dt > 0.1) dt = 0.1;
         taiji_mum_update((TaijiMum *)b->mum, dt);
-        taiji_mum_present((TaijiMum *)b->mum, b->framebuffer, b->width,
-                          b->height, b->width);
+        /* Only hand the changed rect to the GPU. rw/rh == 0 means "the 3D
+         * scene moved but the UI overlay did not", so skip the upload. */
+        int x = 0, y = 0, rw = 0, rh = 0;
+        if (b->overlay_full) {
+            rw = b->width;
+            rh = b->height;
+        } else if (b->overlay_dirty) {
+            x = b->dirty_x1;
+            y = b->dirty_y1;
+            rw = b->dirty_x2 - b->dirty_x1 + 1;
+            rh = b->dirty_y2 - b->dirty_y1 + 1;
+        }
+        taiji_mum_present_region((TaijiMum *)b->mum, b->framebuffer, b->width,
+                                 b->height, b->width, x, y, rw, rh);
     } else {
         SDL_GL_SwapWindow(b->window);
     }
+    b->overlay_dirty = false;
+    b->overlay_full = false;
 
     {
         const char *cap_env = getenv("TAJI_FPS_CAP");

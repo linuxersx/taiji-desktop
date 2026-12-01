@@ -108,6 +108,19 @@ public:
     /* Upload the LVGL overlay (ARGB8888, top-down, `stride` px per row). The UI
      * is composited over the 3D scene in end_frame(). */
     virtual void set_overlay(const uint32_t* argb, int w, int h, int stride) = 0;
+
+    /* Same, but only the (x, y, rw, rh) sub-rect changed. Used to avoid
+     * re-uploading the whole 1080p UI texture every frame. Backends that do
+     * not implement it fall back to a full upload. */
+    virtual void set_overlay_region(const uint32_t* argb, int w, int h, int stride,
+                                    int x, int y, int rw, int rh)
+    {
+        (void)x;
+        (void)y;
+        (void)rw;
+        (void)rh;
+        set_overlay(argb, w, h, stride);
+    }
     virtual void set_key_light(const GpuLight& l) = 0;
     virtual void set_fill_light(const GpuLight& l) = 0;
     virtual void set_rim_light(const GpuLight& l) = 0;

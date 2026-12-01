@@ -1347,12 +1347,14 @@ void ui_build(App *app)
             ui_build_museum_sync(app);
             break;
         case SCREEN_HOME:
+            ui_build_desktop(app);
+            break;
         default:
             ui_build_museum_home(app);
             break;
     }
 
-    if (app->screen != SCREEN_MUSEUM_SHELF) ui_topbar(app);
+    if (app->screen != SCREEN_MUSEUM_SHELF && app->screen != SCREEN_HOME) ui_topbar(app);
     if (app->modal != MODAL_NONE) ui_build_modal(app);
     if (app->toast_text[0] && app->toast_until > lv_tick_get()) {
         ui_toast(app, app->toast_text);

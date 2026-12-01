@@ -626,8 +626,7 @@ void app_rebuild(App *app)
 {
     app_filter_apps(app);
     clamp_after_scan(app);
-    if (!app->oobe && (app->screen == SCREEN_HOME ||
-                       app->screen == SCREEN_MUSEUM_MENU ||
+    if (!app->oobe && (app->screen == SCREEN_MUSEUM_MENU ||
                        app->screen == SCREEN_MUSEUM_SETTINGS ||
                        app->screen == SCREEN_MUSEUM_SYNC))
         backend_museum_set(&app->backend, 1, app->home_focus);
@@ -4889,76 +4888,131 @@ static void museum_open_start_menu(App *app)
     audio_play(SND_ENTER);
 }
 
-static void input_home(App *app, InputAction action){
-    if (action == IN_LEFT || action == IN_RIGHT) {
-        int dir = action == IN_LEFT ? -1 : 1;
-        app->home_focus = (app->home_focus + dir + 4) % 4;
-        audio_play(SND_NAV);
+static void desk_refresh(App *app)
+{
+    int start = app->ui.home_page_start;
+    int n = app->ui.home_card_count;
+    if (app->home_focus >= start && app->home_focus < start + n)
+        ui_update_desktop(app);
+    else
         app_rebuild(app);
-        return;
-    }
-    if (action == IN_CONFIRM || action == IN_A) {
-        if (app->home_focus == 1 || app->home_focus == 2) {
-            ui_toast(app, "这个平台暂未收录");
-            audio_play(SND_BACK);
+}
+
+static void input_home(App *app, InputAction action)
+{
+    UiLayout *L = &app->layout;
+    int total = ui_desktop_total(app);
+    int cols = L->home_cols > 0 ? L->home_cols : 4;
+    int sides = ui_desktop_side_count();
+
+    if (app->desk_on_side) {
+        if (action == IN_UP || action == IN_DOWN) {
+            app->desk_side = (app->desk_side + (action == IN_UP ? sides - 1 : 1)) % sides;
+            audio_play(SND_NAV);
+            desk_refresh(app);
             return;
         }
-        app->museum_platform = app->home_focus;
-        app->museum_game = app->museum_last_game >= 0 ? app->museum_last_game : 0;
-        app->museum_last_game = app->museum_game;
-        backend_museum_reset_view(&app->backend);
-        /* A enters the new reference-style shelf hall.  The classic hall is
-         * still available from Start -> 旧展厅. */
-        app->museum_shelf_tab = 3; /* 全部 */
-        backend_museum_set_filter(&app->backend, TAIJI_MUM_FILTER_ALL, "");
-        app_goto_screen(app, SCREEN_MUSEUM_SHELF);
-        audio_play(SND_ENTER);
-        return;
-    }
-    if (action == IN_CANCEL || action == IN_B) {
-        audio_play(SND_BACK);
-        return;
-    }
-    if (action == IN_X) {
-        /* 继续: continue the last played/selected cartridge in the classic
-         * hall.  The hall always shows the whole catalog, so validate the
-         * remembered index against that list. */
-        backend_museum_set_filter(&app->backend, TAIJI_MUM_FILTER_ALL, "");
-        const int count = backend_museum_game_count(&app->backend);
-        if (app->museum_last_game >= 0 && app->museum_last_game < count) {
-            int platform = app->home_focus;
-            if (platform < 0 || platform > 3 || platform == 1 || platform == 2)
-                platform = 0;
-            app->museum_platform = platform;
-            const int wanted = app->museum_last_game;
-            backend_museum_reset_view(&app->backend);
-            app_goto_screen(app, SCREEN_MUSEUM_HALL);
-            /* app_goto_screen() resets a hall visit to the first game; 继续
-             * must land on the remembered cartridge instead. */
-            app->museum_game = wanted;
-            app->museum_last_game = wanted;
-            backend_museum_select(&app->backend, wanted);
-            app_rebuild(app);
-            audio_play(SND_ENTER);
-        } else {
+        if (action == IN_RIGHT) {
+            app->desk_on_side = false;
+            audio_play(SND_NAV);
+            desk_refresh(app);
+            return;
+        }
+        if (action == IN_CONFIRM || action == IN_A) {
+            if (app->desk_side == 0) {
+                app->desk_on_side = false;
+                audio_play(SND_ENTER);
+                desk_refresh(app);
+            } else {
+                audio_play(SND_ENTER);
+                ui_desktop_side_activate(app, app->desk_side);
+            }
+            return;
+        }
+        if (action == IN_CANCEL || action == IN_B) {
+            app->desk_on_side = false;
             audio_play(SND_BACK);
+            desk_refresh(app);
+            return;
+        }
+        if (action == IN_X) {
+            app->modal = MODAL_SEARCH;
+            app->search_buf[0] = '\0';
+            app->search_focus = 0;
+            ui_set_input_active(true);
+            ui_build_modal(app);
+            return;
         }
         return;
     }
-    if (action == IN_Y) {
-        app->museum_layout = (app->museum_layout + 1) % 3;
-        backend_museum_set_layout(&app->backend, app->museum_layout);
-        audio_play(SND_NAV);
-        app_rebuild(app);
+
+    if (total <= 0) {
+        if (action == IN_LEFT || action == IN_CANCEL || action == IN_B) {
+            app->desk_on_side = true;
+            app->desk_side = 0;
+            desk_refresh(app);
+        }
         return;
     }
-    if (action == IN_LB) switch_tab(app, -1);
-    else if (action == IN_RB) switch_tab(app, 1);
-    else if (action == IN_SELECT) {
+
+    int f = app->home_focus;
+    if (action == IN_LEFT) {
+        if (f % cols == 0) {
+            app->desk_on_side = true;
+            app->desk_side = 0;
+            audio_play(SND_BACK);
+            desk_refresh(app);
+            return;
+        }
+        f--;
+    } else if (action == IN_RIGHT) {
+        if (f + 1 < total) f++;
+    } else if (action == IN_UP) {
+        if (f - cols >= 0) f -= cols;
+    } else if (action == IN_DOWN) {
+        if (f + cols < total) f += cols;
+    } else if (action == IN_CONFIRM || action == IN_A) {
+        audio_play(SND_ENTER);
+        Game *g = app_selected_game(app);
+        if (g) app_launch_game(app, g);
+        return;
+    } else if (action == IN_CANCEL || action == IN_B) {
+        app->desk_on_side = true;
+        app->desk_side = 0;
+        audio_play(SND_BACK);
+        desk_refresh(app);
+        return;
+    } else if (action == IN_X) {
+        app->modal = MODAL_SEARCH;
+        app->search_buf[0] = '\0';
+        app->search_focus = 0;
+        ui_set_input_active(true);
+        ui_build_modal(app);
+        return;
+    } else if (action == IN_LB || action == IN_RB) {
+        int n = app->library.platform_count;
+        app->desk_platform = (app->desk_platform + (action == IN_LB ? n : 1)) % (n + 1);
+        app->home_focus = 0;
+        audio_play(SND_NAV);
+        desk_refresh(app);
+        return;
+    } else if (action == IN_START || action == IN_Y) {
+        app->modal = MODAL_MENU;
+        app->menu_focus = 0;
+        ui_build_modal(app);
+        return;
+    } else if (action == IN_SELECT) {
         app->modal = MODAL_HELP;
         ui_build_modal(app);
-    } else if (action == IN_START) {
-        museum_open_start_menu(app);
+        return;
+    } else {
+        return;
+    }
+
+    if (f != app->home_focus) {
+        app->home_focus = f;
+        audio_play(SND_NAV);
+        desk_refresh(app);
     }
 }
 

@@ -47,6 +47,15 @@ struct Backend {
     int render_width;  /* 3D scene render size (render scale) */
     int render_height;
     bool needs_present;
+    /* Overlay damage accumulated from LVGL's flush callback. Only the union
+     * rect is re-uploaded, so a clock tick no longer costs a full 1080p
+     * texture upload. */
+    bool overlay_dirty;
+    bool overlay_full;
+    int dirty_x1;
+    int dirty_y1;
+    int dirty_x2;
+    int dirty_y2;
     bool running;
     bool resized;
     bool fullscreen;

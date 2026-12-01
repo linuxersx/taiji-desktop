@@ -463,7 +463,15 @@ public:
     }
     void set_overlay(const uint32_t* argb, int w, int h, int stride) override
     {
+        set_overlay_region(argb, w, h, stride, 0, 0, w, h);
+    }
+
+    void set_overlay_region(const uint32_t* argb, int w, int h, int stride,
+                            int x, int y, int rw, int rh) override
+    {
         if (!argb || w <= 0 || h <= 0) return;
+        if (stride <= 0) stride = w;
+        bool fresh = false;
         if (!ui_tex_ || ui_w_ != w || ui_h_ != h) {
             if (ui_tex_) glDeleteTextures(1, &ui_tex_);
             glGenTextures(1, &ui_tex_);
@@ -479,11 +487,22 @@ public:
             glBindTexture(GL_TEXTURE_2D, 0);
             ui_w_ = w;
             ui_h_ = h;
+            fresh = true;
         }
-        glBindTexture(GL_TEXTURE_2D, ui_tex_);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, argb);
-        glBindTexture(GL_TEXTURE_2D, 0);
+        int dx = x, dy = y, dw = rw, dh = rh;
+        if (fresh) { dx = 0; dy = 0; dw = w; dh = h; }
+        if (dx < 0) { dw += dx; dx = 0; }
+        if (dy < 0) { dh += dy; dy = 0; }
+        if (dx + dw > w) dw = w - dx;
+        if (dy + dh > h) dh = h - dy;
         has_overlay_ = true;
+        if (dw <= 0 || dh <= 0) return;
+        glBindTexture(GL_TEXTURE_2D, ui_tex_);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, stride);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, dx, dy, dw, dh, GL_RGBA, GL_UNSIGNED_BYTE,
+                        argb + (size_t)dy * (size_t)stride + (size_t)dx);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
     }
 
     void set_fade(float f) override { fade_ = std::max(0.0f, std::min(1.0f, f)); }
@@ -553,37 +572,65 @@ public:
             glDisable(GL_BLEND);
         }
 
-        glBindFramebuffer(GL_FRAMEBUFFER, bloom_fbo_);
-        glViewport(0, 0, bw_, bh_);
-        glUseProgram(bright_prog_);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, scene_tex_);
-        glUniform1i(glGetUniformLocation(bright_prog_, "u_scene"), 0);
-        glUniform2f(glGetUniformLocation(bright_prog_, "u_texel"), 1.0f / (float)w_,
-                    1.0f / (float)h_);
-        glUniform1f(glGetUniformLocation(bright_prog_, "u_threshold"), 0.55f);
-        blit();
+        GLuint bloom_src = blur2_tex_;
+        if (bloom_ > 0.0001f) {
+            glBindFramebuffer(GL_FRAMEBUFFER, bloom_fbo_);
+            glViewport(0, 0, bw_, bh_);
+            glUseProgram(bright_prog_);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, scene_tex_);
+            glUniform1i(glGetUniformLocation(bright_prog_, "u_scene"), 0);
+            glUniform2f(glGetUniformLocation(bright_prog_, "u_texel"), 1.0f / (float)w_,
+                        1.0f / (float)h_);
+            glUniform1f(glGetUniformLocation(bright_prog_, "u_threshold"), 0.55f);
+            blit();
 
-        glBindFramebuffer(GL_FRAMEBUFFER, blur_fbo_);
-        glUseProgram(blur_prog_);
-        glBindTexture(GL_TEXTURE_2D, bloom_tex_);
-        glUniform1i(glGetUniformLocation(blur_prog_, "u_src"), 0);
-        glUniform2f(glGetUniformLocation(blur_prog_, "u_dir"), 1.0f / (float)bw_, 0.0f);
-        blit();
+            glBindFramebuffer(GL_FRAMEBUFFER, blur_fbo_);
+            glUseProgram(blur_prog_);
+            glBindTexture(GL_TEXTURE_2D, bloom_tex_);
+            glUniform1i(glGetUniformLocation(blur_prog_, "u_src"), 0);
+            glUniform2f(glGetUniformLocation(blur_prog_, "u_dir"), 1.0f / (float)bw_, 0.0f);
+            blit();
 
-        glBindFramebuffer(GL_FRAMEBUFFER, blur2_fbo_);
-        glBindTexture(GL_TEXTURE_2D, blur_tex_);
-        glUniform2f(glGetUniformLocation(blur_prog_, "u_dir"), 0.0f, 1.0f / (float)bh_);
-        blit();
+            glBindFramebuffer(GL_FRAMEBUFFER, blur2_fbo_);
+            glBindTexture(GL_TEXTURE_2D, blur_tex_);
+            glUniform2f(glGetUniformLocation(blur_prog_, "u_dir"), 0.0f, 1.0f / (float)bh_);
+            blit();
+        } else {
+            /* Flat data pages: no glowing 3D behind the UI, so the bright-pass
+             * and both blur passes are wasted work. Feed the composite a 1x1
+             * black texture instead. */
+            static GLuint black_tex = 0;
+            if (!black_tex) {
+                glGenTextures(1, &black_tex);
+                glBindTexture(GL_TEXTURE_2D, black_tex);
+                const uint8_t px[4] = {0, 0, 0, 255};
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA,
+                             GL_UNSIGNED_BYTE, px);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glBindTexture(GL_TEXTURE_2D, 0);
+            }
+            bloom_src = black_tex;
+        }
 
-        glBindFramebuffer(GL_FRAMEBUFFER, final_fbo_);
+        int dw = 0, dh = 0;
+        SDL_GL_GetDrawableSize(win_, &dw, &dh);
+        if (dw <= 0 || dh <= 0) { dw = w_; dh = h_; }
+        /* When the frame is not downscaled (render scale 100%) and there is no
+         * fade, the composite can write straight into the window buffer and
+         * the extra full-screen copy disappears. */
+        bool direct_out = (dw == w_ && dh == h_ && fade_ >= 0.999f);
+        glBindFramebuffer(GL_FRAMEBUFFER, direct_out ? 0 : final_fbo_);
         glViewport(0, 0, w_, h_);
         glUseProgram(composite_prog_);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, scene_tex_);
         glUniform1i(glGetUniformLocation(composite_prog_, "u_scene"), 0);
         glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, blur2_tex_);
+        glBindTexture(GL_TEXTURE_2D, bloom_src);
         glUniform1i(glGetUniformLocation(composite_prog_, "u_bloom"), 1);
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D, ui_tex_);
@@ -594,10 +641,7 @@ public:
         glUniform1f(glGetUniformLocation(composite_prog_, "u_has_overlay"),
                     (has_overlay_ && ui_tex_) ? 1.0f : 0.0f);
         blit();
-        {
-            int dw = 0, dh = 0;
-            SDL_GL_GetDrawableSize(win_, &dw, &dh);
-            if (dw <= 0 || dh <= 0) { dw = w_; dh = h_; }
+        if (!direct_out) {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glViewport(0, 0, dw, dh);
             glUseProgram(copy_prog_);
@@ -605,6 +649,23 @@ public:
             glBindTexture(GL_TEXTURE_2D, final_tex_);
             glUniform1i(glGetUniformLocation(copy_prog_, "u_tex"), 0);
             blit();
+        }
+        /* Submit the queued commands before the buffer is handed to the
+         * compositor. Without this the driver's batch can still be pending
+         * when the implicit fence is attached, and the compositor then
+         * occasionally samples an unrendered buffer (an intermittent
+         * full-screen black frame). glFlush only submits, it does not wait
+         * for the GPU, so the pipeline stays asynchronous; a glFinish() here
+         * also hides the symptom but drains the pipeline every frame. */
+        const char *sm = std::getenv("TAIJI_SYNC_MODE");
+        if (sm && std::strcmp(sm, "finish") == 0) {
+            glFinish();
+        } else if (sm && std::strcmp(sm, "fence") == 0) {
+            GLsync f = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            glFlush();
+            if (f) glClientWaitSync(f, 0, 5000000);
+        } else {
+            glFlush();
         }
         SDL_GL_SwapWindow(win_);
 

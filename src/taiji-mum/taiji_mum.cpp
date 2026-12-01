@@ -985,11 +985,25 @@ void taiji_mum_update(TaijiMum *m, double dt)
 void taiji_mum_present(TaijiMum *m, const uint32_t *overlay, int width,
                        int height, int stride)
 {
+    taiji_mum_present_region(m, overlay, width, height, stride, 0, 0, width, height);
+}
+
+void taiji_mum_present_region(TaijiMum *m, const uint32_t *overlay, int width,
+                              int height, int stride, int x, int y, int rw, int rh)
+{
     if (!m || !m->gpu) return;
     if (!m->enabled) {
         m->stage.set_enabled(false);
     }
     if (overlay && width > 0 && height > 0)
-        m->gpu->set_overlay(overlay, width, height, stride);
+        m->gpu->set_overlay_region(overlay, width, height, stride, x, y, rw, rh);
     m->stage.render();
+}
+
+bool taiji_mum_animating(const TaijiMum *m)
+{
+    /* The hall keeps animating (exhibits, particles, transitions) whenever it
+     * is on screen; the flat data pages are static and only need a frame when
+     * LVGL reports a change. */
+    return m && m->enabled;
 }

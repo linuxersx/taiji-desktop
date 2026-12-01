@@ -53,6 +53,13 @@ sudo pacman -S base-devel cmake pkgconf sdl2 libpng sqlite libwebp glib2 wayland
 
 LVGL 9.6 已内置在 `third_party/lvgl`（公共头文件 + 核心源码），无需联网下载；ARM 平台启用 NEON 软件渲染加速。
 
+## 文档
+
+- [`docs/render-present.md`](docs/render-present.md)：渲染与呈现管线、同步约束、性能设计、调试开关
+- [`docs/flash-debug.md`](docs/flash-debug.md)：整屏黑帧问题的排查记录与实测数据
+- [`docs/linux-integration.md`](docs/linux-integration.md)：给其它项目的安装与 rootfs 集成信息
+- [`docs/multitask-overview.md`](docs/multitask-overview.md)：多任务概览
+
 ## 构建
 
 macOS：
@@ -95,11 +102,35 @@ TAIJI_SKIP_OOBE=1 taiji         # 跳过初始设置
 
 ## Arch 预编译包（aarch64）
 
+包内容是一个 `/usr` + `/etc` 的完整安装树，先打成
+`packaging/arch-bin/taiji-1.0.0-aarch64.tar.gz`，再由 `PKGBUILD` 封装。
+
+本机推荐流程（使用 aarch64 构建容器 `taiji-arch-build`）：
+
 ```bash
-./scripts/make-arch-bin-payload.sh    # 构建 payload，并打印 sha256
-# 把 sha256 同步到 packaging/arch-bin/PKGBUILD 和 .SRCINFO
-./scripts/build-arch-bin-package.sh   # 生成 taiji-bin-*.pkg.tar.zst
+# 1. 在容器里构建
+docker exec taiji-arch-build bash -lc 'cd /build && cmake --build . -j$(nproc)'
+
+# 2. 解出旧 payload，替换 usr/bin/taiji
+tar xzf packaging/arch-bin/taiji-1.0.0-aarch64.tar.gz -C /tmp/payload
+cp /tmp/newtaiji /tmp/payload/taiji-1.0.0-aarch64/usr/bin/taiji
+
+# 3. 在容器里重新打包（不要用 macOS 的 bsdtar：中文路径会因 locale 提取失败）
+docker exec taiji-arch-build bash -lc 'cd /payload && \
+  tar --owner=0 --group=0 -czf /tmp/taiji-1.0.0-aarch64.tar.gz taiji-1.0.0-aarch64 && \
+  sha256sum /tmp/taiji-1.0.0-aarch64.tar.gz'
+
+# 4. 更新 PKGBUILD 的 pkgrel / sha256sums，然后重新生成 .SRCINFO
+docker exec taiji-arch-build bash -lc 'cd /pkgbuild && \
+  su builder -c "makepkg --printsrcinfo" > .SRCINFO'
+
+# 5. 以非 root 用户在容器里封装
+docker exec taiji-arch-build bash -lc 'chown -R builder:builder /pkgbuild && \
+  su builder -c "cd /pkgbuild && PKGEXT=.pkg.tar.zst makepkg --nodeps -f"'
 ```
+
+`scripts/make-arch-bin-payload.sh` 和 `scripts/build-arch-bin-package.sh` 是等效的脚本版本，
+但依赖预先准备好的 Debian / Arch Linux ARM 打包镜像。
 
 `pkgrel` 与 `BUILD_NUMBER` 保持同步（`scripts/bump-build-number.sh`）。
 

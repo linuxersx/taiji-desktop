@@ -188,6 +188,15 @@ void taiji_mum_shelf_motion(TaijiMum *m, bool on);
 void taiji_mum_present(TaijiMum *m, const uint32_t *overlay, int width,
                        int height, int stride);
 
+/* Same, but only the (x, y, rw, rh) region of the overlay changed, so only
+ * that part has to be re-uploaded. */
+void taiji_mum_present_region(TaijiMum *m, const uint32_t *overlay, int width,
+                              int height, int stride, int x, int y, int rw, int rh);
+
+/* True while the 3D stage keeps drawing on its own (museum / shelf / picker).
+ * When false the caller only has to present when the UI overlay changed. */
+bool taiji_mum_animating(const TaijiMum *m);
+
 #ifdef __cplusplus
 }
 #endif

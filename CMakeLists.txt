@@ -98,6 +98,7 @@ add_executable(taiji
   src/store/backend_flatpak.c
   src/main/ui.c
   src/main/ui_home.c
+  src/main/ui_desktop.c
   src/main/ui_games.c
   src/main/ui_apps.c
   src/main/ui_control.c
