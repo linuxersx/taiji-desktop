@@ -14,6 +14,7 @@
  */
 #include "ui_glass_backdrop.h"
 #include "theme.h"
+#include "util.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1078,11 +1079,26 @@ void backdrop_build(int w, int h)
     const char *kp = getenv("TGD_WALLPAPER");
     g_kind = kp && *kp ? atoi(kp) : 0;
     const char *fp = getenv("TGD_WALLPAPER_FILE");
+    g_file[0] = 0;
     if (fp && *fp) {
         snprintf(g_file, sizeof(g_file), "%s", fp);
         g_kind = -1;
     } else {
-        g_file[0] = 0;
+        /* Built-in artwork for the shipped colour themes.  Unknown/custom
+         * themes keep the generated palette wallpaper. */
+        const char *name = NULL;
+        switch (theme_current_preset()) {
+            case 0: name = "wallpapers/deep-space.png"; break;
+            default: break;
+        }
+        if (name) {
+            char *path = asset_path(name);
+            if (path && file_exists(path)) {
+                snprintf(g_file, sizeof(g_file), "%s", path);
+                g_kind = -1;
+            }
+            free(path);
+        }
     }
 
     g_sw = w / 4;

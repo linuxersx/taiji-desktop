@@ -391,6 +391,9 @@ void theme_reload_files(void)
 
 const ThemeStyle *theme_style(void) { return &g_style; }
 
+static int g_current_preset;
+int theme_current_preset(void) { return g_current_preset; }
+
 void theme_apply_style(const ThemeStyle *style)
 {
     if (!style) return;
@@ -421,6 +424,7 @@ int theme_find(const char *value)
 
 void theme_set_preset(int preset)
 {
+    g_current_preset = preset;
     theme_apply_style(theme_theme_at(preset));
 }
 

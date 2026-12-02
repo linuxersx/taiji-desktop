@@ -146,6 +146,7 @@ extern lv_font_t *FONT_HERO;
 void theme_init(void);
 void theme_set_scale(float scale);
 void theme_set_preset(int preset);
+int theme_current_preset(void);
 const char *theme_preset_name(int preset);
 int theme_preset_count(void);
 int theme_builtin_count(void);
