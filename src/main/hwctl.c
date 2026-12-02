@@ -5,20 +5,18 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/magic.h>
+#include <linux/stat.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
 static const char *base_name(const char *p)
 {
     const char *s = strrchr(p, '/');
     return s ? s + 1 : p;
-}
-
-static int ends_with(const char *s, const char *suffix)
-{
-    size_t a = strlen(s), b = strlen(suffix);
-    return a >= b && strcmp(s + a - b, suffix) == 0;
 }
 
 static int safe_value(const char *v)
@@ -67,6 +65,33 @@ static int allowed(const char *path)
     return 0;
 }
 
+#ifndef SYSFS_MAGIC
+#define SYSFS_MAGIC 0x62656572
+#endif
+
+/* A user can bind-mount a fake file over /sys inside their own mount
+ * namespace.  The whitelist is path-based, so also verify that the opened
+ * file really lives on the same sysfs mount as /sys (and is a root-owned
+ * regular node).  O_NOFOLLOW below rejects a symlink as the final component. */
+static int opened_sysfs_ok(int fd)
+{
+    struct stat st;
+    if (fstat(fd, &st) != 0) return 0;
+    if (!S_ISREG(st.st_mode)) return 0;
+    if (st.st_uid != 0) return 0;
+
+    struct statx sx, root;
+    if (statx(fd, "", AT_EMPTY_PATH | AT_STATX_SYNC_AS_STAT,
+              STATX_MNT_ID, &sx) == 0 &&
+        statx(AT_FDCWD, "/sys", AT_STATX_SYNC_AS_STAT,
+              STATX_MNT_ID, &root) == 0) {
+        return sx.stx_mnt_id == root.stx_mnt_id;
+    }
+    struct statfs sf;
+    if (fstatfs(fd, &sf) == 0) return sf.f_type == SYSFS_MAGIC;
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4 || strcmp(argv[1], "write") != 0) {
@@ -83,10 +108,15 @@ int main(int argc, char **argv)
         fprintf(stderr, "taiji-hwctl: invalid value\n");
         return 4;
     }
-    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    int fd = open(path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) {
         fprintf(stderr, "taiji-hwctl: open %s: %s\n", path, strerror(errno));
         return 5;
+    }
+    if (!opened_sysfs_ok(fd)) {
+        fprintf(stderr, "taiji-hwctl: refusing non-sysfs target: %s\n", path);
+        close(fd);
+        return 7;
     }
     char buf[64];
     int n = snprintf(buf, sizeof(buf), "%s\n", value);

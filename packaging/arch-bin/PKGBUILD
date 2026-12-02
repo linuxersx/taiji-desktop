@@ -77,7 +77,7 @@ optdepends=(
 backup=('etc/sddm.conf.d/taiji.conf' 'etc/sddm.conf.d/10-armdeck-autologin.conf')
 install=taiji-bin.install
 source=("taiji-$pkgver-$CARCH.tar.gz")
-sha256sums=('cd454d4571f89a5b0bee92f6bb5f87b2799d214824387938103c1bb89df0ddcd')
+sha256sums=('ffb1cb7131ba2c68d7e16b18c1f2039cd380230e8d13cfcfb66f86d6a9adb364')
 
 package() {
   cp -a "$srcdir/taiji-$pkgver-$CARCH/." "$pkgdir/"
