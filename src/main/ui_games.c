@@ -43,14 +43,14 @@ static void section_header(App *app, lv_obj_t *parent, const char *text,
     if (line_w > 4) {
         lv_obj_t *line = ui_rect(parent, line_x, y + lh / 2, line_w, 1, 0,
                                  PAL.border);
-        lv_obj_set_style_bg_opa(line, PAL.is_light ? 190 : 150, 0);
+        lv_obj_set_style_bg_opa(line, PAL.is_light ? 220 : 200, 0);
     }
 }
 
 static void hairline(lv_obj_t *parent, int x, int y, int w)
 {
     lv_obj_t *line = ui_rect(parent, x, y, w, 1, 0, PAL.border);
-    lv_obj_set_style_bg_opa(line, PAL.is_light ? 160 : 90, 0);
+    lv_obj_set_style_bg_opa(line, PAL.is_light ? 200 : 180, 0);
 }
 
 static void game_pressed(lv_event_t *e)

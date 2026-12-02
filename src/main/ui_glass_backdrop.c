@@ -7,12 +7,15 @@
  * registered with its rect and bake parameters; a wallpaper change re-bakes
  * each registered surface in place from the current blurred backdrop.
  *
- * Glass recipe (macOS Control Center language): sample the blurred sky, boost
- * saturation 25% and value 3%, add only 7-8% white, then paint a dark outer
- * line, a 1.5px directional white rim, a 3px inner shadow and a soft radial
- * specular. No drop shadows.
+ * Glass recipe (macOS Dock language): sample the heavily blurred backdrop,
+ * boost saturation, keep the body dark and nearly milk-free with a slight
+ * vertical falloff, then paint a very subtle dark outer edge, a 1px specular
+ * rim that is bright on the top and sides and darker at the bottom, and a
+ * short soft refraction band under the top rim. No drop shadows.
  */
 #include "ui_glass_backdrop.h"
+#include "glass_backend.h"
+#include "glass_gpu.h"
 #include "theme.h"
 #include "util.h"
 
@@ -69,9 +72,11 @@ void ui_glass_snapshot_clear(void)
     g_snap_active = false;
 }
 
-void ui_glass_snapshot_begin(void)
+/* Capture the current screen at half resolution.  Unlike the old one-shot
+ * helper this always replaces the previous frame; the live GPU path needs a
+ * fresh backdrop for every refresh tick. */
+static void snapshot_capture_full(void)
 {
-    if (g_snap_active) return;
     lv_draw_buf_t *db = lv_snapshot_take(lv_screen_active(),
                                          LV_COLOR_FORMAT_ARGB8888);
     if (!db) return;
@@ -108,11 +113,16 @@ void ui_glass_snapshot_begin(void)
         blur_v(px, tmp, dw, dh, 1);
         free(tmp);
     }
+    free(g_snap_px);
     g_snap_px = px;
     g_snap_w = dw;
     g_snap_h = dh;
     g_snap_active = true;
-    backdrop_invalidate_bakes();
+}
+
+void ui_glass_snapshot_begin(void)
+{
+    if (!g_snap_active) snapshot_capture_full();
 }
 
 static void sample_source_bilinear(float fx, float fy, float *r, float *g,
@@ -125,6 +135,12 @@ static void sample_source_bilinear(float fx, float fy, float *r, float *g,
     }
     sample_blur_bilinear(fx, fy, r, g, b);
 }
+
+/* Baked panels (cards, modals, control centre, page frames) must never sample
+ * the live page snapshot: it contains page text and would leave ghost copies
+ * inside the frozen material.  In GPU mode they always read the wallpaper,
+ * exactly like the original baked path. */
+
 
 static void sample_blur_bilinear(float fx, float fy, float *r, float *g,
                                  float *b);
@@ -149,12 +165,27 @@ struct GlassSurface {
     int tint;
     bool liquid;
     bool active;
+    bool live;
+    bool gpu;
+    bool from_wallpaper;
+    bool snap_was_hidden;
     int mean_luma;
     lv_image_dsc_t dsc;
     GlassSurface *next;
 };
 static GlassSurface *g_surfaces;
 static int g_surface_count;
+static bool g_live_mode;
+static bool g_gpu_ok = true;
+static bool g_gpu_live;
+static bool g_gpu_logged;
+static bool g_live_backdrop_next;
+static bool g_live_refreshing;
+static bool g_live_pending;
+static bool g_live_dirty;
+static int64_t g_live_due_ms;
+static lv_timer_t *g_live_timer;
+static void bake_surface(GlassSurface *s);
 static void (*g_ui_refresh_cb)(void);
 
 /* ───────────────────────── small helpers ───────────────────────── */
@@ -176,6 +207,21 @@ static inline uint32_t pack_a(int a, int r, int g, int b)
     if (a < 0) a = 0;
     if (a > 255) a = 255;
     return ((uint32_t)a << 24) | pack(r, g, b);
+}
+
+/* Neutral frosted slab lift.  The Dock body is a cool grey-blue that sits
+ * slightly *lighter* than the wallpaper behind it; tinting toward the dark
+ * theme surface made the chrome read as black cut-outs. */
+static void slab_material(int kind, bool liquid, float *amt, uint32_t *color)
+{
+    (void)liquid;
+    float a;
+    if (kind == GLASS_BAR) a = 0.130f;
+    else if (kind == GLASS_PANEL) a = 0.110f;
+    else a = 0.090f;
+    if (PAL.is_light) a *= 0.50f;
+    *amt = a;
+    *color = PAL.is_light ? 0xFFFFFFu : 0xA0A8B6u;
 }
 
 static inline uint32_t hash_u32(uint32_t x)
@@ -617,7 +663,7 @@ static void wallpaper_generate(void)
 static void wallpaper_blur_small(void)
 {
     const GlassStyle *gs = &theme_style()->glass;
-    int radius = gs->blur_px > 0 ? gs->blur_px / 4 : (int)((float)BH / 135.0f / 4.0f);
+    int radius = gs->blur_px > 0 ? (int)(gs->blur_px / 4.0f) : (int)((float)BH / 135.0f / 4.0f);
     if (radius < 1) radius = 1;
     if (radius > 8) radius = 8;
     int passes = gs->blur_passes > 0 ? gs->blur_passes : 1;
@@ -702,6 +748,7 @@ void backdrop_invalidate_bakes(void);
 typedef struct {
     int x, y, w, h, radius, kind, tint;
     bool liquid, active;
+    bool from_wallpaper;  /* source provenance must be part of the key */
     bool light;          /* palette that the recipe used */
     uint32_t surface;    /* surface/accent tint baked into the buffer */
     uint32_t accent;
@@ -714,6 +761,300 @@ static uint32_t g_bake_gen;
 
 void backdrop_invalidate_bakes(void) { g_bake_gen++; }
 
+void backdrop_set_live_mode(bool on) { g_live_mode = on; }
+void backdrop_set_gpu_ok(bool on) { g_gpu_ok = on; }
+
+void backdrop_set_live_backdrop(bool on) { g_live_backdrop_next = on; }
+
+void backdrop_rebake_all(void)
+{
+    if (g_gpu_live) {
+        g_live_dirty = true;
+        backdrop_live_invalidate();
+        return;
+    }
+    for (GlassSurface *s = g_surfaces; s; s = s->next) {
+        if (!s->buf) continue;
+        if (g_blur && s->live) bake_surface(s);
+        if (s->canvas && lv_obj_is_valid(s->canvas)) {
+            lv_obj_invalidate(s->canvas);
+        }
+        if (s->panel && lv_obj_is_valid(s->panel)) lv_obj_invalidate(s->panel);
+    }
+}
+
+/* ── live GPU glass ────────────────────────────────────────────────────────
+ * One shared backdrop (the screen with every glass material hidden) feeds a
+ * single GLES2 pass for every registered rectangle.  The material lives in an
+ * lv_image under the widget's children, so labels/icons are still rendered by
+ * LVGL on top and never pass through the shader. */
+static bool live_backend_enable(void)
+{
+    if (g_gpu_live) return true;
+    if (glass_backend_active() != GLASS_BACKEND_GPU_LIQUID) return false;
+    if (!glass_gpu_init()) {
+        if (!g_gpu_logged) {
+            g_gpu_logged = true;
+            fprintf(stderr, "[glass] GPU glass unavailable; keeping baked\n");
+        }
+        return false;
+    }
+    g_gpu_live = true;
+    fprintf(stderr, "[glass] live GPU liquid glass enabled\n");
+    return true;
+}
+
+static int job_area_cmp(const void *a, const void *b)
+{
+    const GlassGpuJob *ja = a;
+    const GlassGpuJob *jb = b;
+    long aa = (long)ja->w * ja->h;
+    long bb = (long)jb->w * jb->h;
+    if (aa < bb) return 1;
+    if (aa > bb) return -1;
+    return 0;
+}
+
+static bool area_intersect(lv_area_t *r, const lv_area_t *o)
+{
+    int32_t x1 = r->x1 > o->x1 ? r->x1 : o->x1;
+    int32_t y1 = r->y1 > o->y1 ? r->y1 : o->y1;
+    int32_t x2 = r->x2 < o->x2 ? r->x2 : o->x2;
+    int32_t y2 = r->y2 < o->y2 ? r->y2 : o->y2;
+    if (x1 > x2 || y1 > y2) return false;
+    r->x1 = x1;
+    r->y1 = y1;
+    r->x2 = x2;
+    r->y2 = y2;
+    return true;
+}
+
+/* A surface that leaves its scroll/clip container keeps the last material it
+ * had.  Rendering it anyway would paint a stale glass crop at the clipped
+ * position (the ghost row seen after scrolling the category strip). */
+static bool surface_fully_in_clip(const GlassSurface *s, const lv_area_t *rect)
+{
+    if (s == NULL || s->panel == NULL || rect == NULL) return false;
+    lv_area_t vis = *rect;
+    lv_obj_t *p = lv_obj_get_parent(s->panel);
+    while (p != NULL) {
+        if (!lv_obj_has_flag(p, LV_OBJ_FLAG_OVERFLOW_VISIBLE)) {
+            lv_area_t pa;
+            lv_obj_get_coords(p, &pa);
+            if (!area_intersect(&vis, &pa)) return false;
+        }
+        p = lv_obj_get_parent(p);
+    }
+    return vis.x1 == rect->x1 && vis.y1 == rect->y1 &&
+           vis.x2 == rect->x2 && vis.y2 == rect->y2;
+}
+
+static void backdrop_live_refresh(void)
+{
+    if (!g_gpu_live || g_live_refreshing || g_surface_count <= 0) return;
+    g_live_refreshing = true;
+
+    bool need_snapshot = false;
+    for (GlassSurface *s = g_surfaces; s; s = s->next) {
+        if (s->gpu && !s->from_wallpaper) {
+            need_snapshot = true;
+            break;
+        }
+    }
+
+    lv_obj_t *restore[512];
+    int restore_n = 0;
+    if (need_snapshot) {
+        for (GlassSurface *s = g_surfaces; s; s = s->next) {
+            /* Wallpaper-sourced chrome is not read from this snapshot, so it
+             * stays visible while the live-page source is captured. */
+            if (!s->gpu || s->from_wallpaper || !s->canvas ||
+                !lv_obj_is_valid(s->canvas)) {
+                s->snap_was_hidden = true;
+                continue;
+            }
+            s->snap_was_hidden = lv_obj_has_flag(s->canvas, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s->canvas, LV_OBJ_FLAG_HIDDEN);
+            /* Chrome glass (sidebar buttons, search, bars, chips) carries its
+             * labels inside the same panel.  Hide that foreground for the
+             * snapshot so the material does not sample its own text; the labels
+             * are drawn crisp by LVGL afterwards. */
+            bool chrome = s->liquid || s->kind == GLASS_PILL ||
+                          s->kind == GLASS_PILL_BAR || s->kind == GLASS_BAR;
+            if (!chrome || !s->panel || !lv_obj_is_valid(s->panel)) continue;
+            uint32_t nch = lv_obj_get_child_count(s->panel);
+            for (uint32_t i = 0; i < nch && restore_n < 512; i++) {
+                lv_obj_t *ch = lv_obj_get_child(s->panel, (int32_t)i);
+                if (!ch || ch == s->canvas) continue;
+                if (lv_obj_has_flag(ch, LV_OBJ_FLAG_HIDDEN)) continue;
+                lv_obj_add_flag(ch, LV_OBJ_FLAG_HIDDEN);
+                restore[restore_n++] = ch;
+            }
+        }
+        snapshot_capture_full();
+        for (int i = 0; i < restore_n; i++)
+            if (lv_obj_is_valid(restore[i]))
+                lv_obj_remove_flag(restore[i], LV_OBJ_FLAG_HIDDEN);
+        for (GlassSurface *s = g_surfaces; s; s = s->next) {
+            if (!s->canvas || !lv_obj_is_valid(s->canvas)) continue;
+            if (!s->snap_was_hidden)
+                lv_obj_remove_flag(s->canvas, LV_OBJ_FLAG_HIDDEN);
+        }
+        /* The snapshot pass temporarily hid chrome; repaint the restored
+         * widgets immediately so they never appear missing for a frame. */
+        for (int i = 0; i < restore_n; i++)
+            if (lv_obj_is_valid(restore[i]))
+                lv_obj_invalidate(restore[i]);
+        if (lv_obj_t *scr = lv_screen_active()) lv_obj_invalidate(scr);
+    }
+
+    if (!g_snap_active && !g_blur) {
+        g_live_refreshing = false;
+        return;
+    }
+
+    int out_w = BW > 0 ? BW : g_snap_w * 2;
+    int out_h = BH > 0 ? BH : g_snap_h * 2;
+    int n = 0;
+    for (GlassSurface *s = g_surfaces; s; s = s->next) {
+        if (!s->buf || !s->panel || !s->gpu ||
+            !lv_obj_is_valid(s->panel)) continue;
+        n++;
+    }
+    if (n == 0) {
+        g_live_refreshing = false;
+        return;
+    }
+    GlassGpuJob *jobs = calloc((size_t)n, sizeof(*jobs));
+    GlassGpuJob *wjobs = calloc((size_t)n, sizeof(*wjobs));
+    if (!jobs || !wjobs) {
+        free(jobs);
+        free(wjobs);
+        g_live_refreshing = false;
+        return;
+    }
+
+    int count = 0;
+    int wcount = 0;
+    for (GlassSurface *s = g_surfaces; s; s = s->next) {
+        if (!s->buf || !s->panel || !s->gpu ||
+            !lv_obj_is_valid(s->panel)) continue;
+        lv_area_t a;
+        lv_obj_get_coords(s->panel, &a);
+        s->x = a.x1;
+        s->y = a.y1;
+        if (a.x2 - a.x1 + 1 != s->w || a.y2 - a.y1 + 1 != s->h) {
+            /* Modal/control-centre panels can be laid out under a temporary
+             * draw scale after the surface was created.  The GPU job cannot
+             * cover that rect, so fall back to the baked material instead of
+             * leaving the opaque safety fill (the dark-blue rectangles). */
+            s->gpu = false;
+            bake_surface(s);
+            continue;
+        }
+        /* A partly clipped surface keeps its previous material: clipping the
+         * shader crop would smear the lens across the wrong edge, and the
+         * stale crop shows up as a ghost row when it scrolls out. */
+        if (!surface_fully_in_clip(s, &a)) {
+            /* Clipped modal/control-centre surfaces would otherwise keep the
+             * opaque safety fill (dark navy).  Bake once and let LVGL clip. */
+            s->gpu = false;
+            bake_surface(s);
+            continue;
+        }
+        if (s->x < 0 || s->y < 0 || s->x + s->w > out_w ||
+            s->y + s->h > out_h) {
+            s->gpu = false;
+            bake_surface(s);
+            continue;
+        }
+        GlassGpuJob *j = s->from_wallpaper ? &wjobs[wcount++] : &jobs[count++];
+        j->x = s->x;
+        j->y = s->y;
+        j->w = s->w;
+        j->h = s->h;
+        j->radius = s->radius;
+        j->kind = s->kind;
+        j->tint = s->tint;
+        /* Carry the same neutral slab lift into the GPU path.  Without this
+         * the GPU chrome used slab_amt=0 while the baked fallback used the
+         * Dock-style lift, so live glass read darker and more saturated. */
+        slab_material(s->kind, s->liquid, &j->slab_amt, &j->slab_color);
+        /* Cool slab body, matching the baked path's body tint. */
+        j->tint_color = (uint32_t)((((PAL.surface >> 16 & 0xFF) +
+                                     (PAL.elevated >> 16 & 0xFF)) / 2) << 16 |
+                                   (((PAL.surface >> 8 & 0xFF) +
+                                     (PAL.elevated >> 8 & 0xFF)) / 2) << 8 |
+                                   (((PAL.surface & 0xFF) +
+                                     (PAL.elevated & 0xFF)) / 2));
+        j->liquid = s->liquid;
+        j->active = s->active;
+        j->is_bar = s->kind == GLASS_BAR;
+        j->dst = s->buf;
+    }
+
+    bool ok = false;
+    if (wcount > 0 && g_blur && BW > 0 && BH > 0) {
+        if (wcount > 1)
+            qsort(wjobs, (size_t)wcount, sizeof(*wjobs), job_area_cmp);
+        ok |= glass_gpu_render(g_blur, BW, BH, out_w, out_h, wjobs, wcount);
+    }
+    if (count > 0 && g_snap_active && g_snap_px) {
+        if (count > 1)
+            qsort(jobs, (size_t)count, sizeof(*jobs), job_area_cmp);
+        ok |= glass_gpu_render(g_snap_px, g_snap_w, g_snap_h, out_w, out_h,
+                               jobs, count);
+    }
+    free(jobs);
+    free(wjobs);
+    if (ok) {
+        for (GlassSurface *s = g_surfaces; s; s = s->next) {
+            if (s->canvas && lv_obj_is_valid(s->canvas))
+                lv_obj_invalidate(s->canvas);
+        }
+        g_live_dirty = false;
+    }
+    g_live_refreshing = false;
+}
+
+static void live_timer_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    if (!g_gpu_live || !g_live_pending) return;
+    if ((int64_t)lv_tick_get() < g_live_due_ms) return;
+    /* One settle pass per burst.  Re-snapshotting at 25 Hz while the user
+     * scrolls made the chrome visibly blink, and every pass also forced a
+     * full-screen redraw. */
+    g_live_pending = false;
+    backdrop_live_refresh();
+}
+
+void backdrop_live_flush(void)
+{
+    if (!g_gpu_live || !g_live_dirty || g_live_refreshing) return;
+    backdrop_live_refresh();
+}
+
+void backdrop_live_invalidate(void)
+{
+    if (!live_backend_enable()) return;
+    /* Movement/focus and scrollbar events used to re-render every chrome job
+     * from an unchanged wallpaper, which blinked the old flat material for a
+     * frame.  Only a genuinely new/changed surface or wallpaper needs a pass. */
+    if (!g_live_dirty) return;
+    g_live_pending = true;
+    g_live_due_ms = (int64_t)lv_tick_get() + 140;
+    if (g_live_timer == NULL) {
+        g_live_timer = lv_timer_create(live_timer_cb, 60, NULL);
+    }
+}
+
+bool backdrop_gpu_live_active(void)
+{
+    return g_gpu_live;
+}
+
+
 static BakeEntry *bake_lookup(const GlassSurface *s)
 {
     for (int i = 0; i < BAKE_CACHE_MAX; i++) {
@@ -723,6 +1064,7 @@ static BakeEntry *bake_lookup(const GlassSurface *s)
         if (e->x == s->x && e->y == s->y && e->w == s->w && e->h == s->h &&
             e->radius == s->radius && e->kind == s->kind && e->tint == s->tint &&
             e->liquid == s->liquid && e->active == s->active &&
+            e->from_wallpaper == s->from_wallpaper &&
             e->light == PAL.is_light && e->surface == PAL.surface &&
             e->accent == PAL.accent &&
             e->bytes == (size_t)s->w * (size_t)s->h * 4u)
@@ -766,6 +1108,7 @@ static void bake_store(const GlassSurface *s)
     g_bake[slot].radius = s->radius; g_bake[slot].kind = s->kind;
     g_bake[slot].tint = s->tint; g_bake[slot].liquid = s->liquid;
     g_bake[slot].active = s->active; g_bake[slot].gen = g_bake_gen;
+    g_bake[slot].from_wallpaper = s->from_wallpaper;
     g_bake[slot].light = PAL.is_light;
     g_bake[slot].surface = PAL.surface;
     g_bake[slot].accent = PAL.accent;
@@ -814,28 +1157,55 @@ static float lens_lut_at(float t)
     return g_lens_lut[i] * (1.0f - a) + g_lens_lut[i + 1] * a;
 }
 
+static void sample_surface_bilinear(const struct GlassSurface *s,
+                                    float fx, float fy, float *r, float *g,
+                                    float *b)
+{
+    if (s && s->from_wallpaper) {
+        sample_blur_bilinear(fx, fy, r, g, b);
+        return;
+    }
+    sample_source_bilinear(fx, fy, r, g, b);
+}
+
 static void bake_surface(GlassSurface *s)
 {
     if (!s || !s->buf || !g_blur) return;
     int w = s->w, h = s->h;
-    int w2 = w * 2, h2 = h * 2;
+    /* Chrome/pills get 4x supersampling so the 1px rim and rounded corners
+     * are genuinely antialiased; large page panels stay at 2x to bound memory
+     * (4x4 samples per output pixel). */
+    /* 2x is enough with the analytic silhouette coverage; 4x quadrupled
+     * preview rebuild time when a page contains many cards. */
+    bool chrome = s->liquid || s->kind == GLASS_PILL ||
+                  s->kind == GLASS_PILL_BAR || s->kind == GLASS_BAR;
+    int ss = chrome ? 2 : 1;
+    int w2 = w * ss, h2 = h * ss;
+    float inv_ss = 1.0f / (float)ss;
     uint32_t *tmp = malloc((size_t)w2 * (size_t)h2 * 4u);
     if (!tmp) return;
 
     float cx = (float)w * 0.5f, cy = (float)h * 0.5f;
     float hx = (float)w * 0.5f, hy = (float)h * 0.5f;
     float rad = (float)s->radius;
+    float slab_amt = 0.0f;
+    uint32_t slab_col = 0;
+    slab_material(s->kind, s->liquid, &slab_amt, &slab_col);
+    float slab_r = (float)((slab_col >> 16) & 0xFF);
+    float slab_g = (float)((slab_col >> 8) & 0xFF);
+    float slab_b = (float)(slab_col & 0xFF);
     bool pill = s->liquid || s->kind == GLASS_PILL || s->kind == GLASS_PILL_BAR;
     bool active = s->active;
-    const float Lx = -0.70710678f, Ly = -0.70710678f;
     lens_lut_init();
     float mag = 1.0f, A = 0.0f, R = 1.0f;
     if (s->liquid) {
         /* Dock-style pill: keep the body optically flat and put the lens
-         * only in a narrow band at the rim. */
+         * only in a narrow band at the rim.  Cap the scale on large panels so
+         * the rim does not turn into a huge fisheye. */
+        float lh = (float)h < 140.0f ? (float)h : 140.0f;
         mag = 1.0f;
-        A = 4.0f * ((float)h / 84.0f);
-        R = 0.16f * (float)h;
+        A = 4.0f * (lh / 84.0f);
+        R = 0.16f * lh;
     } else if (pill) {
         mag = 1.08f;
         A = 10.0f * ((float)h / 84.0f);
@@ -845,10 +1215,11 @@ static void bake_surface(GlassSurface *s)
         A = 6.0f;
         R = (float)h * 0.55f;
     } else {
-        /* Cards/panels: keep the sampled image aligned with the page and
-         * restrict the lens to a narrow rim band, like the macOS dock. */
+        /* Cards/panels: no lens displacement.  They already sit on the
+         * blurred wallpaper; skipping the normal/lens path removes four SDF
+         * evaluations per subpixel and keeps preview rebuilds fast. */
         mag = 1.0f;
-        A = 2.5f;
+        A = 0.0f;
         R = 14.0f;
     }
 
@@ -856,26 +1227,30 @@ static void bake_surface(GlassSurface *s)
     long lum_cnt = 0;
     for (int y2 = 0; y2 < h2; ++y2) {
         uint32_t *row = tmp + (size_t)y2 * (size_t)w2;
-        float py = ((float)y2 + 0.5f) * 0.5f;
+        float py = ((float)y2 + 0.5f) * inv_ss;
         for (int x2 = 0; x2 < w2; ++x2) {
-            float px = ((float)x2 + 0.5f) * 0.5f;
+            float px = ((float)x2 + 0.5f) * inv_ss;
             float sd = sdf_rrect(px, py, cx, cy, hx, hy, rad);
             float d = -sd;
-            if (d < 0.0f) { row[x2] = 0; continue; }
-
-            float e = 1.0f;
-            float gx = sdf_rrect(px + e, py, cx, cy, hx, hy, rad) -
-                       sdf_rrect(px - e, py, cx, cy, hx, hy, rad);
-            float gy = sdf_rrect(px, py + e, cx, cy, hx, hy, rad) -
-                       sdf_rrect(px, py - e, cx, cy, hx, hy, rad);
-            float gl = sqrtf(gx * gx + gy * gy);
-            if (gl > 0.0001f) { gx /= gl; gy /= gl; }
-            else { gx = 0.0f; gy = 0.0f; }
+            /* Analytic 1px coverage plus supersampling: the silhouette has
+             * soft alpha instead of the old hard 0/255 subpixel edge. */
+            float cov = d >= 0.5f ? 1.0f :
+                        (d <= -0.5f ? 0.0f : smoothstep01(d + 0.5f));
+            if (cov <= 0.001f) { row[x2] = 0; continue; }
+            float dc = d < 0.0f ? 0.0f : d;
 
             float sx = cx + (px - cx) / mag;
             float sy = cy + (py - cy) / mag;
             if (A > 0.0f) {
-                float t = clampf(d / R, 0.0f, 1.0f);
+                float e = 1.0f;
+                float gx = sdf_rrect(px + e, py, cx, cy, hx, hy, rad) -
+                           sdf_rrect(px - e, py, cx, cy, hx, hy, rad);
+                float gy = sdf_rrect(px, py + e, cx, cy, hx, hy, rad) -
+                           sdf_rrect(px, py - e, cx, cy, hx, hy, rad);
+                float gl = sqrtf(gx * gx + gy * gy);
+                if (gl > 0.0001f) { gx /= gl; gy /= gl; }
+                else { gx = 0.0f; gy = 0.0f; }
+                float t = clampf(dc / R, 0.0f, 1.0f);
                 float lens = theme_style()->glass.lens;
                 if (lens < 0.0f) lens = 0.0f;
                 float disp = A * lens * lens_lut_at(t);
@@ -883,7 +1258,7 @@ static void bake_surface(GlassSurface *s)
                 sy += gy * disp;
             }
             float cr, cg, cb;
-            sample_source_bilinear((float)s->x + sx, (float)s->y + sy,
+            sample_surface_bilinear(s, (float)s->x + sx, (float)s->y + sy,
                                    &cr, &cg, &cb);
 
             float lum0 = 0.2126f * cr + 0.7152f * cg + 0.0722f * cb;
@@ -893,14 +1268,7 @@ static void bake_surface(GlassSurface *s)
             cr = (lum + (cr - lum) * sat) * 1.02f;
             cg = (lum + (cg - lum) * sat) * 1.02f;
             cb = (lum + (cb - lum) * sat) * 1.02f;
-            if (active) {
-                cr = cr * 0.45f + (float)((PAL.accent >> 16) & 0xFF) * 0.55f;
-                cg = cg * 0.45f + (float)((PAL.accent >> 8) & 0xFF) * 0.55f;
-                cb = cb * 0.45f + (float)(PAL.accent & 0xFF) * 0.55f;
-                cr = cr * 0.96f + 255.0f * 0.04f;
-                cg = cg * 0.96f + 255.0f * 0.04f;
-                cb = cb * 0.96f + 255.0f * 0.04f;
-            } else {
+            {
                 float denom = 255.0f - lum0;
                 if (denom < 40.0f) denom = 40.0f;
                 float wa_panel = 7.0f / denom;
@@ -921,15 +1289,24 @@ static void bake_surface(GlassSurface *s)
                     if (wa < 0.02f) wa = 0.02f;
                     if (wa > 0.45f) wa = 0.45f;
                 }
-                float tr = PAL.is_light ? 255.0f : (float)((PAL.surface >> 16) & 0xFF);
-                float tg = PAL.is_light ? 255.0f : (float)((PAL.surface >> 8) & 0xFF);
-                float tb = PAL.is_light ? 255.0f : (float)(PAL.surface & 0xFF);
-                cr = cr * (1.0f - wa) + tr * wa;
-                cg = cg * (1.0f - wa) + tg * wa;
-                cb = cb * (1.0f - wa) + tb * wa;
+                cr = cr * (1.0f - wa) + 255.0f * wa;
+                cg = cg * (1.0f - wa) + 255.0f * wa;
+                cb = cb * (1.0f - wa) + 255.0f * wa;
             }
-            /* Explicit theme tint for readable dialogs.  Applied to the body
-             * before the rim/specular so the glass edge stays bright. */
+            /* Neutral frosted lift: a low-opacity cool grey that makes the
+             * slab sit slightly above the wallpaper instead of darkening it.
+             * Explicit dialog tints are applied afterwards. */
+            if (slab_amt > 0.0f) {
+                cr = cr * (1.0f - slab_amt) + slab_r * slab_amt;
+                cg = cg * (1.0f - slab_amt) + slab_g * slab_amt;
+                cb = cb * (1.0f - slab_amt) + slab_b * slab_amt;
+                /* Frosted Dock body is muted, not a saturated copy of the
+                 * wallpaper; keep the colour but take out ~15% saturation. */
+                float ls = 0.2126f * cr + 0.7152f * cg + 0.0722f * cb;
+                cr = ls + (cr - ls) * 0.85f;
+                cg = ls + (cg - ls) * 0.85f;
+                cb = ls + (cb - ls) * 0.85f;
+            }
             if (s->tint > 0) {
                 float t = (float)s->tint / 255.0f;
                 float tr = PAL.is_light ? 255.0f
@@ -955,6 +1332,16 @@ static void bake_surface(GlassSurface *s)
                     cb = lerpf(cb, 255.0f, wl);
                 }
             }
+            /* Dock body: no milky lift, just a dark translucent falloff.
+             * The reference slab is slightly deeper at the bottom while the
+             * rim carries the only bright edge. */
+            {
+                float vy = (float)y2 / (float)(h2 > 1 ? h2 - 1 : 1);
+                float vg = 1.00f - 0.04f * vy;
+                cr *= vg;
+                cg *= vg;
+                cb *= vg;
+            }
             /* Fine dither/noise breaks the smooth gradients and reads as the
              * frosted grain of the reference material. */
             {
@@ -962,9 +1349,9 @@ static void bake_surface(GlassSurface *s)
                               (uint32_t)y2 * 19349663u ^
                               (uint32_t)s->x * 83492791u;
                 float n = (float)(hs & 255u) / 255.0f - 0.5f;
-                cr += n * 1.2f;
-                cg += n * 1.2f;
-                cb += n * 1.2f;
+                cr += n * 0.7f;
+                cg += n * 0.7f;
+                cb += n * 0.7f;
             }
             if (cr > 255.0f) cr = 255.0f;
             if (cg > 255.0f) cg = 255.0f;
@@ -975,40 +1362,68 @@ static void bake_surface(GlassSurface *s)
             lum_sum += 0.299 * cr + 0.587 * cg + 0.114 * cb;
             lum_cnt++;
 
-            float lit = gx * Lx + gy * Ly;
-            if (lit < 0.0f) lit = 0.0f;
+            /* Use explicit screen-space Y for the edge lighting.  Deriving
+             * "top" from the SDF normal sign is correct only if the readback
+             * is known to be top-down; screen-space py removes that
+             * ambiguity.  py is 0 at the top and h at the bottom. */
+            float topw = 1.0f - py / ((float)h * 0.5f);
+            if (topw < 0.0f) topw = 0.0f;
+            if (topw > 1.0f) topw = 1.0f;
+            float botw = (py - (float)h * 0.5f) / ((float)h * 0.5f);
+            if (botw < 0.0f) botw = 0.0f;
+            if (botw > 1.0f) botw = 1.0f;
+            float sidew = 1.0f - smoothstep01(clampf(
+                fminf(px, (float)w - px) / 2.5f, 0.0f, 1.0f));
 
-            if (d < 1.0f) {
-                float a = theme_style()->glass.inner_shadow * (1.0f - d);
+            if (dc < 1.0f) {
+                float a = theme_style()->glass.inner_shadow * (1.0f - dc);
                 if (a < 0.02f) a = 0.02f;
                 cr = lerpf(cr, 0.0f, a);
                 cg = lerpf(cg, 0.0f, a);
                 cb = lerpf(cb, 0.0f, a);
             }
-            float rim = 1.0f - fabsf(d - 1.55f) / 0.85f;
-            if (rim > 0.0f) {
+            float rimt = fabsf(dc - 1.50f) / 0.90f;
+            float rim = 1.0f - smoothstep01(rimt);
+            if (rim > 0.0f && topw + sidew > 0.0f) {
                 float rl = theme_style()->glass.rim_light;
-                if (rl <= 0.0f) rl = 0.35f;
-                float ra = (active ? rl + 0.05f : rl) + 0.45f * lit;
+                if (rl <= 0.0f) rl = 0.60f;
+                /* No base term: the bottom edge gets no bright rim at all.
+                 * Top dominates; sides are a weaker line. */
+                /* Reference: top is strongest, bottom is ~0.82x top with a
+                 * thin bright line, sides medium. */
+                float ra = rl * (0.95f * topw + 0.55f * sidew +
+                                 0.82f * botw);
+                if (ra > 1.0f) ra = 1.0f;
+                if (active) ra += 0.03f;
+                if (ra > 0.94f) ra = 0.94f;
                 ra *= rim;
-                cr = lerpf(cr, 255.0f, ra);
-                cg = lerpf(cg, 255.0f, ra);
-                cb = lerpf(cb, 255.0f, ra);
+                cr = lerpf(cr, 247.0f, ra);
+                cg = lerpf(cg, 249.0f, ra);
+                cb = lerpf(cb, 252.0f, ra);
             }
-            if (d > 2.4f && d < 3.4f && gy < 0.0f) {
-                float a = 0.45f * (-gy) * (1.0f - (d - 2.4f));
-                cr = lerpf(cr, 255.0f, a);
-                cg = lerpf(cg, 255.0f, a);
-                cb = lerpf(cb, 255.0f, a);
+            /* Very small top refraction falloff; no broad glow. */
+            if (topw > 0.0f && dc > 1.2f) {
+                float gw = (float)h * 0.10f;
+                if (gw < 2.0f) gw = 2.0f;
+                if (gw > 10.0f) gw = 10.0f;
+                float t = (dc - 1.2f) / gw;
+                if (t < 1.0f) {
+                    float a = 0.06f * topw * (1.0f - t) * (1.0f - t);
+                    cr = lerpf(cr, 247.0f, a);
+                    cg = lerpf(cg, 249.0f, a);
+                    cb = lerpf(cb, 252.0f, a);
+                }
             }
-            if (d > 2.4f && d < 5.4f && gy > 0.0f) {
-                float a = 0.10f * gy * (1.0f - (d - 2.4f) / 3.0f);
+            /* Bottom lip: only a darkening, never a rim. */
+            if (dc > 1.0f && dc < 5.0f && botw > 0.0f) {
+                float a = 0.02f * botw * (1.0f - (dc - 1.0f) / 4.0f);
                 cr = lerpf(cr, 0.0f, a);
                 cg = lerpf(cg, 0.0f, a);
                 cb = lerpf(cb, 0.0f, a);
             }
 
-            row[x2] = pack_a(255, (int)(cr + 0.5f), (int)(cg + 0.5f),
+            row[x2] = pack_a((int)(cov * 255.0f + 0.5f),
+                             (int)(cr + 0.5f), (int)(cg + 0.5f),
                              (int)(cb + 0.5f));
         }
     }
@@ -1019,10 +1434,10 @@ static void bake_surface(GlassSurface *s)
         for (int x = 0; x < w; ++x) {
             int aa = 0;
             float sr = 0, sg = 0, sb = 0;
-            for (int dy = 0; dy < 2; ++dy) {
-                const uint32_t *r = tmp + (size_t)(y * 2 + dy) * (size_t)w2;
-                for (int dx = 0; dx < 2; ++dx) {
-                    uint32_t c = r[x * 2 + dx];
+            for (int dy = 0; dy < ss; ++dy) {
+                const uint32_t *r = tmp + (size_t)(y * ss + dy) * (size_t)w2;
+                for (int dx = 0; dx < ss; ++dx) {
+                    uint32_t c = r[x * ss + dx];
                     int a = (int)((c >> 24) & 0xFF);
                     aa += a;
                     sr += (float)((c >> 16) & 0xFF) * (float)a;
@@ -1035,8 +1450,8 @@ static void bake_surface(GlassSurface *s)
                 sg /= (float)aa;
                 sb /= (float)aa;
             }
-            drow[x] = pack_a(aa / 4, (int)(sr + 0.5f), (int)(sg + 0.5f),
-                             (int)(sb + 0.5f));
+            drow[x] = pack_a(aa / (ss * ss), (int)(sr + 0.5f),
+                             (int)(sg + 0.5f), (int)(sb + 0.5f));
         }
     }
     s->mean_luma = lum_cnt > 0 ? (int)(lum_sum / (double)lum_cnt + 0.5) : 128;
@@ -1272,6 +1687,27 @@ void backdrop_draw(lv_obj_t *root)
 
 /* ───────────────────────── glass object creation ───────────────────────── */
 
+/* Portable no-bake fallback: a translucent themed pill/panel with the same
+ * shadow language, used when neither GPU glass nor wallpaper baking works. */
+static GlassSurface *create_solid_surface(lv_obj_t *p, int x, int y, int w,
+                                          int h, int radius, int tint,
+                                          bool liquid, bool active)
+{
+    (void)x; (void)y; (void)w; (void)h; (void)tint; (void)active;
+    if (!p) return NULL;
+    lv_obj_set_style_radius(p, radius, 0);
+    lv_obj_set_style_bg_color(p, lv_color_hex(PAL.surface), 0);
+    lv_obj_set_style_bg_opa(p, liquid ? 150 : 195, 0);
+    lv_obj_set_style_border_width(p, 1, 0);
+    lv_obj_set_style_border_color(p, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(p, 55, 0);
+    lv_obj_set_style_shadow_width(p, liquid ? 0 : (int)(BH * 0.050f), 0);
+    lv_obj_set_style_shadow_offset_y(p, (int)(BH * 0.014f), 0);
+    lv_obj_set_style_shadow_color(p, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_shadow_opa(p, 115, 0);
+    return NULL;
+}
+
 static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
                                     int radius, int kind, int tint,
                                     bool liquid, bool active)
@@ -1288,15 +1724,41 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
         if (x > max_x) x = max_x;
         if (y > max_y) y = max_y;
     }
+    if (glass_backend_active() == GLASS_BACKEND_SOLID) {
+        return create_solid_surface(p, x, y, w, h, radius, tint, liquid,
+                                    active);
+    }
+    bool gpu_live = live_backend_enable();
     GlassSurface *s = calloc(1, sizeof(*s));
     if (!s) return NULL;
     s->panel = p;
     s->x = x; s->y = y; s->w = w; s->h = h;
     s->radius = radius;
     s->kind = kind;
-    s->tint = tint;
-    s->liquid = liquid;
+    /* The neutral slab lift now carries every glass surface.  Old dark
+     * surface tints made control-centre cards/panels read as opaque navy
+     * rectangles next to genuinely liquid siblings. */
+    s->tint = 0;
+    /* Everything uses the liquid material; large panels keep their shape and
+     * get the same rim/refraction language as the sidebar pills. */
+    s->liquid = liquid || kind == GLASS_PANEL;
     s->active = active;
+    s->live = gpu_live || g_live_mode;
+    /* Only chrome gets the live shader.  Panels (cards, modals, control
+     * centre, page frames, settings rows) stay on the baked material: the
+     * shader would otherwise sample their own foreground and produce offset
+     * ghost copies and edge bands. */
+    /* Every glass surface is GPU liquid now, not just chrome.  They all
+     * sample the static wallpaper (never the live page), so cards/panels can
+     * skip the per-pixel CPU bake and still keep text on top crisp. */
+    s->gpu = gpu_live;
+    /* Always sample the wallpaper for the live chrome as well.  Sampling the
+     * live page snapshot made the category strip pick up app icons and text
+     * underneath it, and every refresh had to hide/restore the chrome.  The
+     * wallpaper source is stable, matches the search bar and action bar, and
+     * removes the scroll-time blinking entirely. */
+    (void)g_live_backdrop_next;
+    s->from_wallpaper = glass_backend_active() == GLASS_BACKEND_GPU_LIQUID;
     s->buf = malloc((size_t)w * (size_t)h * 4u);
     if (!s->buf) { free(s); return NULL; }
     /* Opaque safety fill: if the backdrop is unavailable or a bake is skipped
@@ -1320,6 +1782,9 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     lv_image_set_src(s->canvas, &s->dsc);
     lv_obj_set_pos(s->canvas, 0, 0);
     lv_obj_set_size(s->canvas, w, h);
+    /* The baked material is already at framebuffer resolution; never let an
+     * inherited image zoom resample the rim. */
+    lv_image_set_scale(s->canvas, LV_SCALE_NONE);
     lv_obj_set_style_bg_opa(s->canvas, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(s->canvas, 0, 0);
     lv_obj_set_style_outline_width(s->canvas, 0, 0);
@@ -1331,27 +1796,21 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     /* Every glass surface floats: a wider, softer shadow with a little more
      * downward offset reads as depth above the page instead of a painted
      * rectangle. */
-    if (liquid) {
-        lv_obj_set_style_shadow_width(p, (int)(BH * 0.0300f), 0);
-        lv_obj_set_style_shadow_offset_y(p, (int)(BH * 0.0090f), 0);
-        lv_obj_set_style_shadow_color(p, lv_color_hex(0xFF000000), 0);
-        lv_obj_set_style_shadow_opa(p, 95, 0);
-        lv_obj_set_style_shadow_spread(p, (int)(BH * 0.0020f), 0);
-    } else {
-        lv_obj_set_style_shadow_width(p, (int)(BH * 0.0500f), 0);
-        lv_obj_set_style_shadow_offset_y(p, (int)(BH * 0.0140f), 0);
-        lv_obj_set_style_shadow_color(p, lv_color_hex(0xFF000000), 0);
-        lv_obj_set_style_shadow_opa(p, 115, 0);
-        lv_obj_set_style_shadow_spread(p, (int)(BH * 0.0030f), 0);
-    }
+    /* macOS Dock-style glass has no drop shadow: the floating read comes
+     * from the rim/fresnel and the refracted backdrop, not a dark halo. */
+    lv_obj_set_style_shadow_width(p, 0, 0);
     surface_register(s);
     lv_obj_add_event_cb(p, surface_delete_cb, LV_EVENT_DELETE, s);
     BakeEntry *hit = bake_lookup(s);
     if (hit && hit->bytes == (size_t)s->w * (size_t)s->h * 4u) {
         memcpy(s->buf, hit->buf, hit->bytes);
-    } else if (g_blur) {
+    } else if (g_blur && !s->gpu) {
         bake_surface(s);
         bake_store(s);
+    } else if (g_blur) {
+        /* GPU chrome is rendered by backdrop_live_flush() before the page is
+         * presented.  The CPU bake is only a fallback, so do not pay for it on
+         * every preview rebuild.  The opaque fill above prevents garbage. */
     } else {
         /* No backdrop yet: the opaque fill above keeps the card solid.  Do
          * not cache this placeholder, or every same-sized card would inherit
@@ -1361,6 +1820,10 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
             logged = true;
             fprintf(stderr, "[glass] backdrop unavailable; using solid fallback\n");
         }
+    }
+    if (s->gpu) {
+        g_live_dirty = true;
+        backdrop_live_invalidate();
     }
     return s;
 }
@@ -1395,21 +1858,6 @@ lv_obj_t *backdrop_liquid(lv_obj_t *parent, int x, int y, int w, int h,
                           int radius, bool active)
 {
     if (radius <= 0) radius = h / 2;
-    if (active) {
-        lv_obj_t *glow = lv_obj_create(parent);
-        lv_obj_remove_style_all(glow);
-        lv_obj_set_pos(glow, x, y);
-        lv_obj_set_size(glow, w, h);
-        lv_obj_set_style_radius(glow, radius, 0);
-        lv_obj_set_style_bg_opa(glow, LV_OPA_TRANSP, 0);
-        lv_obj_clear_flag(glow, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_clear_flag(glow, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_style_shadow_width(glow, (int)(BH * 0.0210f), 0);
-        lv_obj_set_style_shadow_offset_y(glow, 0, 0);
-        lv_obj_set_style_shadow_color(glow, lv_color_hex(0xFF4F8FFF), 0);
-        lv_obj_set_style_shadow_opa(glow, 140, 0);
-        lv_obj_set_style_shadow_spread(glow, 3, 0);
-    }
     lv_obj_t *p = lv_obj_create(parent);
     lv_obj_remove_style_all(p);
     lv_obj_set_pos(p, x, y);

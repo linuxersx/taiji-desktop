@@ -42,6 +42,7 @@ static void scroll_settled(lv_event_t *e)
 {
     lv_obj_t *obj = lv_event_get_target(e);
     lv_obj_invalidate(obj);
+    backdrop_live_invalidate();
     if (lv_event_get_code(e) == LV_EVENT_SCROLL_END) {
         lv_obj_t *parent = lv_obj_get_parent(obj);
         if (parent) lv_obj_invalidate(parent);
@@ -269,21 +270,29 @@ static void build_category_tabs(App *app, lv_obj_t *bar)
         int min_w = ui_clamp((int)(110.0f * (float)L->h / 1080.0f), 84, 170);
         int tab_w = sz.x + 40;
         if (tab_w < min_w) tab_w = min_w;
-        /* Liquid glass (backdrop_liquid) like the sidebar rail.  It takes
-         * physical pixels, while the tab positions are design units, so the
-         * rect is scaled here. */
-        lv_obj_t *tab = backdrop_liquid(bar, ui_scale_x(x), 0,
-                                        ui_scale_x(tab_w),
-                                        ui_scale_y(L->app_cat_h),
-                                        ui_scale_y(L->app_cat_h / 2),
-                                        selected || focused);
+        /* Secondary menu options: one glass bar underneath, flat text on
+         * top.  No per-chip glass boxes. */
+        lv_obj_t *tab = ui_rect(bar, x, 0, tab_w, L->app_cat_h,
+                                L->app_cat_h / 2, 0xFFFFFF);
+        lv_obj_set_style_bg_opa(tab, 0, 0);
         lv_obj_add_flag(tab, LV_OBJ_FLAG_CLICKABLE);
         if (focused) ui_set_focus_ring(tab, true, PAL.accent);
         int cat_lh = ui_text_height(cat_font);
         lv_obj_t *tabl = ui_label_center(tab, label, cat_font,
-                        selected ? PAL.accent2 : PAL.text,
+                        selected ? PAL.accent2 : PAL.text2,
                         0, (L->app_cat_h - cat_lh) / 2 + 2,
                         tab_w, cat_lh);
+        if (selected) {
+            int uw = ui_scale_x(ui_min(tab_w / 2, 64));
+            lv_obj_t *under = lv_obj_create(tab);
+            lv_obj_remove_style_all(under);
+            lv_obj_set_size(under, uw, ui_scale_y(3));
+            lv_obj_align(under, LV_ALIGN_BOTTOM_MID, 0, -ui_scale_y(4));
+            lv_obj_set_style_radius(under, ui_scale_y(2), 0);
+            lv_obj_set_style_bg_color(under, lv_color_hex(PAL.accent2), 0);
+            lv_obj_set_style_bg_opa(under, 230, 0);
+            lv_obj_remove_flag(under, LV_OBJ_FLAG_CLICKABLE);
+        }
         lv_label_set_long_mode(tabl, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_align(tabl, LV_TEXT_ALIGN_CENTER, 0);
         AppCatCtx *ctx = xmalloc(sizeof(*ctx));
@@ -457,7 +466,9 @@ void ui_apps_refresh_grid(App *app)
     if (!app || !app->ui.app_grid || !lv_obj_is_valid(app->ui.app_grid)) return;
     if (app->ui.app_catbar && lv_obj_is_valid(app->ui.app_catbar)) {
         lv_obj_clean(app->ui.app_catbar);
+        backdrop_set_live_backdrop(true);
         build_category_tabs(app, app->ui.app_catbar);
+        backdrop_set_live_backdrop(false);
         if (app->ui.app_add_btn && lv_obj_is_valid(app->ui.app_add_btn))
             lv_obj_move_foreground(app->ui.app_add_btn);
     }
@@ -477,6 +488,38 @@ static const char *apps_focus_name(App *app)
             return app->apps.apps[gi].name;
     }
     return "应用";
+}
+
+/* Re-bake the floating category glass from the page content after a scroll
+ * settles.  The chrome is hidden for the snapshot so the glass samples the
+ * app icons underneath its real position, not itself. */
+static void app_grid_scroll_settled(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    if (!app) return;
+    /* The live GPU material samples every scroll frame itself; keeping the
+     * old hide/bake cycle here would only flicker the chrome. */
+    if (backdrop_gpu_live_active()) {
+        backdrop_live_invalidate();
+        return;
+    }
+    lv_obj_t *panel = app->ui.app_cat_panel;
+    lv_obj_t *bar = app->ui.app_catbar;
+    lv_obj_t *nl = app->ui.app_nav_left;
+    lv_obj_t *nr = app->ui.app_nav_right;
+    if (panel && lv_obj_is_valid(panel)) lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
+    if (bar && lv_obj_is_valid(bar)) lv_obj_add_flag(bar, LV_OBJ_FLAG_HIDDEN);
+    if (nl && lv_obj_is_valid(nl)) lv_obj_add_flag(nl, LV_OBJ_FLAG_HIDDEN);
+    if (nr && lv_obj_is_valid(nr)) lv_obj_add_flag(nr, LV_OBJ_FLAG_HIDDEN);
+    lv_refr_now(NULL);
+    ui_glass_snapshot_clear();
+    ui_glass_snapshot_begin();
+    if (panel && lv_obj_is_valid(panel)) lv_obj_remove_flag(panel, LV_OBJ_FLAG_HIDDEN);
+    if (bar && lv_obj_is_valid(bar)) lv_obj_remove_flag(bar, LV_OBJ_FLAG_HIDDEN);
+    if (nl && lv_obj_is_valid(nl)) lv_obj_remove_flag(nl, LV_OBJ_FLAG_HIDDEN);
+    if (nr && lv_obj_is_valid(nr)) lv_obj_remove_flag(nr, LV_OBJ_FLAG_HIDDEN);
+    backdrop_rebake_all();
+    lv_obj_invalidate(lv_screen_active());
 }
 
 void ui_build_apps(App *app)
@@ -520,47 +563,6 @@ void ui_build_apps(App *app)
     app->ui.app_grid_count = ui_label(app->ui.root, sub, FONT_XS, PAL.text2,
                                       L->app_inset, L->content_y, sub_w, 22);
     lv_obj_add_flag(app->ui.app_grid_count, LV_OBJ_FLAG_HIDDEN);
-    /* Scale the shoulder pills with the content padding.  Absolute caps made
-     * them shrink to half size on HiDPI, where the logical canvas is 2x. */
-    int nav_w = ui_clamp(L->app_cat_h, 36, 72);
-    int nav_gap = ui_clamp(L->app_inset + 12, 14, 22);
-    int nav_lx = L->app_inset;
-    int nav_rx = L->w - L->app_inset - nav_w;
-    int bar_x = nav_lx;
-    int bar_w = (nav_rx + nav_w) - nav_lx;
-    int bar_h = L->app_cat_h + 8;
-    /* Floating glass bar like the control centre: one panel above the page,
-     * with the chips and shoulder buttons layered on top of it. */
-    lv_obj_t *cat_panel = backdrop_glass(app->ui.root,
-        ui_scale_x(bar_x), ui_scale_y(L->app_cat_y - 4),
-        ui_scale_x(bar_w), ui_scale_y(bar_h),
-        ui_scale_y(bar_h / 2), PAL.is_light ? 135 : 112, GLASS_BAR);
-    build_category_nav(app, nav_lx, nav_w, backend_shoulder_left_label(&app->backend), false);
-    build_category_nav(app, nav_rx, nav_w, backend_shoulder_right_label(&app->backend), true);
-
-    /* Keep "+ 新增" clear of the right shoulder pill, and end the category
-     * strip before it.  Previously the chip sat on top of ZR and the last
-     * category was clipped underneath both. */
-    /* The strip runs under both shoulder buttons so chips are not clipped at
-     * the nav edges; content padding keeps them starting after the left one. */
-    int cat_x = bar_x;
-    int cat_right = bar_x + bar_w;
-    lv_obj_t *catbar = lv_obj_create(app->ui.root);
-    lv_obj_remove_style_all(catbar);
-    lv_obj_set_pos(catbar, ui_scale_x(cat_x), ui_scale_y(L->app_cat_y));
-    lv_obj_set_size(catbar, ui_scale_x(cat_right - cat_x),
-                    ui_scale_y(L->app_cat_h));
-    lv_obj_set_style_clip_corner(catbar, true, 0);
-    lv_obj_set_style_pad_all(catbar, 0, 0);
-    lv_obj_set_style_pad_left(catbar, ui_scale_x(nav_w + nav_gap), 0);
-    lv_obj_set_style_pad_right(catbar, ui_scale_x(nav_w + nav_gap), 0);
-    lv_obj_set_style_bg_opa(catbar, LV_OPA_TRANSP, 0);
-    lv_obj_set_scroll_dir(catbar, LV_DIR_HOR);
-    lv_obj_set_scrollbar_mode(catbar, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_add_flag(catbar, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(catbar, scroll_settled, LV_EVENT_SCROLL, NULL);
-    lv_obj_add_event_cb(catbar, scroll_settled, LV_EVENT_SCROLL_END, NULL);
-    build_category_tabs(app, catbar);
     /* The chip strip is created after the add button; keep the button on top
      * so the last (partially scrolled) chip never covers it. */
 
@@ -624,9 +626,10 @@ void ui_build_apps(App *app)
         lv_obj_add_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(grid, scroll_settled, LV_EVENT_SCROLL, NULL);
         lv_obj_add_event_cb(grid, scroll_settled, LV_EVENT_SCROLL_END, NULL);
+        lv_obj_add_event_cb(grid, app_grid_scroll_settled,
+                            LV_EVENT_SCROLL_END, app);
         app->app_cols_rendered = L->app_cols;
         app->ui.app_grid = grid;
-        app->ui.app_catbar = catbar;
         app->ui.app_add_btn = NULL;
         app->ui.app_card_w = L->app_card_w;
         app->ui.app_card_h = L->app_card_h;
@@ -660,6 +663,64 @@ void ui_build_apps(App *app)
             lv_obj_invalidate(lv_screen_active());
         }
     }
+
+    /* Build the floating category bar after the grid so its glass can be
+     * baked from a snapshot of the live page (icons included), not just the
+     * wallpaper. */
+    lv_refr_now(NULL);
+    ui_glass_snapshot_begin();
+    /* Scale the shoulder pills with the content padding.  Absolute caps made
+     * them shrink to half size on HiDPI, where the logical canvas is 2x. */
+    int nav_w = ui_clamp(L->app_cat_h, 36, 72);
+    int nav_gap = ui_clamp(L->app_inset + 12, 14, 22);
+    int nav_lx = L->app_inset;
+    int nav_rx = L->w - L->app_inset - nav_w;
+    int bar_x = nav_lx;
+    int bar_w = (nav_rx + nav_w) - nav_lx;
+    int bar_h = L->app_cat_h + 8;
+    /* Only the floating category chrome is re-baked on scroll; the cards and
+     * action bar keep their existing bakes so they cannot ghost each other. */
+    backdrop_set_live_mode(true);
+    /* The category bar and chips sit over the scrolling icon grid: this is the
+     * one chrome cluster that keeps the live page snapshot in GPU mode. */
+    backdrop_set_live_backdrop(true);
+    /* Floating glass bar like the control centre: one panel above the page,
+     * with the chips and shoulder buttons layered on top of it. */
+    lv_obj_t *cat_panel = backdrop_glass(app->ui.root,
+        ui_scale_x(bar_x), ui_scale_y(L->app_cat_y - 4),
+        ui_scale_x(bar_w), ui_scale_y(bar_h),
+        ui_scale_y(bar_h / 2), PAL.is_light ? 135 : 112, GLASS_BAR);
+    build_category_nav(app, nav_lx, nav_w, backend_shoulder_left_label(&app->backend), false);
+    build_category_nav(app, nav_rx, nav_w, backend_shoulder_right_label(&app->backend), true);
+
+    /* Keep "+ 新增" clear of the right shoulder pill, and end the category
+     * strip before it.  Previously the chip sat on top of ZR and the last
+     * category was clipped underneath both. */
+    /* The strip runs under both shoulder buttons so chips are not clipped at
+     * the nav edges; content padding keeps them starting after the left one. */
+    int cat_x = bar_x;
+    int cat_right = bar_x + bar_w;
+    lv_obj_t *catbar = lv_obj_create(app->ui.root);
+    lv_obj_remove_style_all(catbar);
+    lv_obj_set_pos(catbar, ui_scale_x(cat_x), ui_scale_y(L->app_cat_y));
+    lv_obj_set_size(catbar, ui_scale_x(cat_right - cat_x),
+                    ui_scale_y(L->app_cat_h));
+    lv_obj_set_style_clip_corner(catbar, true, 0);
+    lv_obj_set_style_pad_all(catbar, 0, 0);
+    lv_obj_set_style_pad_left(catbar, ui_scale_x(nav_w + nav_gap), 0);
+    lv_obj_set_style_pad_right(catbar, ui_scale_x(nav_w + nav_gap), 0);
+    lv_obj_set_style_bg_opa(catbar, LV_OPA_TRANSP, 0);
+    lv_obj_set_scroll_dir(catbar, LV_DIR_HOR);
+    lv_obj_set_scrollbar_mode(catbar, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_flag(catbar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(catbar, scroll_settled, LV_EVENT_SCROLL, NULL);
+    lv_obj_add_event_cb(catbar, scroll_settled, LV_EVENT_SCROLL_END, NULL);
+    build_category_tabs(app, catbar);
+    backdrop_set_live_backdrop(false);
+    backdrop_set_live_mode(false);
+
+    app->ui.app_catbar = catbar;
+    app->ui.app_cat_panel = cat_panel;
 
     /* Category layers above the scrolling grid, in the same order as the
      * control centre: glass panel, chip strip, shoulder buttons. */

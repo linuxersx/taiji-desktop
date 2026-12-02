@@ -20,6 +20,21 @@ void backdrop_destroy(void);
 /* Dynamic wallpaper pipeline. Re-generates the base + blur and re-bakes every
  * registered glass surface from the new backdrop. */
 void backdrop_refresh(void);
+void backdrop_rebake_all(void);
+/* Ask the live GPU material for a fresh backdrop.  No-op on the baked/solid
+ * paths; safe to call from scroll/animation callbacks. */
+void backdrop_live_invalidate(void);
+void backdrop_live_flush(void);
+/* Select the live page snapshot for glass surfaces created until the next
+ * call.  Default is false: chrome samples the blue wallpaper backdrop like the
+ * baked material.  Used only for the category bar/chips over scrolling icons. */
+void backdrop_set_live_backdrop(bool on);
+/* True when the live GPU material is actually running (not just requested). */
+bool backdrop_gpu_live_active(void);
+/* Surfaces created while live mode is on are the only ones re-baked by
+ * backdrop_rebake_all(); everything else keeps its existing bake. */
+void backdrop_set_live_mode(bool on);
+void backdrop_set_gpu_ok(bool on);
 void backdrop_set_ui_refresh_cb(void (*cb)(void));
 void backdrop_set_wallpaper(int kind); /* 0 icy, 1 night, 2 sunset, 3 photo */
 void backdrop_set_wallpaper_file(const char *path);

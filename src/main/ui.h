@@ -105,6 +105,7 @@ typedef struct {
     int app_card_count;
     /* Cached embedded metrics so a category switch can rebuild only the grid. */
     lv_obj_t *app_catbar;
+    lv_obj_t *app_cat_panel;
     lv_obj_t *app_add_btn;
     lv_obj_t *app_nav_left;
     lv_obj_t *app_nav_right;
@@ -234,6 +235,9 @@ void ui_draw_spinner_overlay(struct App *app, const char *title, const char *det
 /* helpers shared by ui_*.c */
 lv_obj_t *ui_obj(lv_obj_t *parent, int x, int y, int w, int h, int radius, uint32_t color);
 lv_obj_t *ui_rect(lv_obj_t *parent, int x, int y, int w, int h, int radius, uint32_t color);
+void ui_glassify_pending(void);
+uint32_t ui_divider_color(void);
+void ui_add_rim_overlay(lv_obj_t *obj);
 lv_obj_t *ui_gradient(lv_obj_t *parent, int x, int y, int w, int h, int radius,
                       uint32_t top, uint32_t bottom);
 lv_obj_t *ui_label(lv_obj_t *parent, const char *text, lv_font_t *font,
@@ -287,6 +291,7 @@ lv_obj_t *ui_glass_side_focus_obj(void);
 void ui_glass_bar_rect(int *x, int *y, int *w, int *h);
 int ui_glass_home_side_count(void);
 void ui_glass_home_activate_side(struct App *app, int index);
+void ui_glass_home_side_focus(int index);
 int ui_glass_home_visible_count(struct App *app);
 Game *ui_glass_home_visible_game(struct App *app, int vis);
 int ui_glass_home_section_count(struct App *app, int section);

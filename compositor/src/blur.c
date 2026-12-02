@@ -8,7 +8,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/render/egl.h>
@@ -1270,11 +1272,48 @@ void taiji_blur_before_commit(struct taiji_server *server,
 	snapshot(server, out, scene_output, layer);
 }
 
+static char g_glass_cap_path[512];
+
+bool taiji_blur_gpu_ready(void) {
+	return g_gpu.ready;
+}
+
+/* Advertise the live glass capability to the session UI.  The app only turns
+ * on its GPU material when this marker exists, so an older compositor cannot
+ * make it use a backend that is not there. */
+static void glass_capability_write(struct taiji_server *server) {
+	(void)server;
+	const char *rt = getenv("XDG_RUNTIME_DIR");
+	if (rt == NULL || *rt == '\0') return;
+	char dir[512];
+	snprintf(dir, sizeof(dir), "%s/taiji", rt);
+	mkdir(dir, 0700);
+	snprintf(g_glass_cap_path, sizeof(g_glass_cap_path),
+		"%s/glass_live", dir);
+	if (!g_gpu.ready) {
+		unlink(g_glass_cap_path);
+		g_glass_cap_path[0] = '\0';
+		return;
+	}
+	FILE *f = fopen(g_glass_cap_path, "w");
+	if (f == NULL) {
+		wlr_log(WLR_INFO, "glass: cannot write capability marker %s",
+			g_glass_cap_path);
+		g_glass_cap_path[0] = '\0';
+		return;
+	}
+	fputs("gpu\n", f);
+	fclose(f);
+	wlr_log(WLR_INFO, "glass: advertised live GPU capability at %s",
+		g_glass_cap_path);
+}
+
 void taiji_blur_init(struct taiji_server *server) {
 	if (server == NULL || server->blur_tree == NULL) {
 		return;
 	}
 	taiji_blur_gpu_init(server);
+	glass_capability_write(server);
 	server->blur_node = wlr_scene_buffer_create(server->blur_tree, NULL);
 	if (server->blur_node == NULL) {
 		wlr_log(WLR_ERROR, "osd blur: cannot create scene buffer");
@@ -1288,6 +1327,10 @@ void taiji_blur_init(struct taiji_server *server) {
 void taiji_blur_fini(struct taiji_server *server) {
 	if (server == NULL) {
 		return;
+	}
+	if (g_glass_cap_path[0] != '\0') {
+		unlink(g_glass_cap_path);
+		g_glass_cap_path[0] = '\0';
 	}
 	if (server->blur_buffer != NULL) {
 		wlr_buffer_drop(&server->blur_buffer->base);

@@ -183,31 +183,6 @@ static void radio_row_clicked(lv_event_t *e)
     app_control_select_radio(ctx->app, ctx->col);
 }
 
-static void refresh_clicked(lv_event_t *e)
-{
-    App *app = lv_event_get_user_data(e);
-    if (app) app_control_rescan_wifi(app);
-}
-
-static void radio_switch_clicked(lv_event_t *e)
-{
-    lv_event_stop_bubbling(e);
-    RadioClickCtx *ctx = lv_event_get_user_data(e);
-    if (!ctx || !ctx->app) return;
-    App *app = ctx->app;
-    if (app->control_radio != ctx->col) {
-        app->control_radio = ctx->col;
-        app->control_col = 0;
-        app->control_expanded = true;
-        app->control_focus = 0;
-    }
-    if (ctx->col == 1) {
-        app_control_toggle_bluetooth(app);
-        bluetooth_scan_async(true);
-    } else {
-        app_control_toggle_wifi(app);
-    }
-}
 
 static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
                               int w, int h, bool bt, float cs,
@@ -240,20 +215,16 @@ static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
     int pad = 8;
     int icon = compact ? 18 : 20;
     int chev_w = 14;
-    int toggle_w = compact ? 30 : 36;
-    int toggle_h = 18;
-    /* Icon above, switch below it; the expand chevron keeps the far right
-     * corner to itself. */
-    int left_w = (toggle_w > icon ? toggle_w : icon) + 4;
-    int icon_x = pad + (left_w - icon) / 2;
-    int toggle_x = pad + (left_w - toggle_w) / 2;
-    int toggle_y = h - toggle_h - 6;
-    int title_x = pad + left_w + 8;
+    /* Text/icon use exactly the power/volume layout.  On/off state is shown
+     * only in the status line (e.g. "已关闭"). */
     int title_y = (h - 48) / 2;
     if (title_y < 6) title_y = 6;
     int sub_y = title_y + 24;
+    int title_x = pad + icon + 12;
+    int icon_h = icon + 4;
     ui_label(row, bt ? LV_SYMBOL_BLUETOOTH : LV_SYMBOL_WIFI,
-             compact ? FONT_SM : FONT_MD, PAL.text, icon_x, 6, icon, icon + 4);
+             compact ? FONT_SM : FONT_MD, PAL.text,
+             pad, title_y, icon, icon_h);
     ui_label(row, bt ? "蓝牙" : "Wi-Fi",
              compact ? FONT_SM : FONT_MD, PAL.text,
              title_x, title_y, w - title_x - chev_w - pad, 22);
@@ -298,21 +269,10 @@ static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
                                FONT_SM,
                                on ? PAL.text : PAL.text,
                                title_x, sub_y,
-                               w - title_x - pad - toggle_w - 4, 24);
+                               w - title_x - chev_w - pad, 24);
     lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
 
-    lv_obj_t *toggle = ui_rect(row, toggle_x, toggle_y,
-                               toggle_w, toggle_h, toggle_h / 2,
-                               on ? PAL.success : PAL.elevated);
-    lv_obj_set_style_bg_opa(toggle, on ? 220 : 180, 0);
-    ui_label_center(toggle, on ? "开" : "关", FONT_XS,
-                    on ? 0xFF06111A : PAL.text, 0, 1, toggle_w, 16);
-    lv_obj_add_flag(toggle, LV_OBJ_FLAG_CLICKABLE);
-    RadioClickCtx *swctx = xmalloc(sizeof(*swctx));
-    swctx->app = app;
-    swctx->col = col;
-    lv_obj_add_event_cb(toggle, radio_switch_clicked, LV_EVENT_CLICKED, swctx);
-    lv_obj_add_event_cb(toggle, ctx_free, LV_EVENT_DELETE, swctx);
+
 }
 
 /* Right-hand audio pane: master, output device, microphone and per-app
@@ -1062,7 +1022,7 @@ static void draw_power_module(App *app, lv_obj_t *card, int y, int cw,
         lv_obj_set_style_border_width(btn, 1, 0);
         lv_obj_set_style_border_color(btn,
             lv_color_hex(current ? PAL.accent : PAL.border), 0);
-        lv_obj_set_style_border_opa(btn, current ? 220 : 70, 0);
+        lv_obj_set_style_border_opa(btn, current ? 235 : 160, 0);
         lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
         if (active && app->control_col == 1 && app->control_focus == i)
             ui_set_focus_ring(btn, true, PAL.accent2);
@@ -1109,6 +1069,8 @@ void ui_refresh_control_modal(App *app)
     ui_build_modal_control(app);
     g_control_refresh = false;
     ui_set_draw_scale(1.0f);
+    ui_glassify_pending();
+    backdrop_live_flush();
 }
 
 void ui_build_modal_control(App *app)
@@ -1287,7 +1249,7 @@ void ui_build_modal_control(App *app)
             lv_obj_add_flag(card, LV_OBJ_FLAG_SCROLLABLE);
             lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
         }
-        control_card_glow(app, card, false, cs);
+        /* Right pane sits directly on the control panel, like settings. */
         if (app->control_view == STATUS_BATTERY) {
             int pct = app->sys.battery;
             bool has_cpu = app->perf.available;
@@ -1612,16 +1574,13 @@ void ui_build_modal_control(App *app)
         int ch = area_bottom - y;
         if (ch < 120) ch = 120;
         lv_obj_t *card = ui_rect(panel, right_x, y, right_w, ch, 12, PAL.card);
-        lv_obj_set_style_bg_opa(card, 45, 0);
-        lv_obj_set_style_border_width(card, 1, 0);
-        lv_obj_set_style_border_color(card, lv_color_hex(PAL.border), 0);
-        lv_obj_set_style_border_opa(card, 55, 0);
+        lv_obj_set_style_bg_opa(card, 0, 0);
+        lv_obj_set_style_border_width(card, 0, 0);
         lv_obj_set_style_pad_all(card, 0, 0);
         lv_obj_set_scroll_dir(card, LV_DIR_VER);
         ui_scrollbar_style(card);
         lv_obj_add_flag(card, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-        control_card_glow(app, card, false, cs);
 
         lv_obj_t *focus_obj = NULL;
         bool pcompact = right_w < 360 || ch < 300;
@@ -1804,9 +1763,13 @@ void ui_build_modal_control(App *app)
 
         g_power_card = card;
         lv_obj_update_layout(card);
-        lv_obj_scroll_to_y(card, g_power_scroll_y, LV_ANIM_OFF);
+        /* When focus is driving the pane, let the focused row decide the
+         * scroll position.  Restoring the previous scroll first made UP jump
+         * to the bottom when the advanced-frequency section expanded. */
+        if (!focus_obj)
+            lv_obj_scroll_to_y(card, g_power_scroll_y, LV_ANIM_OFF);
         lv_obj_update_layout(card);
-        if (focus_obj) ui_scroll_into_view(focus_obj, false);
+        if (focus_obj) lv_obj_scroll_to_view(focus_obj, LV_ANIM_OFF);
         lv_obj_update_layout(card);
 
         char phint[160];
@@ -1840,39 +1803,25 @@ void ui_build_modal_control(App *app)
          * over a busy wallpaper without turning the glass opaque. */
         lv_obj_t *lc = ui_rect(panel, right_x, y, right_w, area_bottom - y,
                                12, PAL.card);
-        lv_obj_set_style_bg_opa(lc, 54, 0);
-        lv_obj_set_style_border_width(lc, 1, 0);
-        lv_obj_set_style_border_color(lc, lv_color_hex(PAL.border), 0);
-        lv_obj_set_style_border_opa(lc, 35, 0);
+        lv_obj_set_style_bg_opa(lc, 0, 0);
+        lv_obj_set_style_border_width(lc, 0, 0);
     }
     int count = bt ? app->bt.count : app->wifi.count;
     char section[64];
     if (bt) snprintf(section, sizeof(section), "蓝牙设备  %d", count);
     else snprintf(section, sizeof(section), "可用网络  %d", count);
+    int pane_pad = 8;
+    int pane_top = y + 8;
     ui_label(panel, section, FONT_SM, PAL.text,
-             right_x, y, right_w - 66, section_h);
-    lv_obj_t *refresh = ui_rect(panel, right_x + right_w - 64, y - 2,
-                                64, section_h + 4, 9, PAL.card);
-    lv_obj_set_style_bg_opa(refresh, 0, 0);
-    lv_obj_set_style_border_width(refresh, 1, 0);
-    lv_obj_set_style_border_color(refresh, lv_color_hex(PAL.border), 0);
-    lv_obj_set_style_border_opa(refresh, 90, 0);
-    lv_obj_add_flag(refresh, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(refresh, refresh_clicked, LV_EVENT_CLICKED, app);
-    /* Icon only: the full key hints already live in the bottom bar. */
-    ui_label_center(refresh, LV_SYMBOL_REFRESH, FONT_SM, PAL.text,
-                    0, 1, 64, section_h);
-    /* With no devices in the right pane there is no row to carry the focus
-     * frame; keep it on the refresh button so the pane still shows focus. */
-    if (app->control_col == 1 && count == 0)
-        ui_set_focus_ring(refresh, true, PAL.accent);
+             right_x + pane_pad, pane_top,
+             right_w - pane_pad * 2, section_h);
 
     if (!app->control_expanded) {
         ui_label(panel, "点击左侧的 Wi-Fi 或蓝牙查看扫描设备",
-                 FONT_XS, PAL.text, right_x, y + section_h + 20,
-                 right_w, 40);
+                 FONT_XS, PAL.text, right_x + pane_pad,
+                 pane_top + section_h + 20, right_w - pane_pad * 2, 40);
     } else {
-        int list_y = y + section_h + 6;
+        int list_y = pane_top + section_h + 6;
         int list_h = area_bottom - list_y;
         if (list_h < 28) list_h = 28;
         int row_h = ui_clamp(list_h / 6, 34, 50);
@@ -1906,7 +1855,8 @@ void ui_build_modal_control(App *app)
             ui_button_hint(app, emptybuf, sizeof(emptybuf), empty);
             int empty_h = control_text_height(emptybuf, FONT_XS, right_w - 8);
             if (empty_h < 22) empty_h = 22;
-            ui_label(list, emptybuf, FONT_XS, PAL.text, 2, 6, right_w - 8, empty_h);
+            ui_label(list, emptybuf, FONT_XS, PAL.text,
+                     pane_pad - 4, 6, right_w - pane_pad, empty_h);
         } else if (!bt) {
             int meta_w = compact ? 44 : 80;
             for (int i = 0; i < app->wifi.count; i++) {
@@ -2009,9 +1959,10 @@ void ui_build_modal_control(App *app)
         }
         g_control_list = list;
         lv_obj_update_layout(list);
-        lv_obj_scroll_to_y(list, g_control_list_scroll_y, LV_ANIM_OFF);
+        if (!list_focus_row)
+            lv_obj_scroll_to_y(list, g_control_list_scroll_y, LV_ANIM_OFF);
         lv_obj_update_layout(list);
-        if (list_focus_row) ui_scroll_into_view(list_focus_row, false);
+        if (list_focus_row) lv_obj_scroll_to_view(list_focus_row, LV_ANIM_OFF);
         lv_obj_update_layout(list);
     }
     y = content_h - bottom_h - 2;

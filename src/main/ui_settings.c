@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app.h"
 #include "ui_glass_components.h"
+#include "ui_glass_backdrop.h"
 #include "i18n.h"
 #include "theme.h"
 #include "util.h"
@@ -23,6 +24,7 @@ static void scroll_settled(lv_event_t *e)
 {
     lv_obj_t *obj = lv_event_get_target(e);
     lv_obj_invalidate(obj);
+    backdrop_live_invalidate();
     if (lv_event_get_code(e) == LV_EVENT_SCROLL_END) {
         lv_obj_t *parent = lv_obj_get_parent(obj);
         if (parent) lv_obj_invalidate(parent);
@@ -342,15 +344,21 @@ void ui_build_settings(App *app)
         bool bar = selected && !app->settings_on_rail && !app->menu_bar_focus;
         int rh = rail_rh;
         int rw = L->rail_w - 12;
-        lv_obj_t *row = ui_rect(rail_sc, 6, rail_top + i * (rh + rail_gap), rw, rh,
-                                10, PAL.surface);
+        /* Secondary menu options are plain text on the rail's single glass
+         * panel; they must not draw their own glass boxes. */
+        lv_obj_t *row = ui_rect(rail_sc, 6, rail_top + i * (rh + rail_gap),
+                                rw, rh, 4, PAL.surface);
         lv_obj_set_style_bg_opa(row, 0, 0);
-        lv_obj_set_style_radius(row, 4, 0);
-        /* Current category: blue bar on the left, no frame. */
-        lv_obj_set_style_border_width(row, bar ? 3 : 0, 0);
-        lv_obj_set_style_border_side(row, LV_BORDER_SIDE_LEFT, 0);
-        lv_obj_set_style_border_color(row, lv_color_hex(PAL.accent), 0);
-        lv_obj_set_style_border_opa(row, bar ? 255 : 0, 0);
+        if (bar) {
+            lv_obj_t *mark = lv_obj_create(row);
+            lv_obj_remove_style_all(mark);
+            lv_obj_set_pos(mark, 0, ui_scale_y(6));
+            lv_obj_set_size(mark, ui_scale_x(3), ui_scale_y(rh - 12));
+            lv_obj_set_style_radius(mark, ui_scale_x(2), 0);
+            lv_obj_set_style_bg_color(mark, lv_color_hex(PAL.accent), 0);
+            lv_obj_set_style_bg_opa(mark, LV_OPA_COVER, 0);
+            lv_obj_remove_flag(mark, LV_OBJ_FLAG_CLICKABLE);
+        }
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         lv_font_t *rail_font = rh < 22 ? FONT_XS :
                                (L->w < 600 ? FONT_SM :
@@ -422,7 +430,7 @@ void ui_build_settings(App *app)
                                          sub_line + 2);
     lv_obj_t *divider = ui_rect(panel, inner, header_used - (compact ? 2 : 6),
                                 L->settings_panel_w - inner * 2, 1, 0, PAL.border);
-    lv_obj_set_style_bg_opa(divider, 150, 0);
+    lv_obj_set_style_bg_opa(divider, 205, 0);
 
     int total = 0;
     app_settings_rows(app, &total);
@@ -512,11 +520,12 @@ void ui_build_settings(App *app)
             /* Rows are rounded rectangles, not pills: the focus ring must
              * follow the element shape instead of its height. */
             int rr = ui_clamp(10, 8, 14);
-            lv_obj_t *r = ui_comp_row(list, 0, ry, rw, rh - 4, rr);
-            lv_obj_set_style_bg_opa(r, 58, 0);
-            lv_obj_set_style_shadow_width(r, 10, 0);
-            lv_obj_set_style_shadow_color(r, lv_color_hex(PAL.overlay & 0xFFFFFF), 0);
-            lv_obj_set_style_shadow_opa(r, 25, 0);
+            /* Third-level options are flat text on the content panel's
+             * single glass sheet, like the secondary rail. */
+            lv_obj_t *r = ui_rect(list, 0, ry, rw, rh - 4, rr, PAL.surface);
+            lv_obj_set_style_bg_opa(r, 0, 0);
+            lv_obj_set_style_border_width(r, 0, 0);
+            lv_obj_set_style_shadow_width(r, 0, 0);
             lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
             int value_w = rw * 48 / 100;
             int title_w = rw - value_w - 24;
@@ -648,8 +657,11 @@ void ui_update_settings(App *app)
     for (int i = 0; i < app->ui.settings_row_count; i++) {
         bool sel = !app->settings_on_rail && app->settings_row == i;
         lv_obj_t *row = app->ui.settings_rows[i];
-        lv_obj_set_style_bg_color(row, lv_color_hex(PAL.card), 0);
-        lv_obj_set_style_bg_opa(row, sel ? 58 : 70, 0);
+        lv_obj_set_style_bg_opa(row, 0, 0);
+        lv_obj_set_style_border_width(row, sel ? 3 : 0, 0);
+        lv_obj_set_style_border_side(row, LV_BORDER_SIDE_LEFT, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(PAL.accent), 0);
+        lv_obj_set_style_border_opa(row, sel ? 255 : 0, 0);
         ui_set_focus_ring(row, sel, ui_focus_accent(app->settings_cat * 100 + i));
         if (sel) ui_scroll_into_view(row, true);
     }

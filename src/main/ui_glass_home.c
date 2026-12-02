@@ -1077,6 +1077,19 @@ int ui_glass_home_side_count(void)
     return SIDE_COUNT;
 }
 
+/* Move the menu focus frame immediately without rebuilding the page.  The
+ * controller preview used to call app_goto_screen() on every UP/DOWN, which
+ * rebuilt the whole page before the highlight moved; that read as lag. */
+void ui_glass_home_side_focus(int index)
+{
+    if (!g_app || index < 0 || index >= g_app->ui.desk_side_count) return;
+    lv_obj_t *it = g_app->ui.desk_side[index];
+    if (!it || !lv_obj_is_valid(it)) return;
+    g_side_focus_obj = it;
+    ui_focus_rainbow_animate(it);
+    lv_obj_invalidate(it);
+}
+
 void ui_glass_home_activate_side(App *app, int index)
 {
     if (!app || index < 0 || index >= SIDE_COUNT) return;
@@ -1131,6 +1144,8 @@ static void build_sidebar(void)
              * by the sidebar; HOME reports it itself at the end of its build. */
         }
         lv_obj_add_flag(it, LV_OBJ_FLAG_CLICKABLE);
+        if (g_app->ui.desk_side_count < 8)
+            g_app->ui.desk_side[g_app->ui.desk_side_count++] = it;
         lv_obj_add_event_cb(it, on_side_clicked, LV_EVENT_CLICKED,
                             (void *)(intptr_t)i);
 
@@ -1380,7 +1395,7 @@ static void build_status(Rect r)
 
     /* Status glyphs sit next to a full-height clock label; keep them at a
      * similar optical size (and let them grow with the UI zoom). */
-    int icon_sz = clamp_i((int)lroundf((float)px(H * 0.036f) * FS), 18, 72);
+    int icon_sz = clamp_i((int)lroundf((float)px(H * 0.040f) * FS), 20, 78);
     int gi = clamp_i(px(W * 0.0060f), 2, 10);
     int gg = clamp_i(px(W * 0.0180f), 4, 22);
     int tw_clock = text_width(ROOT, "88:88", F_HDR) + 2;
@@ -1389,9 +1404,10 @@ static void build_status(Rect r)
     bool show_batt_pct = r.w >= 260;
     int tw_batt = show_batt_pct ? text_width(ROOT, batt_s, F_HDR) + 2 : 0;
     int iw = icon_sz + 2;
-    /* The battery glyph reads visually smaller than the round Wi-Fi/BT
-     * icons; give it a small bump so the status cluster feels balanced. */
-    int batt_sz = icon_sz + ui_clamp(icon_sz / 6, 2, 8);
+    /* Status icon scale rule: Wi-Fi / Bluetooth / volume all use icon_sz;
+     * battery is the same baseline plus 16.  Scale the whole cluster only by
+     * changing icon_sz so their relative sizes stay stable. */
+    int batt_sz = icon_sz + 16;
     int batt_iw = batt_sz + 2;
     int tw_vol = text_width(ROOT, "100%", F_HDR) + 2;
     int vol_w = iw + gi + tw_vol;
@@ -1813,22 +1829,20 @@ static void build_action_bar(void)
 
 lv_obj_t *ui_glass_chip(lv_obj_t *parent, int x, int y, int w, int h, bool active)
 {
-    int px = ui_scale_x(x), py = ui_scale_y(y);
-    int pw = ui_scale_x(w), ph = ui_scale_y(h);
-    lv_obj_t *c = glass(parent, px, py, pw, ph, ph / 2, active ? 130 : 92, GLASS_PILL);
-    lv_obj_set_style_border_width(c, 1, 0);
-    lv_obj_set_style_border_color(c, lv_color_hex(active ? PAL.accent : PAL.border), 0);
-    lv_obj_set_style_border_opa(c, active ? 220 : 110, 0);
-    lv_obj_set_style_shadow_width(c, 10, 0);
-    lv_obj_set_style_shadow_color(c, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_shadow_opa(c, 35, 0);
+    /* Every chip/button uses the liquid material, not only the sidebar. */
+    lv_obj_t *c = backdrop_liquid(parent, ui_scale_x(x), ui_scale_y(y),
+                                  ui_scale_x(w), ui_scale_y(h),
+                                  ui_scale_y(h / 2), active);
+    if (!c) return NULL;
+    /* Inactive chips carry only the baked/shader rim.  A flat 1px border on
+     * every side made them read as outlined buttons instead of Dock glass;
+     * the accent border is kept solely as the focus indicator. */
+    lv_obj_set_style_border_width(c, 0, 0);
+    lv_obj_set_style_shadow_width(c, 0, 0);
     if (active) {
         lv_obj_set_style_border_width(c, 2, 0);
         lv_obj_set_style_border_color(c, lv_color_hex(PAL.accent), 0);
         lv_obj_set_style_border_opa(c, 255, 0);
-        lv_obj_set_style_shadow_width(c, 14, 0);
-        lv_obj_set_style_shadow_color(c, lv_color_hex(PAL.accent), 0);
-        lv_obj_set_style_shadow_opa(c, 65, 0);
     }
     return c;
 }

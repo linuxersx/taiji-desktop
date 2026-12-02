@@ -6,6 +6,7 @@
  * the material by hand.
  */
 #include "ui_glass_components.h"
+#include "ui_glass_backdrop.h"
 
 #include "app.h"
 #include "theme.h"
@@ -28,22 +29,9 @@ lv_obj_t *ui_comp_card(lv_obj_t *parent, int x, int y, int w, int h, int radius)
     lv_obj_set_style_bg_color(c, lv_color_hex(PAL.surface), 0);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(c, 0, 0);
-    /* The baked glass is a child image covering the whole card, so a border
-     * on the card itself would be painted underneath it.  Draw the rim as a
-     * child instead: it then renders on top and reaches every edge. */
-    lv_obj_t *rim = lv_obj_create(c);
-    lv_obj_remove_style_all(rim);
-    lv_obj_add_flag(rim, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_remove_flag(rim, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(rim, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_pos(rim, 0, 0);
-    lv_obj_set_size(rim, LV_PCT(100), LV_PCT(100));
-    lv_obj_set_style_bg_opa(rim, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(rim, 1, 0);
-    lv_obj_set_style_border_color(rim, lv_color_hex(PAL.border), 0);
-    lv_obj_set_style_border_opa(rim, 210, 0);
-    lv_obj_set_style_border_width(rim, 1, 0);
-    lv_obj_set_style_radius(rim, lv_obj_get_style_radius(c, 0), 0);
+    /* The baked glass already carries the directional rim (bright top and
+     * sides, darker bottom).  A flat 1px border on top of it made cards read
+     * as outlined rectangles instead of Dock-style slabs. */
     return c;
 }
 
@@ -51,12 +39,11 @@ lv_obj_t *ui_comp_row(lv_obj_t *parent, int x, int y, int w, int h, int radius)
 {
     if (!parent) return NULL;
     if (radius <= 0) radius = 10;
-    lv_obj_t *r = ui_rect(parent, x, y, w, h, radius, PAL.surface);
+    lv_obj_t *r = backdrop_liquid(parent, ui_scale_x(x), ui_scale_y(y),
+                                  ui_scale_x(w), ui_scale_y(h),
+                                  ui_scale_y(radius), false);
     if (!r) return NULL;
-    lv_obj_set_style_bg_opa(r, 60, 0);
-    lv_obj_set_style_border_width(r, 1, 0);
-    lv_obj_set_style_border_color(r, lv_color_hex(PAL.border), 0);
-    lv_obj_set_style_border_opa(r, 80, 0);
+    lv_obj_set_style_border_width(r, 0, 0);
     lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE);
     return r;
@@ -104,7 +91,7 @@ void ui_comp_section(lv_obj_t *parent, const char *text, int x, int y, int w)
     lv_obj_t *l = ui_label(parent, text, FONT_XS, PAL.text3, x, y, w, h);
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
     lv_obj_t *line = ui_rect(parent, x, y + h + 2, w, 1, 0, PAL.border);
-    lv_obj_set_style_bg_opa(line, 90, 0);
+    lv_obj_set_style_bg_opa(line, 180, 0);
 }
 
 void ui_comp_page(struct App *app, const char *title,
@@ -321,7 +308,9 @@ void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
         int lw = (int)((float)w * 0.34f);
         if (lx + lw > w) lw = w - lx - 8;
         if (lw > 20)
-            phys_label(bar, c->left, FONT_SM, PAL.text2, lx, 0, lw, h,
+            /* Chrome labels sit on the dark slab; use the primary light
+             * foreground so they never lose contrast against the backdrop. */
+            phys_label(bar, c->left, FONT_SM, PAL.text, lx, 0, lw, h,
                        LV_TEXT_ALIGN_LEFT);
     }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app.h"
 #include "ui_glass_components.h"
+#include "ui_glass_backdrop.h"
 #include "i18n.h"
 #include "desktop.h"
 #include "mirror.h"
@@ -591,16 +592,20 @@ static lv_obj_t *side_row(App *app, lv_obj_t *panel, int x, int y, int w, int h,
     bool active = settings ? app->store_settings :
                   (!app->store_settings && app->store_category == view);
     bool focused = app->store_on_sidebar && app->store_side_focus == side_idx;
-    lv_obj_t *row = ui_rect(panel, x, y, w, h, 10,
-                            PAL.surface);
+    /* Secondary menu options stay flat text on the rail's single glass
+     * panel; no per-option glass boxes. */
+    lv_obj_t *row = ui_rect(panel, x, y, w, h, 4, PAL.surface);
     lv_obj_set_style_bg_opa(row, 0, 0);
-    lv_obj_set_style_radius(row, 4, 0);
-    /* Active category: blue bar on the left. */
-    lv_obj_set_style_border_width(row,
-        (active && !app->store_on_sidebar && !app->menu_bar_focus) ? 3 : 0, 0);
-    lv_obj_set_style_border_side(row, LV_BORDER_SIDE_LEFT, 0);
-    lv_obj_set_style_border_color(row, lv_color_hex(PAL.accent), 0);
-    lv_obj_set_style_border_opa(row, active ? 255 : 0, 0);
+    if (active && !app->store_on_sidebar && !app->menu_bar_focus) {
+        lv_obj_t *mark = lv_obj_create(row);
+        lv_obj_remove_style_all(mark);
+        lv_obj_set_pos(mark, 0, ui_scale_y(6));
+        lv_obj_set_size(mark, ui_scale_x(3), ui_scale_y(h - 12));
+        lv_obj_set_style_radius(mark, ui_scale_x(2), 0);
+        lv_obj_set_style_bg_color(mark, lv_color_hex(PAL.accent), 0);
+        lv_obj_set_style_bg_opa(mark, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(mark, LV_OBJ_FLAG_CLICKABLE);
+    }
     lv_font_t *font = h < 22 ? FONT_XS :
                       (app->layout.w < 600 ? FONT_SM : FONT_MD);
     int line = ui_unscale_y(lv_font_get_line_height(font));
@@ -697,10 +702,12 @@ static void build_store_row(App *app, lv_obj_t *list, int idx, int y, int w, int
     bool sel = !app->store_on_sidebar && app->store_focus == idx;
     lv_obj_t *row = ui_rect(list, 0, y, w, h - 4, 10,
                             PAL.surface);
-    lv_obj_set_style_bg_opa(row, sel ? 34 : 70, 0);
-    lv_obj_set_style_border_width(row, sel ? 1 : 0, 0);
-    lv_obj_set_style_border_color(row, lv_color_hex(PAL.border), 0);
-    lv_obj_set_style_border_opa(row, 170, 0);
+    /* Third-level option: flat on the list panel, no glass box. */
+    lv_obj_set_style_bg_opa(row, 0, 0);
+    lv_obj_set_style_border_width(row, sel ? 3 : 0, 0);
+    lv_obj_set_style_border_side(row, LV_BORDER_SIDE_LEFT, 0);
+    lv_obj_set_style_border_color(row, lv_color_hex(PAL.accent), 0);
+    lv_obj_set_style_border_opa(row, sel ? 255 : 0, 0);
     int icon = h - 18;
     if (icon > 40) icon = 40;
     int iy = (h - icon) / 2;

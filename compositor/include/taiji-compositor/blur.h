@@ -18,6 +18,8 @@ void taiji_blur_init(struct taiji_server *server);
 /* Optional early call right after the renderer is created, while the GLES
  * context is still current. */
 void taiji_blur_gpu_init(struct taiji_server *server);
+/* True when the GPU liquid-glass material compiled and is usable. */
+bool taiji_blur_gpu_ready(void);
 void taiji_blur_fini(struct taiji_server *server);
 
 /* Ask for a new snapshot for the output that owns this layer surface. */

@@ -128,6 +128,8 @@ add_executable(taiji
   src/main/system_status.c
   src/main/system_volume.c
   src/main/audio_graph.c
+  src/main/glass_backend.c
+  src/main/glass_gpu.c
   src/main/system_brightness.c
   src/main/perf.c
   src/main/gpu.c

@@ -8,6 +8,7 @@ static bool g_embed_compact = false;
 bool ui_embedded_compact(void) { return g_embed_compact; }
 #include "i18n.h"
 #include "theme.h"
+#include "glass_backend.h"
 #include "ui_glass_backdrop.h"
 #include "ui_glass_art.h"
 #include "ui_glass_components.h"
@@ -108,9 +109,182 @@ lv_obj_t *ui_obj(lv_obj_t *parent, int x, int y, int w, int h, int radius, uint3
     return o;
 }
 
+/* Deferred glassification.
+ *
+ * ui_rect() is also used for invisible hit areas, separators and wrappers that
+ * callers make transparent right after creation.  Glass cannot be attached at
+ * construction time: doing that turned every hit rect into an extra glass
+ * layer (the stray boxes) and left black backgrounds on transparent hit
+ * areas.  Queue the visible candidates and decide after the page is built,
+ * when the final background opacity/style is known. */
+typedef struct PendingGlass {
+    lv_obj_t *obj;
+    struct PendingGlass *next;
+} PendingGlass;
+static PendingGlass *g_pending_glass;
+static lv_timer_t *g_glass_timer;
+
+void ui_glassify_pending(void);
+
+/* ui_rect objects can be deleted before the deferred pass runs (page rebuilds,
+ * modal teardown, grid refresh).  Never keep a raw pointer alive without
+ * knowing: on delete, clear the node so the pass skips it instead of calling
+ * lv_obj_is_valid() on freed memory. */
+static void pending_glass_deleted(lv_event_t *e)
+{
+    PendingGlass *p = lv_event_get_user_data(e);
+    if (p) p->obj = NULL;
+}
+
+static void glass_timer_cb(lv_timer_t *t)
+{
+    if (t == g_glass_timer) g_glass_timer = NULL;
+    lv_timer_delete(t);
+    ui_glassify_pending();
+}
+
+static void queue_glass(lv_obj_t *o, int w, int h, int radius, uint32_t color)
+{
+    if (!o || color == 0x000000u || radius <= 0 || w < 12 || h < 12 ||
+        w > 1500 || h > 800) {
+        return;
+    }
+    PendingGlass *p = malloc(sizeof(*p));
+    if (!p) return;
+    p->obj = o;
+    p->next = g_pending_glass;
+    g_pending_glass = p;
+    lv_obj_add_event_cb(o, pending_glass_deleted, LV_EVENT_DELETE, p);
+    if (!g_glass_timer) {
+        g_glass_timer = lv_timer_create(glass_timer_cb, 20, NULL);
+        if (g_glass_timer) lv_timer_set_repeat_count(g_glass_timer, 1);
+    }
+}
+
+void ui_glassify_pending(void)
+{
+    if (!g_pending_glass) return;
+    int qn = 0;
+    for (PendingGlass *q = g_pending_glass; q; q = q->next) qn++;
+    PendingGlass *list = g_pending_glass;
+    g_pending_glass = NULL;
+    lv_obj_t *scr = lv_screen_active();
+    int sw = scr ? lv_obj_get_width(scr) : 0;
+    int sh = scr ? lv_obj_get_height(scr) : 0;
+    if (scr) lv_obj_update_layout(scr);
+    int made = 0;
+    while (list) {
+        PendingGlass *next = list->next;
+        PendingGlass *p = list;
+        lv_obj_t *o = p->obj;
+        list = next;
+        if (!o) { free(p); continue; }
+        bool ok = true;
+        if (!lv_obj_is_valid(o)) ok = false;
+        if (ok && lv_obj_has_flag(o, LV_OBJ_FLAG_USER_1)) ok = false;
+        if (ok && lv_obj_get_style_bg_opa(o, 0) == LV_OPA_TRANSP) ok = false;
+        int w = ok ? lv_obj_get_width(o) : 0;
+        int h = ok ? lv_obj_get_height(o) : 0;
+        if (ok && (w < 12 || h < 12)) ok = false;
+        /* Never turn a full-screen dim/overlay into a giant lens. */
+        if (ok && sw > 0 && sh > 0 && w >= sw * 9 / 10 && h >= sh * 9 / 10)
+            ok = false;
+        int radius = ok ? lv_obj_get_style_radius(o, 0) : 0;
+        if (ok && radius > 0) {
+            lv_obj_add_flag(o, LV_OBJ_FLAG_USER_1);
+            lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
+            lv_obj_t *g = backdrop_liquid(o, 0, 0, w, h, radius, false);
+            if (g) {
+                made++;
+                lv_obj_add_flag(g, LV_OBJ_FLAG_IGNORE_LAYOUT);
+                lv_obj_remove_flag(g, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_remove_flag(g, LV_OBJ_FLAG_SCROLLABLE);
+                lv_obj_move_to_index(g, 0);
+                /* Draw the parent rim as a separate foreground child.  The
+                 * parent border is hidden under the glass image, and the
+                 * shader rim only lights the top/sides, which left rows with
+                 * a missing bottom/right border. */
+                int bw = lv_obj_get_style_border_width(o, 0);
+                if (bw > 0) {
+                    /* Use a neutral rim, not the blue border_focus colour;
+                     * the latter produced a faint blue halo around cards. */
+                    lv_color_t bcol = lv_color_hex(
+                        PAL.is_light ? 0xFF60708A : 0xFFE4EAF2);
+                    lv_opa_t bopa = lv_obj_get_style_border_opa(o, 0);
+                    if (bopa < 170) bopa = 170;
+                    lv_obj_t *rim = lv_obj_create(o);
+                    lv_obj_remove_style_all(rim);
+                    lv_obj_add_flag(rim, LV_OBJ_FLAG_IGNORE_LAYOUT);
+                    lv_obj_remove_flag(rim, LV_OBJ_FLAG_CLICKABLE);
+                    lv_obj_remove_flag(rim, LV_OBJ_FLAG_SCROLLABLE);
+                    lv_obj_set_pos(rim, 1, 1);
+                    lv_obj_set_size(rim, w - 2, h - 2);
+                    lv_obj_set_style_bg_opa(rim, LV_OPA_TRANSP, 0);
+                    lv_obj_set_style_radius(rim, radius, 0);
+                    lv_obj_set_style_border_width(rim, bw, 0);
+                    lv_obj_set_style_border_side(rim, LV_BORDER_SIDE_FULL, 0);
+                    lv_obj_set_style_border_color(rim, bcol, 0);
+                    lv_obj_set_style_border_opa(rim, bopa, 0);
+                    lv_obj_move_foreground(rim);
+                    /* Remove the parent's faint halo outside the glass. */
+                    lv_obj_set_style_border_width(o, 0, 0);
+                }
+            } else {
+                lv_obj_remove_flag(o, LV_OBJ_FLAG_USER_1);
+            }
+        }
+        if (lv_obj_is_valid(o))
+            lv_obj_remove_event_cb_with_user_data(o, pending_glass_deleted, p);
+        free(p);
+    }
+    if (getenv("TAIJI_PROFILE_BUILD"))
+        fprintf(stderr, "[glassq] queued=%d made=%d\n", qn, made);
+}
+
+void ui_add_rim_overlay(lv_obj_t *obj)
+{
+    if (!obj || !lv_obj_is_valid(obj)) return;
+    int w = lv_obj_get_width(obj);
+    int h = lv_obj_get_height(obj);
+    if (w < 8 || h < 8) return;
+    int r = lv_obj_get_style_radius(obj, 0);
+    lv_obj_t *rim = lv_obj_create(obj);
+    lv_obj_remove_style_all(rim);
+    lv_obj_add_flag(rim, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_remove_flag(rim, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(rim, 1, 1);
+    lv_obj_set_size(rim, w - 2, h - 2);
+    lv_obj_set_style_bg_opa(rim, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_radius(rim, r, 0);
+    lv_obj_set_style_border_width(rim, 1, 0);
+    lv_obj_set_style_border_side(rim, LV_BORDER_SIDE_FULL, 0);
+    lv_obj_set_style_border_color(rim,
+        lv_color_hex(PAL.is_light ? 0xFF60708A : 0xFFE4EAF2), 0);
+    lv_obj_set_style_border_opa(rim, 190, 0);
+    lv_obj_move_foreground(rim);
+}
+
+uint32_t ui_divider_color(void)
+{
+    uint32_t c = PAL.border;
+    if (PAL.is_light) return c;
+    int r = (int)((c >> 16) & 0xFF);
+    int g = (int)((c >> 8) & 0xFF);
+    int b = (int)(c & 0xFF);
+    r += (255 - r) * 32 / 100;
+    g += (255 - g) * 32 / 100;
+    b += (255 - b) * 32 / 100;
+    return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
 lv_obj_t *ui_rect(lv_obj_t *parent, int x, int y, int w, int h, int radius, uint32_t color)
 {
-    return ui_obj(parent, x, y, w, h, radius, color);
+    /* Every 1px separator uses the same brighter neutral line colour. */
+    if ((h <= 1 || w <= 1) && color == PAL.border)
+        color = ui_divider_color();
+    lv_obj_t *o = ui_obj(parent, x, y, w, h, radius, color);
+    if (o) queue_glass(o, w, h, radius, color);
+    return o;
 }
 
 lv_obj_t *ui_gradient(lv_obj_t *parent, int x, int y, int w, int h, int radius,
@@ -340,6 +514,7 @@ static void scrollbar_fade_scroll(lv_event_t *e)
     if (!f || !f->obj) return;
     f->last_scroll = lv_tick_get();
     lv_obj_set_style_bg_opa(f->obj, 120, LV_PART_SCROLLBAR);
+    backdrop_live_invalidate();
 }
 
 void ui_scrollbar_style(lv_obj_t *obj)
@@ -394,7 +569,7 @@ void ui_scroll_into_view(lv_obj_t *obj, bool allow_anim)
     lv_obj_update_layout(obj);
     lv_area_t oa, pa;
     lv_obj_get_coords(obj, &oa);
-    lv_obj_get_content_coords(parent, &pa);
+    lv_obj_get_coords(parent, &pa);
     if (oa.x1 >= pa.x1 && oa.x2 <= pa.x2 &&
         oa.y1 >= pa.y1 && oa.y2 <= pa.y2)
         return;
@@ -1685,6 +1860,17 @@ static Screen g_last_built_screen = (Screen)-1;
  * show through as ghosted/faded cards.  One full redraw per switch is cheap. */
 static void ui_finish_build(App *app)
 {
+    int64_t t0 = lv_tick_get();
+    ui_glassify_pending();
+    int64_t t1 = lv_tick_get();
+    /* Render the new chrome now, before the page is presented.  Deferring the
+     * first GPU pass made a fresh page show its baked fallback for a moment,
+     * which read as a flash back to the old style. */
+    backdrop_live_flush();
+    int64_t t2 = lv_tick_get();
+    if (getenv("TAIJI_PROFILE_BUILD"))
+        fprintf(stderr, "[perf] finish glass=%lldms flush=%lldms\n",
+                (long long)(t1 - t0), (long long)(t2 - t1));
     g_ui_building = false;
     if (!app) return;
     if (app->screen != g_last_built_screen) {
@@ -1704,6 +1890,7 @@ void ui_build(App *app)
     if (app->oobe && app->ui.oobe_content)
         app->oobe_content_scroll = lv_obj_get_scroll_y(app->ui.oobe_content);
     g_ui_building = true;
+    int64_t p0 = lv_tick_get();
     if (app->ui.modal) {
         app->modal = MODAL_NONE;
         app->modal_closing = false;
@@ -1733,6 +1920,7 @@ void ui_build(App *app)
     g_volume_percent = NULL;
     g_toast_obj = NULL;
     ui_layout_update(app);
+    int64_t p1 = lv_tick_get();
 
     lv_obj_t *root = lv_obj_create(scr);
     lv_obj_remove_style_all(root);
@@ -1743,6 +1931,7 @@ void ui_build(App *app)
     lv_obj_remove_flag(root, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_event_cb(root, ui_root_gesture, LV_EVENT_GESTURE, app);
     app->ui.root = root;
+    int64_t p2 = lv_tick_get();
 
     /* A full rebuild recreates every widget: drop cached OOBE clock labels so
      * the periodic tick never touches freed objects. */
@@ -1826,8 +2015,14 @@ void ui_build(App *app)
 
     /* Persistent bottom bar: drawn on the root at the home bar's slot so it
      * stays put whatever page is showing. */
+    int64_t p3 = lv_tick_get();
     if (app->screen != SCREEN_HOME) ui_draw_bottom_bar(app);
     if (app->screen == SCREEN_GALLERY) gallery_raise_overlays();
+    int64_t p4 = lv_tick_get();
+    if (getenv("TAIJI_PROFILE_BUILD"))
+        fprintf(stderr, "[perf] ui clean=%lld layout=%lld root=%lld build=%lld bar=%lldms\n",
+                (long long)(p1-p0), (long long)(p1-p0), (long long)(p2-p1),
+                (long long)(p3-p2), (long long)(p4-p3));
     if (app->modal != MODAL_NONE) ui_build_modal(app);
     if (app->toast_text[0] && app->toast_until > lv_tick_get()) {
         ui_toast(app, app->toast_text);
@@ -2196,6 +2391,32 @@ void ui_update_status(App *app)
     }
 }
 
+static bool focus_obj_visible_in_clip(lv_obj_t *o)
+{
+    if (!o || !lv_obj_is_valid(o) || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN))
+        return false;
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    lv_obj_t *scr = lv_screen_active();
+    if (scr) {
+        lv_area_t sa;
+        lv_obj_get_coords(scr, &sa);
+        if (a.x1 < sa.x1 || a.y1 < sa.y1 || a.x2 > sa.x2 || a.y2 > sa.y2)
+            return false;
+    }
+    lv_obj_t *p = lv_obj_get_parent(o);
+    while (p) {
+        if (!lv_obj_has_flag(p, LV_OBJ_FLAG_OVERFLOW_VISIBLE)) {
+            lv_area_t pa;
+            lv_obj_get_coords(p, &pa);
+            if (a.x1 < pa.x1 || a.y1 < pa.y1 || a.x2 > pa.x2 || a.y2 > pa.y2)
+                return false;
+        }
+        p = lv_obj_get_parent(p);
+    }
+    return true;
+}
+
 void ui_tick(App *app)
 {
     {
@@ -2231,7 +2452,7 @@ void ui_tick(App *app)
         /* A modal/popup owns the screen; the rainbow focus frame is painted
          * by the backend presenter above the app surface, so it would cut
          * across the dialog.  Hide it while any modal is open. */
-        if (g_focus_obj && lv_obj_is_valid(g_focus_obj)) {
+        if (g_focus_obj && focus_obj_visible_in_clip(g_focus_obj)) {
             lv_area_t a;
             lv_obj_get_coords(g_focus_obj, &a);
             if (a.x2 > a.x1 + 4 && a.y2 > a.y1 + 4)
@@ -2432,7 +2653,17 @@ void ui_build_modal(App *app)
      * can be restored when the dialog is dismissed. */
     if (app->ui.modal == NULL) g_modal_return_focus = g_focus_obj;
     g_focus_obj = NULL;
-    if (app->ui.modal == NULL) ui_glass_snapshot_begin();
+    if (app->ui.modal == NULL) {
+        if (glass_backend_active() == GLASS_BACKEND_GPU_LIQUID) {
+            /* Chrome live glass owns the page snapshot.  Modal/control-centre
+             * panels are baked material and must sample the wallpaper, not the
+             * page text underneath: drop the live snapshot before the panel is
+             * created (the next live tick recaptures it). */
+            ui_glass_snapshot_clear();
+        } else {
+            ui_glass_snapshot_begin();
+        }
+    }
     ui_close_modal_visual(app);
     UiLayout *L = &app->layout;
     g_sx = 1.0f;
@@ -2488,6 +2719,12 @@ void ui_build_modal(App *app)
     g_sy = 1.0f;
     if (app->modal == MODAL_TEXT || app->modal == MODAL_SEARCH)
         ui_ime_show(app);
+    /* Modal builders are often called outside ui_build(); process the
+     * deferred glass queue here so control-centre rows/cards do not stay as
+     * flat dark-blue rectangles next to liquid-glass siblings. */
+    if (app->ui.modal_panel) ui_add_rim_overlay(app->ui.modal_panel);
+    ui_glassify_pending();
+    backdrop_live_flush();
     if (app->modal != MODAL_CONTROL) ui_fade_in_modal(app);
 }
 

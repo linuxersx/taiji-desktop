@@ -283,7 +283,7 @@ static void oobe_timezone(App *app, lv_obj_t *parent, int x, int w, int y,
     int head_h = ui_clamp(h * 40 / 100, 96, 150);
     lv_obj_t *divider = ui_rect(card, 16, head_h - 8, rw - 32, 1, 0,
                                 PAL.border);
-    lv_obj_set_style_bg_opa(divider, 90, 0);
+    lv_obj_set_style_bg_opa(divider, 180, 0);
 
     int rows = OOBE_WORLD_COUNT;
     int avail = h - head_h - 8;

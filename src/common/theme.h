@@ -29,7 +29,7 @@ typedef struct {
 
 /* Data-driven glass recipe. All values are used by the desktop backdrop. */
 typedef struct {
-    int blur_px;        /* downsample / blur radius */
+    float blur_px;      /* downsample / blur radius (sub-pixel allowed) */
     float saturate;     /* colour boost */
     float fill_white;   /* milkiness 0..1 (light presets) */
     float rim_light;    /* top-left specular rim */

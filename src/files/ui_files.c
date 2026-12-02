@@ -2575,7 +2575,7 @@ static void files_build_sidebar(App *app, int x, int y, int w, int h, bool overl
             if (e->kind == FILE_LOC_DEVICE) group = e->removable ? 2 : 1;
             if (loc_group >= 0 && group != loc_group) {
                 lv_obj_t *divider = ui_rect(rail_sc, 14, cy + 2, w - 28, 1, 0, PAL.border);
-                lv_obj_set_style_bg_opa(divider, 150, 0);
+                lv_obj_set_style_bg_opa(divider, 205, 0);
                 cy += 8;
             }
             loc_group = group;
@@ -3462,11 +3462,11 @@ void ui_build_files(App *app)
     app->ui.files_row_count = 0;
     for (int i = 0; i < files_nav_count(app); i++) {
         FsEntry *it = &app->files_list.items[i];
-        lv_obj_t *r = ui_comp_row(list, 0, i * (row_h + gap_row), row_w, row_h, 10);
-        lv_obj_set_style_bg_opa(r, 78, 0);
-        lv_obj_set_style_border_width(r, 1, 0);
-        lv_obj_set_style_border_color(r, lv_color_hex(PAL.border), 0);
-        lv_obj_set_style_border_opa(r, 80, 0);
+        lv_obj_t *r = ui_rect(list, 0, i * (row_h + gap_row),
+                              row_w, row_h, 10, PAL.surface);
+        /* Third-level file entries are flat on the list's glass panel. */
+        lv_obj_set_style_bg_opa(r, 0, 0);
+        lv_obj_set_style_border_width(r, 0, 0);
         lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
         ui_label_center(r, it->is_dir ? LV_SYMBOL_DIRECTORY : LV_SYMBOL_FILE,
                         row_h >= 40 ? FONT_MD : FONT_SM,
@@ -3578,14 +3578,11 @@ void ui_update_files(App *app)
         lv_obj_t *r = app->ui.files_rows[i];
         if (!r) continue;
         bool marked = app->files_marked && i < app->files_list.count && app->files_marked[i];
-        lv_obj_set_style_bg_color(r, lv_color_hex(PAL.card), 0);
-        lv_obj_set_style_bg_opa(r, 45, 0);
-        /* Focus is the presenter ring only: the row keeps a neutral rim. */
+        lv_obj_set_style_bg_opa(r, 0, 0);
+        /* Focus is the presenter ring only: no per-row glass frame. */
         lv_obj_set_style_outline_width(r, 0, 0);
         lv_obj_set_style_shadow_width(r, 0, 0);
-        lv_obj_set_style_border_width(r, 1, 0);
-        lv_obj_set_style_border_color(r, lv_color_hex(PAL.border), 0);
-        lv_obj_set_style_border_opa(r, 70, 0);
+        lv_obj_set_style_border_width(r, 0, 0);
         lv_obj_t *star = app->ui.files_marks[i];
         if (star) {
             if (marked) lv_obj_clear_flag(star, LV_OBJ_FLAG_HIDDEN);

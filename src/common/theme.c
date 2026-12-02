@@ -23,8 +23,8 @@ static int g_theme_count;
 
 static GlassStyle default_glass(void)
 {
-    GlassStyle g = {4, 1.15f, 0.095f, 0.62f, 0.42f, 0.40f, 0.18f, 0.34f,
-                    1, 0.75f, 1.0f};
+    GlassStyle g = {0.5f, 1.12f, 0.025f, 0.80f, 0.30f, 0.06f, 0.12f, 0.0f,
+                    1, 0.0f, 1.0f};
     return g;
 }
 
@@ -59,56 +59,56 @@ static GlassStyle builtin_glass(int index)
     GlassStyle g = default_glass();
     switch (index) {
     case 0: /* Deep Space */
-        g.blur_px = 4;
+        g.blur_px = 0.5f;
         g.blur_passes = 1;
-        g.saturate = 1.18f;
-        g.fill_white = 0.095f;
-        g.white_wash = 0.75f;
+        g.saturate = 1.12f;
+        g.fill_white = 0.012f;
+        g.white_wash = 0.0f;
         g.rim_light = 0.62f;
-        g.rim_dark = 0.42f;
-        g.inner_shadow = 0.40f;
-        g.specular = 0.18f;
+        g.rim_dark = 0.30f;
+        g.inner_shadow = 0.03f;
+        g.specular = 0.04f;
         g.lens = 1.0f;
-        g.shadow = 0.34f;
+        g.shadow = 0.0f;
         break;
     case 1: /* Paper White */
-        g.blur_px = 4;
+        g.blur_px = 0.5f;
         g.blur_passes = 1;
         g.saturate = 1.05f;
-        g.fill_white = 0.085f;
-        g.white_wash = 0.80f;
-        g.rim_light = 0.50f;
-        g.rim_dark = 0.16f;
-        g.inner_shadow = 0.22f;
-        g.specular = 0.10f;
+        g.fill_white = 0.070f;
+        g.white_wash = 0.55f;
+        g.rim_light = 0.56f;
+        g.rim_dark = 0.14f;
+        g.inner_shadow = 0.03f;
+        g.specular = 0.08f;
         g.lens = 0.60f;
-        g.shadow = 0.14f;
+        g.shadow = 0.0f;
         break;
     case 2: /* Sunset */
-        g.blur_px = 4;
+        g.blur_px = 0.5f;
         g.blur_passes = 1;
-        g.saturate = 1.35f;
-        g.fill_white = 0.075f;
-        g.white_wash = 0.35f;
-        g.rim_light = 0.72f;
-        g.rim_dark = 0.50f;
-        g.inner_shadow = 0.46f;
-        g.specular = 0.24f;
+        g.saturate = 1.22f;
+        g.fill_white = 0.030f;
+        g.white_wash = 0.06f;
+        g.rim_light = 0.62f;
+        g.rim_dark = 0.32f;
+        g.inner_shadow = 0.07f;
+        g.specular = 0.16f;
         g.lens = 1.15f;
-        g.shadow = 0.40f;
+        g.shadow = 0.0f;
         break;
     case 3: /* Forest */
-        g.blur_px = 4;
+        g.blur_px = 0.5f;
         g.blur_passes = 1;
         g.saturate = 1.10f;
-        g.fill_white = 0.090f;
-        g.white_wash = 0.28f;
-        g.rim_light = 0.52f;
-        g.rim_dark = 0.36f;
-        g.inner_shadow = 0.34f;
-        g.specular = 0.14f;
+        g.fill_white = 0.025f;
+        g.white_wash = 0.04f;
+        g.rim_light = 0.76f;
+        g.rim_dark = 0.28f;
+        g.inner_shadow = 0.03f;
+        g.specular = 0.04f;
         g.lens = 0.85f;
-        g.shadow = 0.26f;
+        g.shadow = 0.0f;
         break;
     default:
         break;
@@ -330,7 +330,7 @@ static bool parse_theme_file(const char *path, ThemeStyle *out)
             else if (strcmp(key, "overlay") == 0) t.palette.overlay = parse_color(val, t.palette.overlay);
             else if (strcmp(key, "is_light") == 0) t.palette.is_light = atoi(val) != 0;
         } else if (strcmp(section, "glass") == 0) {
-            if (strcmp(key, "blur_px") == 0) t.glass.blur_px = atoi(val);
+            if (strcmp(key, "blur_px") == 0) t.glass.blur_px = strtof(val, NULL);
             else if (strcmp(key, "saturate") == 0) t.glass.saturate = strtof(val, NULL);
             else if (strcmp(key, "fill_white") == 0) t.glass.fill_white = strtof(val, NULL);
             else if (strcmp(key, "rim_light") == 0) t.glass.rim_light = strtof(val, NULL);

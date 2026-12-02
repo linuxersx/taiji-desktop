@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <stdarg.h>
 #include "app.h"
+#include "glass_backend.h"
 #include "ui_glass_backdrop.h"
 #include "external_osk.h"
 #include "editor.h"
@@ -441,11 +442,16 @@ static void clamp_after_scan(App *app)
 
 void app_rebuild(App *app)
 {
+    int64_t t0 = lv_tick_get();
     app_filter_apps(app);
     clamp_after_scan(app);
     ui_build(app);
     lv_obj_invalidate(lv_screen_active());
     app->dirty = false;
+    int64_t ms = lv_tick_get() - t0;
+    if (getenv("TAIJI_PROFILE_BUILD") && ms > 30)
+        fprintf(stderr, "[perf] rebuild screen=%d %lldms\n",
+                (int)app->screen, (long long)ms);
 }
 
 static int app_theme_preset(const App *app)
@@ -546,6 +552,8 @@ static void app_enter_content(App *app)
     }
 }
 
+static bool g_side_preview_active;
+
 void app_goto_screen(App *app, Screen screen)
 {
     if (app->modal != MODAL_NONE) {
@@ -600,7 +608,11 @@ void app_goto_screen(App *app, Screen screen)
         app->store_on_sidebar = true;
         app->store_view_row = 0;
     } else if (screen == SCREEN_FILES) {
-        app_files_enter(app);
+        /* Previewing the rail must not block on a filesystem/mount rescan
+         * every step.  The cached listing is good enough for the preview;
+         * opening the page or pressing refresh reloads it. */
+        if (!g_side_preview_active || !app->files_loaded)
+            app_files_enter(app);
         app->files_on_sidebar = true;
     } else if (screen == SCREEN_SETTINGS) {
         app->settings_on_rail = true;
@@ -5133,12 +5145,14 @@ static void modal_input(App *app, InputAction action, const char *text)
                             else if (app->adv_focus >= adv_count) app->adv_focus = adv_count - 1;
                         }
                     } else {
-                        app->power_row = (app->power_row + step + 5) % 5;
+                        int next = app->power_row + step;
+                        if (next < 0) next = 0;
+                        if (next > 4) next = 4;
+                        if (next == 1 && !has_gpu)
+                            next = step > 0 ? 2 : 0;
+                        app->power_row = next;
                         if (app->power_row == 0) app->power_module = 0;
-                        if (app->power_row == 1) {
-                            if (!has_gpu) app->power_row = 0;
-                            else app->power_module = 1;
-                        }
+                        if (app->power_row == 1) app->power_module = 1;
                         if (app->power_row == 4 && app->power_adv_open)
                             app->adv_focus = -1;
                     }
@@ -5689,6 +5703,48 @@ static void desk_refresh(App *app)
     app_rebuild(app);
 }
 
+/* Controller menu preview.
+ *
+ * UP/DOWN used to call app_goto_screen() synchronously, rebuilding the whole
+ * page before the focus frame moved.  Move the frame first, then switch the
+ * preview page once the user stops moving.  A/RIGHT commits immediately. */
+static lv_timer_t *g_side_preview_timer;
+static App *g_side_preview_app;
+static int g_side_preview_index;
+
+static void side_preview_done(lv_timer_t *t)
+{
+    (void)t;
+    g_side_preview_timer = NULL;
+    App *app = g_side_preview_app;
+    int idx = g_side_preview_index;
+    if (!app || !app->desk_on_side || !app->menu_bar_focus) return;
+    g_side_preview_active = true;
+    if (idx == 0) app_goto_screen(app, SCREEN_HOME);
+    else ui_glass_home_activate_side(app, idx);
+    g_side_preview_active = false;
+}
+
+static void side_preview_cancel(void)
+{
+    if (!g_side_preview_timer) return;
+    lv_timer_delete(g_side_preview_timer);
+    g_side_preview_timer = NULL;
+}
+
+static void side_preview_schedule(App *app, int idx)
+{
+    g_side_preview_app = app;
+    g_side_preview_index = idx;
+    if (!g_side_preview_timer) {
+        g_side_preview_timer = lv_timer_create(side_preview_done, 35, NULL);
+    } else {
+        lv_timer_reset(g_side_preview_timer);
+    }
+    if (g_side_preview_timer)
+        lv_timer_set_repeat_count(g_side_preview_timer, 1);
+}
+
 static void input_home(App *app, InputAction action)
 {
     UiLayout *L = &app->layout;
@@ -5726,25 +5782,22 @@ static void input_home(App *app, InputAction action)
         if (action == IN_UP || action == IN_DOWN) {
             app->desk_side = (app->desk_side + (action == IN_UP ? sides - 1 : 1)) % sides;
             audio_play(SND_NAV);
-            /* Preview: moving through the main menu opens that page right
-             * away, matching the settings/store/file rails. */
-            if (app->desk_side == 0) {
-                desk_refresh(app);
-            } else {
-                ui_glass_home_activate_side(app, app->desk_side);
-            }
-            /* Preview only: the frame stays on the menu entry so more UP/DOWN
-             * keeps switching pages; RIGHT / A enters the page. */
+            /* Highlight moves now; the page preview follows after the user
+             * stops tapping instead of blocking every step on a full rebuild. */
+            ui_glass_home_side_focus(app->desk_side);
+            side_preview_schedule(app, app->desk_side);
             app->menu_bar_focus = true;
             return;
         }
         if (action == IN_RIGHT) {
+            side_preview_cancel();
             app->desk_on_side = false;
             audio_play(SND_NAV);
             desk_refresh(app);
             return;
         }
         if (action == IN_CONFIRM || action == IN_A) {
+            side_preview_cancel();
             if (app->desk_side == 0) {
                 app->desk_on_side = false;
                 audio_play(SND_ENTER);
@@ -5756,6 +5809,7 @@ static void input_home(App *app, InputAction action)
             return;
         }
         if (action == IN_CANCEL || action == IN_B) {
+            side_preview_cancel();
             app->desk_on_side = false;
             audio_play(SND_BACK);
             desk_refresh(app);
@@ -6467,7 +6521,7 @@ static void app_input_nav(App *app, InputAction action)
         ui_update_nav_focus(app);
         audio_play(SND_NAV);
     } else if (action == IN_UP) {
-        /* 上键不再进入状态栏：状态栏只从最右侧导航项按右进入。 */
+        /* Controller navigation never enters the top-right status cluster. */
         app->nav_on_bar = false;
         app->status_on_bar = false;
         ui_update_nav_focus(app);
@@ -6702,19 +6756,21 @@ void app_input(App *app, InputAction action, const char *text)
             app->desk_side = (app->desk_side + (action == IN_UP ? sides - 1 : 1)) % sides;
             app->desk_on_side = true;
             audio_play(SND_NAV);
-            if (app->desk_side == 0) app_goto_screen(app, SCREEN_HOME);
-            else ui_glass_home_activate_side(app, app->desk_side);
+            ui_glass_home_side_focus(app->desk_side);
+            side_preview_schedule(app, app->desk_side);
             /* Stay in the menu while previewing: UP/DOWN keeps switching
              * pages, RIGHT or A enters the page content. */
             app->menu_bar_focus = true;
             return;
         }
         if (action == IN_RIGHT) {
+            side_preview_cancel();
             app->menu_bar_focus = false;
             audio_play(SND_NAV);
             app_enter_content(app);
             return;
         } else if (action == IN_CONFIRM || action == IN_A) {
+            side_preview_cancel();
             app->menu_bar_focus = false;
             audio_play(SND_ENTER);
             /* Selecting a page from the main menu enters its second level
@@ -6724,6 +6780,7 @@ void app_input(App *app, InputAction action, const char *text)
             app_enter_content(app);
             return;
         } else if (action == IN_CANCEL || action == IN_B) {
+            side_preview_cancel();
             app->menu_bar_focus = false;
             audio_play(SND_BACK);
             return;
@@ -7026,6 +7083,7 @@ void app_run(App *app)
     }
 
     theme_init();
+    glass_backend_init();
     app_apply_theme_style(app);
     audio_init();
     audio_set_enabled(app->config.sound);
