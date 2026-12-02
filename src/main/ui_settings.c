@@ -58,7 +58,7 @@ static void row_clicked(lv_event_t *e)
     /* The volume row must wrap 100 -> 0.  app_settings_activate used a
      * modulo of 110 there and could store 105 %, which is out of range and
      * made the next step jump to 5 %. */
-    if (app->settings_cat == 2 && ctx->index == 9) {
+    if (app->settings_cat == 2 && ctx->index == 10) {
         int v = app->config.volume + 10;
         if (v > 100) v = 0;
         app->config.volume = v;

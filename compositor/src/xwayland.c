@@ -382,8 +382,14 @@ static void x11_dissociate(struct wl_listener *listener, void *data) {
 	(void)data;
 	wl_list_remove(&view->map.link);
 	wl_list_remove(&view->unmap.link);
+	/* The surface is going away; drop the commit listener with it.  Leaving
+	 * it linked made wlroots abort when X11 windows were destroyed (closing
+	 * an app killed the whole compositor).  Re-associating also used to add
+	 * a second listener each time. */
+	wl_list_remove(&view->commit.link);
 	wl_list_init(&view->map.link);
 	wl_list_init(&view->unmap.link);
+	wl_list_init(&view->commit.link);
 	if (view->mapped) {
 		view->mapped = false;
 		wl_list_remove(&view->link);
@@ -403,6 +409,7 @@ static void x11_destroy(struct wl_listener *listener, void *data) {
 	}
 	wl_list_remove(&view->map.link);
 	wl_list_remove(&view->unmap.link);
+	wl_list_remove(&view->commit.link);
 	wl_list_remove(&view->associate.link);
 	wl_list_remove(&view->dissociate.link);
 	wl_list_remove(&view->destroy.link);
@@ -431,6 +438,7 @@ static void server_new_x11_surface(struct wl_listener *listener, void *data) {
 	wl_list_init(&view->link);
 	wl_list_init(&view->map.link);
 	wl_list_init(&view->unmap.link);
+	wl_list_init(&view->commit.link);
 	xsurface->data = view;
 
 	view->associate.notify = x11_associate;

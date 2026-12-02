@@ -84,21 +84,18 @@ switch_to_taiji() {
     # EXIT trap as well, so an interrupted/failed helper still lands on Taiji.
     rm -f "$ACK" 2>/dev/null || true
     if [ -n "$SOCK" ] || [ "${TAIJI_SESSION_MODE:-}" = "wayland" ]; then
-        # Do not change the output scale here: resizing a fullscreen Wayland
-        # window while the transition is running is what made the overview
-        # jump.  Keep the app's scale, put the identical screenshot frame on
-        # screen, build the overview behind it, then reveal and shrink.
-        swaymsg_run workspace taiji
-        focus_taiji
-        sleep 0.20
         rm -f "$ACK" "$STATE_DIR/overview_present_ready" \
               "$STATE_DIR/overview_rect" "$STATE_DIR/overview_shrink" 2>/dev/null || true
-        # The marker tells Taiji to keep the page behind an opaque backdrop
-        # because the OSD is about to shrink the real frame into its card.
+        # The marker tells Taiji to build the summon transition (a full-screen
+        # screenshot that shrinks into the focused card) instead of a plain
+        # page swap.
         if [ -n "$SHOT" ]; then
             printf '%s\n' "$SHOT" > "$STATE_DIR/overview_shrink" 2>/dev/null || true
             chmod 600 "$STATE_DIR/overview_shrink" 2>/dev/null || true
         fi
+        # Build the overview while Taiji is still hidden behind the app.  The
+        # full-screen frame is committed before the workspace switch, so the
+        # first thing the user sees is the screenshot, never the home page.
         write_request return_request
         write_request overview_request
         j=0
@@ -113,44 +110,13 @@ switch_to_taiji() {
             sleep 0.05
             j=$((j + 1))
         done
-        # The page is built behind the still cover; get the focused card rect
-        # and let the OSD (above every window) run the one and only shrink.
-        RECT="$STATE_DIR/overview_rect"
-        j=0
-        while [ -n "$SHOT" ] && [ "$j" -lt 20 ] && [ ! -f "$RECT" ]; do
-            sleep 0.02
-            j=$((j + 1))
-        done
-        if [ -n "$SHOT" ] && [ -f "$RECT" ]; then
-            _rect=$(cat "$RECT" 2>/dev/null || true)
-            set -- $_rect
-            if [ "$#" -ge 5 ]; then
-                _x=$1; _y=$2; _w=$3; _h=$4; _r=$5
-                _sw=${6:-0}; _sh=${7:-0}
-                # Taiji may render a 1920-wide LVGL surface into a 1280-wide
-                # logical window (output scale 1.5).  The OSD lives in the
-                # window's logical pixels, so convert the card rect.
-                if [ "$_sw" -gt 0 ] 2>/dev/null && [ "$OUT_W" -gt 0 ] 2>/dev/null; then
-                    _x=$(awk -v v="$_x" -v o="$OUT_W" -v s="$_sw" 'BEGIN{printf "%d", v*o/s+0.5}')
-                    _y=$(awk -v v="$_y" -v o="$OUT_H" -v s="$_sh" 'BEGIN{printf "%d", v*o/s+0.5}')
-                    _w=$(awk -v v="$_w" -v o="$OUT_W" -v s="$_sw" 'BEGIN{printf "%d", v*o/s+0.5}')
-                    _h=$(awk -v v="$_h" -v o="$OUT_H" -v s="$_sh" 'BEGIN{printf "%d", v*o/s+0.5}')
-                    _r=$(awk -v v="$_r" -v o="$OUT_W" -v s="$_sw" 'BEGIN{printf "%d", v*o/s+0.5}')
-                fi
-                osd_msg "shrink $_x $_y $_w $_h $_r 320"
-                # Reveal the fully built page under the still-opaque OSD just
-                # before it disappears, so the card never blinks out.
-                sleep 0.20
-                write_request overview_reveal
-                # Force the cover down only after the animation must have
-                # finished; if it already hid itself this is a no-op.
-                sleep 0.30
-                osd_msg coverhide
-                return 0
-            fi
-        fi
-        write_request overview_reveal
-        osd_msg coverhide
+        # The new frame is already committed; show it.
+        swaymsg_run workspace taiji
+        focus_taiji
+        sleep 0.10
+        # Start the shrink only after the compositor is showing the overlay.
+        write_request overview_play
+        sleep 0.40
     elif command -v wmctrl >/dev/null 2>&1; then
         wmctrl -s 0 >/dev/null 2>&1 || true
         wmctrl -a "太极 / Taiji" >/dev/null 2>&1 || \
@@ -159,7 +125,6 @@ switch_to_taiji() {
     elif command -v swaymsg >/dev/null 2>&1; then
         swaymsg_run workspace taiji
         focus_taiji
-        osd_msg coverhide
         write_request overview_reveal
     fi
 }
@@ -265,11 +230,9 @@ if [ -x "$CAPTURE" ]; then
     esac
 fi
 
-# Full-resolution (logical pixel) frame used for the seamless cover and the
-# shrink.  The normal thumbnail is deliberately small for the cards, but using
-# it full-screen made the app look enlarged/blurry.  grim -s 1.0 with the
-# output's logical rect yields exactly the window's logical size, which the OSD
-# layer can present 1:1 (the compositor applies the same output scale).
+# Full-resolution card frame.  The shipped OSD cannot decode PPM, and it has
+# no full-screen shrink command, so the overview itself shrinks this PNG.  It
+# doubles as the task-card thumbnail, which also fixes apps that had no thumb.
 FULL_SHOT=""
 OUT_W=""
 OUT_H=""
@@ -300,13 +263,16 @@ if [ "$FOCUS_PID" -gt 0 ] 2>/dev/null && command -v grim >/dev/null 2>&1; then
                 OUT_W="$3"
                 OUT_H="$4"
                 rm -f "$THUMB_DIR"/summon-"$FOCUS_PID"-* 2>/dev/null || true
-                # PPM (uncompressed) is uploaded once to the OSD as a GPU
-                # texture; the shrink never redraws or copies it.
-                _full="$THUMB_DIR/summon-$FOCUS_PID-$$.ppm"
+                _full="$THUMB_DIR/thumb-$FOCUS_PID.png"
                 _ftmp="$_full.tmp.$$"
-                if grim -s 1.0 -g "$1,$2 ${3}x${4}" -t ppm "$_ftmp" 2>/dev/null && [ -s "$_ftmp" ]; then
+                if grim -s 1.0 -g "$1,$2 ${3}x${4}" -t png "$_ftmp" 2>/dev/null && [ -s "$_ftmp" ]; then
                     chmod 600 "$_ftmp" 2>/dev/null || true
                     mv -f "$_ftmp" "$_full" 2>/dev/null && FULL_SHOT="$_full"
+                    if [ -n "$PGID" ] && [ "$PGID" != "$FOCUS_PID" ]; then
+                        cp "$_full" "$THUMB_DIR/thumb-$PGID.png" 2>/dev/null || true
+                        chmod 600 "$THUMB_DIR/thumb-$PGID.png" 2>/dev/null || true
+                        rm -f "$THUMB_DIR/thumb-$PGID.bmp" 2>/dev/null || true
+                    fi
                 fi
                 rm -f "$_ftmp" 2>/dev/null || true
             fi
@@ -314,52 +280,24 @@ if [ "$FOCUS_PID" -gt 0 ] 2>/dev/null && command -v grim >/dev/null 2>&1; then
     fi
 fi
 
-# Show the captured frame as a full-screen OSD layer immediately, while the
-# app is still visible: the user sees no change, and every workspace/scale
-# switch that follows happens behind this still image.
+# Card/zoom frame: the full-resolution capture when available, otherwise the
+# launch-time thumbnail.
 SHOT=""
-if [ -n "$FOCUS_PID" ] && [ "$FOCUS_PID" -gt 0 ] 2>/dev/null; then
-    for key in "$PGID" "$FOCUS_PID"; do
-        [ -n "$key" ] || continue
-        for ext in png bmp; do
-            if [ -f "$THUMB_DIR/thumb-$key.$ext" ]; then
-                SHOT="$THUMB_DIR/thumb-$key.$ext"
-                break 2
-            fi
-        done
-    done
-fi
-# Prefer the full-size GPU frame.  Fall back to the small card thumb on
-# sessions without grim (the OSD then uses its legacy LVGL cover).
 if [ -n "$FULL_SHOT" ] && [ -f "$FULL_SHOT" ]; then
     SHOT="$FULL_SHOT"
+else
+    if [ -n "$FOCUS_PID" ] && [ "$FOCUS_PID" -gt 0 ] 2>/dev/null; then
+        for key in "$PGID" "$FOCUS_PID"; do
+            [ -n "$key" ] || continue
+            for ext in png bmp; do
+                if [ -f "$THUMB_DIR/thumb-$key.$ext" ]; then
+                    SHOT="$THUMB_DIR/thumb-$key.$ext"
+                    break 2
+                fi
+            done
+        done
+    fi
 fi
-if [ -n "$SHOT" ]; then
-    printf 'shot_pending\n' > "$STATE_DIR/osd_state" 2>/dev/null || true
-    case "$SHOT" in
-        *.ppm)
-            # The OSD writes the same full-resolution frame as a BMP; the
-            # focused card prefers .bmp over the small launch thumbnail.
-            _cardkey="$PGID"
-            [ -n "$_cardkey" ] || _cardkey="$FOCUS_PID"
-            _cardpng="$THUMB_DIR/thumb-$_cardkey.png"
-            rm -f "$THUMB_DIR/thumb-$_cardkey.bmp" 2>/dev/null || true
-            rm -f "$_cardpng" 2>/dev/null || true
-            osd_msg "shotppm $SHOT $_cardpng"
-            ;;
-        *) osd_msg "shotfull $SHOT" ;;
-    esac
-    # Wait until the cover layer has actually been shown before touching the
-    # workspace or the output scale, otherwise the switch can flash through.
-    _k=0
-    while [ "$_k" -lt 20 ]; do
-        [ "$(cat "$STATE_DIR/osd_state" 2>/dev/null)" = "shot" ] && break
-        sleep 0.02
-        _k=$((_k + 1))
-    done
-    sleep 0.05
-fi
-
 
 # 2. Pause the managed foreground app. Close-on-return still keeps it alive for
 #    the overview, so it can be resumed from a card.

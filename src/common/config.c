@@ -28,6 +28,7 @@ void config_init(Config *c)
     c->language = 0;
     c->theme = 0;
     c->theme_name[0] = '\0';
+    c->layout_name[0] = '\0';
     c->app_favorites[0] = '\0';
     c->theme_auto = false;
     c->auto_dark_min = -1;
@@ -244,6 +245,8 @@ void config_load(Config *c)
             }
         }
         else if (strcmp(key, "theme_auto") == 0) c->theme_auto = atoi(val) != 0;
+        else if (strcmp(key, "layout") == 0)
+            snprintf(c->layout_name, sizeof(c->layout_name), "%s", val);
         else if (strcmp(key, "app_favorites") == 0) snprintf(c->app_favorites, sizeof(c->app_favorites), "%s", val);
         else if (strcmp(key, "auto_dark_min") == 0) c->auto_dark_min = atoi(val);
         else if (strcmp(key, "auto_light_min") == 0) c->auto_light_min = atoi(val);
@@ -337,6 +340,7 @@ void config_save(const Config *c)
     if (c->theme_name[0]) APPEND("theme=%s\n", c->theme_name);
     else APPEND("theme=%d\n", c->theme >= 0 ? c->theme : 0);
     APPEND("theme_auto=%d\n", c->theme_auto ? 1 : 0);
+    if (c->layout_name[0]) APPEND("layout=%s\n", c->layout_name);
     APPEND("app_favorites=%s\n", c->app_favorites);
     APPEND("auto_dark_min=%d\n", c->auto_dark_min);
     APPEND("auto_light_min=%d\n", c->auto_light_min);

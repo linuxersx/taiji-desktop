@@ -398,6 +398,113 @@ static void overview_zoom_begin(App *app)
     g_zoom_started = true;
 }
 
+/* Selecting an app card: grow its screenshot back to full screen, commit that
+ * frame, then let the app take over behind it.  This is the exact reverse of
+ * the summon shrink and never shows the overview page in between. */
+typedef struct {
+    App *app;
+    int index;
+    lv_obj_t *box;
+} TaskOpenZoom;
+
+static void task_open_zoom_done(lv_anim_t *a)
+{
+    TaskOpenZoom *ctx = lv_anim_get_user_data(a);
+    if (!ctx) return;
+    App *app = ctx->app;
+    lv_obj_t *box = ctx->box;
+    int index = ctx->index;
+    free(ctx);
+    if (app && app->screen == SCREEN_OVERVIEW) {
+        lv_refr_now(NULL);
+        backend_present(&app->backend);
+        app_overview_open_task_now(app, index);
+    }
+    if (box && lv_obj_is_valid(box)) lv_obj_del(box);
+}
+
+bool ui_overview_task_zoom_begin(App *app, int index)
+{
+    if (!app || app->screen != SCREEN_OVERVIEW) return false;
+    if (app->config.reduce_motion) return false;
+    if (index < 0 || index >= app->tasks.count) return false;
+    TaskEntry *t = &app->tasks.items[index];
+    if (!t->thumb[0] || !file_exists(t->thumb)) return false;
+
+    lv_obj_t *card = NULL;
+    for (int i = 0; i < app->ui.overview_card_count; i++) {
+        lv_obj_t *c = app->ui.overview_cards[i];
+        if (!c || !lv_obj_is_valid(c)) continue;
+        int idx = (int)(intptr_t)lv_obj_get_user_data(c) - 1;
+        if (idx == index) { card = c; break; }
+    }
+    if (!card) return false;
+    lv_obj_update_layout(card);
+    lv_area_t a;
+    lv_obj_get_coords(card, &a);
+    int sw = lv_obj_get_width(lv_screen_active());
+    int sh = lv_obj_get_height(lv_screen_active());
+    if (sw <= 0 || sh <= 0) return false;
+
+    /* The presenter draws the rainbow focus frame above LVGL, so it would
+     * ride on top of the growing screenshot.  Drop it for the transition. */
+    ui_focus_clear();
+
+    int radius = g_zoom_radius > 0 ? g_zoom_radius : 24;
+    lv_obj_t *box = lv_obj_create(lv_screen_active());
+    lv_obj_remove_style_all(box);
+    lv_obj_set_style_radius(box, radius, 0);
+    lv_obj_set_style_clip_corner(box, true, 0);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(box, lv_color_hex(0x000000), 0);
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *img = lv_image_create(box);
+    lv_obj_remove_style_all(img);
+    lv_obj_set_size(img, lv_pct(100), lv_pct(100));
+    lv_obj_center(img);
+    char *src = ui_img_src(t->thumb);
+    lv_image_set_src(img, src);
+    free(src);
+    lv_image_set_inner_align(img, LV_IMAGE_ALIGN_COVER);
+    lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+
+    ZoomRect *z = xmalloc(sizeof(*z));
+    memset(z, 0, sizeof(*z));
+    z->img = box;
+    z->sx = a.x1;
+    z->sy = a.y1;
+    z->sw = a.x2 - a.x1 + 1;
+    z->sh = a.y2 - a.y1 + 1;
+    z->ex = 0;
+    z->ey = 0;
+    z->ew = sw;
+    z->eh = sh;
+    lv_obj_set_user_data(box, z);
+    lv_obj_add_event_cb(box, zoom_img_deleted, LV_EVENT_DELETE, z);
+
+    lv_obj_set_pos(box, z->sx, z->sy);
+    lv_obj_set_size(box, z->sw, z->sh);
+    lv_obj_move_foreground(box);
+
+    TaskOpenZoom *ctx = xmalloc(sizeof(*ctx));
+    ctx->app = app;
+    ctx->index = index;
+    ctx->box = box;
+    lv_anim_t an;
+    lv_anim_init(&an);
+    lv_anim_set_var(&an, box);
+    lv_anim_set_exec_cb(&an, zoom_rect_exec);
+    lv_anim_set_values(&an, 0, 1000);
+    lv_anim_set_duration(&an, 320);
+    lv_anim_set_path_cb(&an, lv_anim_path_ease_in_out);
+    lv_anim_set_user_data(&an, ctx);
+    lv_anim_set_completed_cb(&an, task_open_zoom_done);
+    lv_anim_start(&an);
+    return true;
+}
+
 /* Called by the hotkey helper after it actually switches the compositor to
  * Taiji's workspace, so the shrink animation is visible to the user. */
 void ui_overview_play_zoom(App *app)

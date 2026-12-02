@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
 
 /* The ported app's theme exposes FONT_*; keep the prototype's short names. */
 #define F_XS FONT_XS
@@ -54,6 +55,8 @@ void ui_glass_home_activate_side(App *app, int index);
 static int g_bg_w = -1, g_bg_h = -1;
 static uint32_t g_last_bg, g_last_bgb;
 static int g_cover_w = -1, g_cover_h = -1;
+static int g_home_cover_w = -1, g_home_cover_h = -1;
+static bool g_art_home_mode = false;
 
 static int px(float v) { return (int)(v + 0.5f); }
 static int clamp_i(int v, int a, int b) { return v < a ? a : (v > b ? b : v); }
@@ -390,7 +393,7 @@ static void compute_layout(void)
     int cols = (L.main_w + gap) / (min_card + gap);
     /* Aspect handling: 16:9 keeps 5 columns, 3:2 uses 4 and 4:3 uses 3 so
      * cards stay readable instead of shrinking into truncated titles. */
-    int max_cols = COMPACT ? 3 : 5;
+    int max_cols = COMPACT ? 3 : 4;
     if (W < 1700 && max_cols > 4) max_cols = 4;
     if (W < 1200 && max_cols > 3) max_cols = 3;
     if (W < 800 && max_cols > 2) max_cols = 2;
@@ -428,6 +431,81 @@ static void compute_layout(void)
 #undef Z
 }
 
+/* ───────────────────────── home sections ───────────────────────── */
+
+#define HOME_SECTION_MAX 32
+static int g_home_recent[HOME_SECTION_MAX];
+static int g_home_added[HOME_SECTION_MAX];
+static int g_home_recent_n;
+static int g_home_added_n;
+
+static int home_recent_cmp(const void *pa, const void *pb)
+{
+    int a = *(const int *)pa, b = *(const int *)pb;
+    int64_t ta = g_app->library.games[a].last_played;
+    int64_t tb = g_app->library.games[b].last_played;
+    if (ta == tb) return 0;
+    return ta < tb ? 1 : -1;
+}
+
+static int64_t game_rom_mtime(const Game *g)
+{
+    if (!g || !g->rom_path || !g->rom_path[0]) return 0;
+    struct stat st;
+    if (stat(g->rom_path, &st) != 0) return 0;
+    return (int64_t)st.st_mtime;
+}
+
+static int home_added_cmp(const void *pa, const void *pb)
+{
+    int a = *(const int *)pa, b = *(const int *)pb;
+    int64_t ta = game_rom_mtime(&g_app->library.games[a]);
+    int64_t tb = game_rom_mtime(&g_app->library.games[b]);
+    if (ta == tb) return 0;
+    return ta < tb ? 1 : -1;
+}
+
+static void home_sections_prepare(App *app)
+{
+    if (!app) return;
+    g_home_recent_n = 0;
+    g_home_added_n = 0;
+    for (int i = 0; i < app->library.game_count; i++) {
+        Game *g = &app->library.games[i];
+        if (g->last_played > 0 && g_home_recent_n < HOME_SECTION_MAX)
+            g_home_recent[g_home_recent_n++] = i;
+        if (g_home_added_n < HOME_SECTION_MAX)
+            g_home_added[g_home_added_n++] = i;
+    }
+    qsort(g_home_recent, (size_t)g_home_recent_n, sizeof(int), home_recent_cmp);
+    qsort(g_home_added, (size_t)g_home_added_n, sizeof(int), home_added_cmp);
+    /* Home rows show at most four covers; keep navigation in sync. */
+    if (g_home_recent_n > 4) g_home_recent_n = 4;
+    if (g_home_added_n > 4) g_home_added_n = 4;
+}
+
+int ui_glass_home_section_count(App *app, int section)
+{
+    if (!app) return 0;
+    if (section == 0) return g_home_recent_n;
+    return g_home_added_n;
+}
+
+Game *ui_glass_home_section_game(App *app, int section, int vis)
+{
+    if (!app || vis < 0) return NULL;
+    int gi = -1;
+    if (section == 0) {
+        if (vis >= g_home_recent_n) return NULL;
+        gi = g_home_recent[vis];
+    } else {
+        if (vis >= g_home_added_n) return NULL;
+        gi = g_home_added[vis];
+    }
+    if (gi < 0 || gi >= app->library.game_count) return NULL;
+    return &app->library.games[gi];
+}
+
 /* ───────────────────────── game model ───────────────────────── */
 
 /* The platform filter follows App.desk_platform: 0 = all, 1..N = the
@@ -453,6 +531,8 @@ static bool game_visible(App *app, int i)
 static int visible_count_for(App *app)
 {
     if (!app) return 0;
+    if (app->desk_home)
+        return ui_glass_home_section_count(app, app->home_section);
     int n = 0;
     for (int i = 0; i < app->library.game_count; ++i)
         if (game_visible(app, i)) n++;
@@ -467,6 +547,8 @@ static int visible_count(void)
 static Game *visible_game(App *app, int vis)
 {
     if (!app || vis < 0) return NULL;
+    if (app->desk_home)
+        return ui_glass_home_section_game(app, app->home_section, vis);
     int n = 0;
     for (int i = 0; i < app->library.game_count; ++i) {
         if (!game_visible(app, i)) continue;
@@ -584,9 +666,17 @@ static void on_chip_clicked(lv_event_t *e)
 {
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
     if (!g_app) return;
-    int pf = platform_filter(g_app);
-    g_app->desk_platform = (pf == idx) ? 0 : idx + 1;
+    g_app->desk_on_side = false;
     g_app->home_focus = 0;
+    if (idx < 0) {
+        g_app->desk_home = true;
+        g_app->home_section = 0;
+        home_sections_prepare(g_app);
+    } else {
+        g_app->desk_home = false;
+        int pf = platform_filter(g_app);
+        g_app->desk_platform = (pf == idx) ? 0 : idx + 1;
+    }
     schedule_rebuild();
 }
 
@@ -762,7 +852,7 @@ static void compute_cards(void)
     int min_card = CZ(clamp_i((int)(ts->shape.min_card_px * base_sc), 56, 220));
     int grid_w = L.main_w > 64 ? L.main_w : 64;
     int cols = (grid_w + gap) / (min_card + gap);
-    int max_cols = COMPACT ? 3 : 5;
+    int max_cols = COMPACT ? 3 : 4;
     if (W < 1700 && max_cols > 4) max_cols = 4;
     if (W < 1200 && max_cols > 3) max_cols = 3;
     if (W < 800 && max_cols > 2) max_cols = 2;
@@ -1431,8 +1521,113 @@ void ui_glass_status_tick(App *app)
 
 /* ───────────────────────── cards ───────────────────────── */
 
+static void draw_home_card(Game *game, int gi, int x, int y, int w, int h,
+                           bool focused)
+{
+    if (!game) return;
+    const char *name = game_name(game);
+    const char *plat = platform_display(game->platform_id);
+    int radius = px((float)h * 0.09f);
+    lv_obj_t *c = lv_obj_create(ROOT);
+    lv_obj_remove_style_all(c);
+    lv_obj_set_pos(c, x, y);
+    lv_obj_set_size(c, w, h);
+    lv_obj_set_style_radius(c, radius, 0);
+    lv_obj_set_style_clip_corner(c, true, 0);
+    lv_obj_set_style_bg_color(c, lv_color_hex(0xFF101827), 0);
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+    lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(c, on_card_clicked, LV_EVENT_CLICKED,
+                        (void *)(intptr_t)gi);
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_border_width(c, 0, 0);
+    lv_obj_set_style_shadow_width(c, px(H * 0.016f), 0);
+    lv_obj_set_style_shadow_offset_y(c, px(H * 0.006f), 0);
+    lv_obj_set_style_shadow_color(c, lv_color_hex(0xFF1C2C47), 0);
+    lv_obj_set_style_shadow_opa(c, focused ? 115 : 95, 0);
+
+    if (game->cover_path && game->cover_path[0] &&
+        file_exists(game->cover_path)) {
+        ui_image(c, game->cover_path, 0, 0, w, h, radius, true);
+    } else {
+        art_cover(c, 0, 0, w, h, gi % 8);
+    }
+
+    /* Captions go below the cover, like the normal game grid. */
+    int lh1 = lv_font_get_line_height(F_SM);
+    int lh2 = plat[0] ? lv_font_get_line_height(F_XS) : 0;
+    int cap_y = y + h + px(5.0f);
+    int lum = backdrop_luma_at(x, cap_y, w, lh1 + lh2 + 6, true);
+    adaptive_label(ROOT, name, F_SM, x, cap_y, w, lh1 + 2,
+                   LV_TEXT_ALIGN_CENTER, 0, lum, 255);
+    if (plat[0])
+        adaptive_label(ROOT, plat, F_XS, x,
+                       cap_y + lh1 + px(2.0f * FS), w, lh2 + 2,
+                       LV_TEXT_ALIGN_CENTER, 0, lum, 200);
+    if (focused) ui_report_focus_widget(c);
+}
+
+static void build_home_sections(void)
+{
+    int gap = px(W * 0.012f);
+    int cols = L.cols < 1 ? 1 : L.cols;
+    if (cols > 4) cols = 4;
+    int cw = (L.main_w - (cols - 1) * gap) / cols;
+    int ch = (int)((float)cw * (float)L.card_h / (float)L.card_w + 0.5f);
+    int header_h = px(H * 0.034f);
+    int header_gap = px(H * 0.014f);
+    int row_gap = px(H * 0.020f);
+    int cap_h = px(H * 0.058f);
+    int avail_h = L.chip_y - L.grid_y - px(H * 0.010f);
+    int max_ch = (avail_h - 2 * header_h - 2 * header_gap - row_gap -
+                  cap_h * 2) / 2;
+    if (max_ch < 40) max_ch = 40;
+    if (ch > max_ch) ch = max_ch;
+    if (cw < 60) cw = 60;
+    if (cw != g_home_cover_w || ch != g_home_cover_h) {
+        /* The art cache only holds eight sizes; the two home rows use a
+         * different card size than the normal grid. */
+        art_cover_cache_reset();
+        g_home_cover_w = cw;
+        g_home_cover_h = ch;
+    }
+
+    int y = L.grid_y;
+    for (int sec = 0; sec < 2; sec++) {
+        const char *title = sec == 0 ? "最近运行" : "最近添加";
+        int count = ui_glass_home_section_count(g_app, sec);
+        int hl = backdrop_luma_at(L.main_x, y, L.main_w, header_h, true);
+        adaptive_label(ROOT, title, F_MD, L.main_x, y + px(2.0f),
+                       L.main_w, header_h, LV_TEXT_ALIGN_LEFT, 0, hl, 255);
+        int cy = y + header_h + header_gap;
+        if (count == 0) {
+            const char *empty = sec == 0 ? "还没有运行记录" : "还没有游戏";
+            int el = backdrop_luma_at(L.main_x, cy, L.main_w, ch, true);
+            int eh = lv_font_get_line_height(F_XL) + 8;
+            adaptive_label(ROOT, empty, F_XL, L.main_x,
+                           cy + (ch - eh) / 2, L.main_w, eh,
+                           LV_TEXT_ALIGN_CENTER, 0, el, 255);
+        } else {
+            int n = count < cols ? count : cols;
+            for (int i = 0; i < n; i++) {
+                Game *g = ui_glass_home_section_game(g_app, sec, i);
+                int gi = (int)(g - g_app->library.games);
+                int x = L.main_x + i * (cw + gap);
+                bool focused = (g_app->home_section == sec &&
+                                g_app->home_focus == i);
+                draw_home_card(g, gi, x, cy, cw, ch, focused);
+            }
+        }
+        y += header_h + header_gap + ch + cap_h + row_gap;
+    }
+}
+
 static void build_cards(void)
 {
+    if (g_app->desk_home) {
+        build_home_sections();
+        return;
+    }
     int count = visible_count();
     int per_page = L.cols * L.rows;
     if (per_page < 1) per_page = 1;
@@ -1471,21 +1666,14 @@ static void build_cards(void)
         lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
 
         bool sel = (i == focus_game);
-        if (sel) {
-            lv_obj_set_style_border_width(c, px(H * 0.0037f), 0);
-            lv_obj_set_style_border_color(c, lv_color_hex(PAL.accent), 0);
-            lv_obj_set_style_border_opa(c, 255, 0);
-            lv_obj_set_style_shadow_width(c, px(H * 0.0222f), 0);
-            lv_obj_set_style_shadow_color(c, lv_color_hex(PAL.accent), 0);
-            lv_obj_set_style_shadow_opa(c, 235, 0);
-            lv_obj_set_style_shadow_spread(c, px(H * 0.004f), 0);
-        } else {
-            lv_obj_set_style_border_width(c, 0, 0);
-            lv_obj_set_style_shadow_width(c, px(H * 0.022f), 0);
-            lv_obj_set_style_shadow_offset_y(c, px(H * 0.0075f), 0);
-            lv_obj_set_style_shadow_color(c, lv_color_hex(0xFF1C2C47), 0);
-            lv_obj_set_style_shadow_opa(c, 100, 0);
-        }
+        /* The animated rainbow frame is the only focus indicator.  A static
+         * accent border + white inner rim here made the selected card look
+         * like it had an old blue outline. */
+        lv_obj_set_style_border_width(c, 0, 0);
+        lv_obj_set_style_shadow_width(c, px(H * 0.022f), 0);
+        lv_obj_set_style_shadow_offset_y(c, px(H * 0.0075f), 0);
+        lv_obj_set_style_shadow_color(c, lv_color_hex(0xFF1C2C47), 0);
+        lv_obj_set_style_shadow_opa(c, sel ? 115 : 100, 0);
 
         /* Real cover when the scanner found one; otherwise the cached
          * generated art (8 variants keep every page inside the art cache). */
@@ -1497,53 +1685,21 @@ static void build_cards(void)
             art_cover(c, 0, 0, L.card_w, L.card_h, i % 8);
         }
 
-        if (sel) {
-            lv_obj_t *rim = lv_obj_create(c);
-            lv_obj_remove_style_all(rim);
-            lv_obj_set_pos(rim, px(H * 0.004f), px(H * 0.004f));
-            lv_obj_set_size(rim, L.card_w - px(H * 0.008f),
-                            L.card_h - px(H * 0.008f));
-            lv_obj_set_style_radius(rim, L.card_r - px(H * 0.003f), 0);
-            lv_obj_set_style_bg_opa(rim, LV_OPA_TRANSP, 0);
-            lv_obj_set_style_border_width(rim, 2, 0);
-            lv_obj_set_style_border_color(rim, lv_color_hex(0xFFFFFFFF), 0);
-            lv_obj_set_style_border_opa(rim, 205, 0);
-            lv_obj_remove_flag(rim, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-
-            art_scrim(c, 0, px((float)L.card_h * 0.52f), L.card_w,
-                      L.card_h - px((float)L.card_h * 0.52f), 0xFF071018, 0,
-                      190);
-            /* Anchor the selected-card text to the font metrics: with a
-             * larger UI scale the line boxes grow with the glyphs instead of
-             * clipping them. */
-            {
-                int lh1 = lv_font_get_line_height(F_XXL);
-                int lh2 = plat[0] ? lv_font_get_line_height(F_SM) : 0;
-                int g2 = plat[0] ? px(3.0f * FS) : 0;
-                int ty = L.card_h - px(14.0f * FS) - lh2 - g2 - lh1;
-                if (ty < px(8.0f)) ty = px(8.0f);
-                label_raw(c, name, F_XXL, 0xFFFFFFFF, 255, px(10.0f),
-                          ty, L.card_w - px(20.0f), lh1,
-                          LV_TEXT_ALIGN_CENTER, px(2.0f * FS));
-                if (plat[0])
-                    label_raw(c, plat, F_SM, 0xFFFFFFFF, 200, px(10.0f),
-                              ty + lh1 + g2, L.card_w - px(20.0f), lh2,
-                              LV_TEXT_ALIGN_CENTER, 0);
-            }
-        } else {
-            {
-                int lh1 = lv_font_get_line_height(F_XL);
-                int lh2 = plat[0] ? lv_font_get_line_height(F_XS) : 0;
-                int ty = px((float)L.card_h * 0.300f);
-                label_raw(c, name, F_XL, 0xFFFFFFFF, 255, px(12.0f), ty,
-                          L.card_w - px(24.0f), lh1,
-                          LV_TEXT_ALIGN_CENTER, px(2.0f * FS));
-                if (plat[0])
-                    label_raw(c, plat, F_XS, 0xFFFFFFFF, 200, px(12.0f),
-                              ty + lh1 + px(3.0f * FS),
-                              L.card_w - px(24.0f), lh2,
-                              LV_TEXT_ALIGN_CENTER, 0);
-            }
+        /* Same content layout for every card.  Selecting a card only adds
+         * the animated focus frame; it must not enlarge/relocate the title
+         * and subtitle toward the bottom. */
+        {
+            int lh1 = lv_font_get_line_height(F_XL);
+            int lh2 = plat[0] ? lv_font_get_line_height(F_XS) : 0;
+            int ty = px((float)L.card_h * 0.300f);
+            label_raw(c, name, F_XL, 0xFFFFFFFF, 255, px(12.0f), ty,
+                      L.card_w - px(24.0f), lh1,
+                      LV_TEXT_ALIGN_CENTER, px(2.0f * FS));
+            if (plat[0])
+                label_raw(c, plat, F_XS, 0xFFFFFFFF, 200, px(12.0f),
+                          ty + lh1 + px(3.0f * FS),
+                          L.card_w - px(24.0f), lh2,
+                          LV_TEXT_ALIGN_CENTER, 0);
         }
         if (sel) ui_report_focus_widget(c);
 
@@ -1572,12 +1728,13 @@ static void build_chips(void)
 
     /* If every platform cannot fit, let the chip rail scroll horizontally
      * instead of spilling over the sidebar. */
-    int total = 0;
+    int total = text_width(ROOT, "主页", F_SM) + px(6.0f);
+    if (g_app->desk_home) total += dot + dot_gap;
     for (int i = 0; i < nplat; ++i) {
         const char *label = platform_chip_label(g_app->library.platforms[i].id);
         total += text_width(ROOT, label, F_SM) + px(6.0f);
-        if (i == active) total += dot + dot_gap;
-        if (i > 0) total += gap;
+        if (!g_app->desk_home && i == active) total += dot + dot_gap;
+        total += gap;
     }
     bool overflow = total > L.main_w;
 
@@ -1600,9 +1757,12 @@ static void build_chips(void)
         lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
     }
 
-    for (int i = 0; i < nplat; ++i) {
-        bool on = (i == active);
-        const char *label = platform_chip_label(g_app->library.platforms[i].id);
+    for (int k = 0; k <= nplat; ++k) {
+        int idx = k - 1;
+        bool on = idx < 0 ? g_app->desk_home :
+                  (!g_app->desk_home && idx == active);
+        const char *label = idx < 0 ? "主页" :
+                            platform_chip_label(g_app->library.platforms[idx].id);
         lv_obj_t *chip = lv_obj_create(row);
         lv_obj_remove_style_all(chip);
         lv_obj_set_style_bg_opa(chip, LV_OPA_TRANSP, 0);
@@ -1613,7 +1773,7 @@ static void build_chips(void)
         lv_obj_set_style_pad_column(chip, dot_gap, 0);
         lv_obj_add_flag(chip, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(chip, on_chip_clicked, LV_EVENT_CLICKED,
-                            (void *)(intptr_t)i);
+                            (void *)(intptr_t)idx);
         lv_obj_remove_flag(chip, LV_OBJ_FLAG_SCROLLABLE);
 
         if (on) {
@@ -1663,12 +1823,12 @@ lv_obj_t *ui_glass_chip(lv_obj_t *parent, int x, int y, int w, int h, bool activ
     lv_obj_set_style_shadow_color(c, lv_color_hex(0x000000), 0);
     lv_obj_set_style_shadow_opa(c, 35, 0);
     if (active) {
-        lv_obj_set_style_border_width(c, 1, 0);
+        lv_obj_set_style_border_width(c, 2, 0);
         lv_obj_set_style_border_color(c, lv_color_hex(PAL.accent), 0);
-        lv_obj_set_style_border_opa(c, 220, 0);
-        lv_obj_set_style_shadow_width(c, 10, 0);
+        lv_obj_set_style_border_opa(c, 255, 0);
+        lv_obj_set_style_shadow_width(c, 14, 0);
         lv_obj_set_style_shadow_color(c, lv_color_hex(PAL.accent), 0);
-        lv_obj_set_style_shadow_opa(c, 40, 0);
+        lv_obj_set_style_shadow_opa(c, 65, 0);
     }
     return c;
 }
@@ -1816,8 +1976,22 @@ void ui_build_glass_home(App *app)
         g_cover_h = L.card_h;
     }
 
+    if (g_app->desk_home != g_art_home_mode) {
+        art_cover_cache_reset();
+        g_art_home_mode = g_app->desk_home;
+        g_home_cover_w = g_home_cover_h = -1;
+    }
+    if (g_app->desk_home) {
+        home_sections_prepare(g_app);
+        int other = g_app->home_section ? 0 : 1;
+        if (ui_glass_home_section_count(g_app, g_app->home_section) == 0 &&
+            ui_glass_home_section_count(g_app, other) > 0) {
+            g_app->home_section = other;
+            g_app->home_focus = 0;
+        }
+    }
     int count = visible_count();
-    if (count == 0) g_app->desk_on_side = true;
+    if (count == 0 && !g_app->desk_home) g_app->desk_on_side = true;
     /* Entering the grid hands the focus frame from the menu to the cards. */
     if (!g_app->desk_on_side) g_app->menu_bar_focus = false;
     if (g_app->home_focus < 0) g_app->home_focus = 0;
@@ -1838,7 +2012,7 @@ void ui_build_glass_home(App *app)
 
     if (count == 0 || g_app->desk_on_side)
         ui_focus_rainbow_animate(g_side_focus_obj);
-    if (count == 0) {
+    if (count == 0 && !g_app->desk_home) {
         int el = backdrop_luma_at(L.main_x, L.grid_y, L.main_w,
                                   px(H * 0.30f), true);
         adaptive_label(ROOT, "还没有游戏", F_XL, L.main_x,

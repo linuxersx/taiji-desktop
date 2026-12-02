@@ -217,6 +217,8 @@ static struct App *g_ui_app;
 /* The element that currently owns the focus frame.  Reported to the presenter
  * every frame so scrolling/resizing never leaves a stale ring. */
 static lv_obj_t *g_focus_obj;
+/* Page widget that owned the ring before a modal opened. */
+static lv_obj_t *g_modal_return_focus;
 
 static void ui_push_focus_rect(lv_obj_t *obj, bool on)
 {
@@ -260,6 +262,16 @@ void ui_focus_clear(void)
     g_focus_obj = NULL;
 }
 
+void ui_modal_focus_drop(App *app)
+{
+    if (!g_modal_return_focus) return;
+    /* The page is being rebuilt while a modal is open: the saved page focus
+     * pointer is about to be freed.  Ask the modal-close path to rebuild the
+     * page once the modal is gone so the ring comes back. */
+    if (app && app->ui.modal) app->restore_focus_after_modal = true;
+    g_modal_return_focus = NULL;
+}
+
 void ui_focus_rainbow_animate(lv_obj_t *obj)
 {
     if (!obj || !lv_obj_is_valid(obj)) return;
@@ -288,8 +300,9 @@ void ui_set_card_focus(lv_obj_t *obj, bool focused, uint32_t accent)
 {
     (void)accent;
     if (!obj) return;
-    lv_obj_set_style_border_width(obj, 1, 0);
-    lv_obj_set_style_border_opa(obj, focused ? LV_OPA_COVER : (PAL.is_light ? LV_OPA_30 : LV_OPA_40), 0);
+    /* The presenter draws the animated rainbow frame.  Do not also leave a
+     * static 1 px theme border on every card: it reads as a blue outline. */
+    lv_obj_set_style_border_width(obj, 0, 0);
     ui_focus_rainbow(obj, focused, 4);
 }
 
@@ -459,7 +472,9 @@ void ui_layout_update(App *app)
      * the user-facing maximum has to be converted before clamping.  Without
      * this the 125/150 % presets were silently pinned to 150 and nothing
      * changed on screen. */
-    int ui_max = app_ui_scale_max(app) * app_ui_scale_base(app) / 100;
+    /* The internal design baseline is 150 %; the output scale baseline is
+     * 100 %.  Keep the user-facing 300 % cap mapped to 450 % internally. */
+    int ui_max = app_ui_scale_max(app) * 150 / 100;
     if (ui_max < 100) ui_max = 100;
     if (ui_percent > ui_max) ui_percent = ui_max;
     int w = (int)lroundf((float)phys_w * 100.0f / (float)ui_percent);
@@ -551,9 +566,12 @@ void ui_layout_update(App *app)
     /* The app screen already has a top-bar tab; do not repeat a large title. */
     bool compact_page = (phys_h < 720);
     L->app_cat_y = L->content_y + (compact_page ? 8 : 14);
-    L->app_cat_h = ui_clamp((int)((float)phys_h * (compact_page ? 0.050f : 0.036f)),
-                            compact_page ? 22 : 26, 64);
-    L->app_grid_y = L->app_cat_y + L->app_cat_h + gap;
+    L->app_cat_h = ui_clamp((int)((float)phys_h * (compact_page ? 0.100f : 0.072f)),
+                            compact_page ? 32 : 40, 96);
+    /* The grid viewport starts at the category bar and its content is padded
+     * down by the bar height, so scrolled icons slide *under* the floating
+     * category chips instead of being clipped at a hard edge. */
+    L->app_grid_y = L->app_cat_y;
     L->app_grid_w = w - app_inset * 2;
     L->app_grid_h = L->footer_y - L->app_grid_y - gap;
     int app_min = w < 600 ? 92 : w < 900 ? 112 : w < 1400 ? 150 : 190;
@@ -1477,7 +1495,7 @@ static void ui_root_gesture(lv_event_t *e)
             /* Swipe left = next page/category, swipe right = previous.
              * Do not rebuild the screen from inside the gesture callback:
              * the root object is deleted by app_rebuild(). */
-            app->pending_input_action = dir == LV_DIR_LEFT ? IN_RT : IN_LT;
+            app->pending_input_action = dir == LV_DIR_LEFT ? IN_RB : IN_LB;
             break;
         default:
             break;
@@ -1555,7 +1573,7 @@ void ui_embed_page(App *app, lv_obj_t *panel, void (*build)(App *app))
         /* app_cat_y was computed from the window's content_y before it was
          * zeroed above; rebuild the vertical stack from the slot top. */
         E->app_cat_y = (app->backend.height < 720) ? 8 : 14;
-        E->app_grid_y = E->app_cat_y + E->app_cat_h + agap;
+        E->app_grid_y = E->app_cat_y;
         E->app_grid_h = E->footer_y - E->app_grid_y - agap;
         if (E->app_grid_h < 60) E->app_grid_h = 60;
         int app_pitch = (E->app_grid_h - agap * 2) * 100 / 245;
@@ -1692,6 +1710,8 @@ void ui_build(App *app)
         ui_set_input_active(false);
         ui_close_modal_visual(app);
     }
+    ui_modal_focus_drop(app);
+    g_modal_return_focus = NULL;
     ui_glass_snapshot_clear();
     /* Every widget is about to be recreated: drop the cached focus target so
      * the presenter never samples a freed object. */
@@ -1931,6 +1951,16 @@ static void fade_out_done(lv_anim_t *a)
     app->control_closing = false;
     app->modal_closing = false;
     if (app->modal == ctx->modal) app->modal = MODAL_NONE;
+    if (g_modal_return_focus) {
+        if (lv_obj_is_valid(g_modal_return_focus))
+            ui_focus_rainbow_animate(g_modal_return_focus);
+        g_modal_return_focus = NULL;
+    } else if (app->restore_focus_after_modal) {
+        app->restore_focus_after_modal = false;
+        /* The page was rebuilt while the modal was open; recreate it so it
+         * can report the focus target again. */
+        app_rebuild(app);
+    }
     free(ctx);
 }
 
@@ -1970,6 +2000,14 @@ void ui_fade_out_modal(App *app)
         app->modal_closing = false;
         app->control_closing = false;
         ui_close_modal_visual(app);
+        if (g_modal_return_focus) {
+            if (lv_obj_is_valid(g_modal_return_focus))
+                ui_focus_rainbow_animate(g_modal_return_focus);
+            g_modal_return_focus = NULL;
+        } else if (app->restore_focus_after_modal) {
+            app->restore_focus_after_modal = false;
+            app_rebuild(app);
+        }
         return;
     }
     FadeCtx *ctx = xmalloc(sizeof(*ctx));
@@ -2168,16 +2206,20 @@ void ui_tick(App *app)
         }
     }
     if (g_ui_app && app == g_ui_app) {
+        /* A modal owns focus: never let the page behind it steal the ring.
+         * Opening the control centre while the sidebar had focus used to
+         * repaint the ring on the sidebar behind the panel. */
+        bool modal_owns_focus = app->modal != MODAL_NONE || app->ui.modal != NULL;
         /* While previewing pages from the main menu the frame stays on the
          * menu entry, not on the page content. */
-        if (app->status_on_bar && app->ui.status_item_count > 0) {
+        if (!modal_owns_focus && app->status_on_bar && app->ui.status_item_count > 0) {
             int f = app->status_focus;
             if (f < 0) f = 0;
             if (f >= app->ui.status_item_count) f = app->ui.status_item_count - 1;
             lv_obj_t *item = app->ui.status_items[f];
             if (item && lv_obj_is_valid(item)) g_focus_obj = item;
         }
-        if (app->menu_bar_focus) {
+        if (!modal_owns_focus && app->menu_bar_focus) {
             lv_obj_t *side = ui_glass_side_focus_obj();
             if (side) g_focus_obj = side;
             if (getenv("TGD_RING_DEBUG")) {
@@ -2386,8 +2428,9 @@ static bool modal_has_text(lv_obj_t *o)
 
 void ui_build_modal(App *app)
 {
-    /* A modal owns the screen: drop the page's focus frame first.  Builders
-     * that have a focusable row report theirs at the end of their build. */
+    /* A modal owns the screen: remember which page widget had the ring so it
+     * can be restored when the dialog is dismissed. */
+    if (app->ui.modal == NULL) g_modal_return_focus = g_focus_obj;
     g_focus_obj = NULL;
     if (app->ui.modal == NULL) ui_glass_snapshot_begin();
     ui_close_modal_visual(app);
@@ -2592,7 +2635,7 @@ lv_obj_t *ui_modal_panel(struct App *app, int w, int h)
     int pah = ui_scale_y(ah);
     lv_obj_t *panel = backdrop_glass(app->ui.modal, ppx, ppy, paw, pah,
                                      ui_scale_y(24),
-                                     PAL.is_light ? 155 : 205, GLASS_PANEL);
+                                     PAL.is_light ? 135 : 112, GLASS_PANEL);
     /* Readability: the glass samples the page, so keep a translucent theme
      * base under the baked image instead of showing the page at full strength. */
     lv_obj_set_style_bg_opa(panel, LV_OPA_TRANSP, 0);

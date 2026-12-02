@@ -106,6 +106,8 @@ typedef struct {
     /* Cached embedded metrics so a category switch can rebuild only the grid. */
     lv_obj_t *app_catbar;
     lv_obj_t *app_add_btn;
+    lv_obj_t *app_nav_left;
+    lv_obj_t *app_nav_right;
     int app_card_w, app_card_h, app_card_gap;
     int app_page_start;
     lv_obj_t *app_cat_tabs[16];
@@ -243,6 +245,7 @@ lv_obj_t *ui_image(lv_obj_t *parent, const char *path, int x, int y, int w, int 
 lv_obj_t *ui_round_panel(lv_obj_t *parent, int x, int y, int w, int h, int radius, uint32_t color);
 void ui_set_focus_ring(lv_obj_t *obj, bool focused, uint32_t accent);
 void ui_focus_clear(void);
+void ui_modal_focus_drop(struct App *app);
 void ui_focus_rainbow(lv_obj_t *obj, bool focused, int width);
 void ui_focus_rainbow_animate(lv_obj_t *obj);
 uint32_t ui_focus_accent(int index);
@@ -286,6 +289,8 @@ int ui_glass_home_side_count(void);
 void ui_glass_home_activate_side(struct App *app, int index);
 int ui_glass_home_visible_count(struct App *app);
 Game *ui_glass_home_visible_game(struct App *app, int vis);
+int ui_glass_home_section_count(struct App *app, int section);
+Game *ui_glass_home_section_game(struct App *app, int section, int vis);
 void ui_build_gallery(struct App *app);
 void gallery_input(struct App *app, InputAction action);
 void gallery_tick(struct App *app);
@@ -299,6 +304,7 @@ void gallery_raise_overlays(void);
 void ui_build_overview(struct App *app);
 void ui_build_overview_focus(struct App *app);
 void ui_overview_play_zoom(struct App *app);
+bool ui_overview_task_zoom_begin(struct App *app, int index);
 void ui_overview_raise_zoom(void);
 void ui_overview_reveal(void);
 bool ui_overview_paging_active(void);

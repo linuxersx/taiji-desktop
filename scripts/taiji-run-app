@@ -22,10 +22,17 @@ STATE_FILE="${TAIJI_STATE_FILE:-$STATE_DIR/state}"
 SCALE_ENV="$STATE_DIR/scale"
 [ -f "$SCALE_ENV" ] && . "$SCALE_ENV"
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || printf '.')
+# On the custom compositor there is no sway IPC socket, so plain swaymsg calls
+# fail.  The WM bridge shadows swaymsg with taiji-wm compat, which makes
+# workspace switches and the fullscreen request actually reach the compositor.
+if [ -r "${TAIJI_WM_LIB:-/usr/libexec/taiji/taiji-wm-lib}" ]; then
+    . "${TAIJI_WM_LIB:-/usr/libexec/taiji/taiji-wm-lib}"
+fi
 . "$SELF_DIR/taiji-task-lib" 2>/dev/null || . /usr/libexec/taiji/taiji-task-lib
 SCALE_HELPER="${TAIJI_SCALE_HELPER:-$SELF_DIR/taiji-scale}"
 [ -x "$SCALE_HELPER" ] || SCALE_HELPER="/usr/libexec/taiji/taiji-scale"
 
+rm -f "$STATE_DIR/last_exit" "$STATE_DIR/last_exit_name" "$STATE_DIR/last_exit_time" 2>/dev/null || true
 LOG_DIR="${TAIJI_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/taiji}/logs"
 mkdir -p "$STATE_DIR" "$TASKS_DIR" "$LOG_DIR" 2>/dev/null || true
 chmod 700 "$STATE_DIR" "$TASKS_DIR" 2>/dev/null || true
@@ -96,10 +103,6 @@ task_cleanup() {
     if [ -n "${TASK_FILE:-}" ] && \
        [ "$(task_get "$TASK_FILE" pid 2>/dev/null || true)" = "$PID" ]; then
         rm -f "$TASK_FILE" 2>/dev/null || true
-    fi
-    cur=$(sed -n 's/^app_id=//p' "$STATE_FILE" 2>/dev/null | head -n 1)
-    if [ "$cur" = "$ID" ]; then
-        write_state taiji closed 0 0
     fi
 }
 
@@ -204,7 +207,11 @@ else
     # once things settle, but only while we are still the current app.
     (
         sleep 1
-        if [ "$(state_app_id)" = "$ID" ]; then
+        # Re-assert the app workspace only while the app is still alive.  If
+        # it exited immediately, this delayed switch used to pull the
+        # compositor back to an empty app workspace after cleanup had already
+        # returned to Taiji, leaving a black screen.
+        if kill -0 "$PID" 2>/dev/null && [ "$(state_app_id)" = "$ID" ]; then
             switch_ws "$WS"
             if [ -n "$SWAY" ]; then
                 swaymsg fullscreen enable >/dev/null 2>&1 || true
@@ -231,6 +238,10 @@ cleanup() {
     if [ "$(state_app_id)" = "$ID" ]; then
         [ -x "$SCALE_HELPER" ] && "$SCALE_HELPER" taiji >/dev/null 2>&1 || true
         switch_ws taiji
+        # Only now tell the UI it may resume: if we write this before the
+        # scale/workspace settle, Taiji wakes at 1280x720 and visibly shrinks
+        # toward the top-left before the 1920x1080 mode comes back.
+        write_state taiji closed 0 0
     fi
     exit 0
 }
@@ -244,6 +255,14 @@ task_cleanup
 if [ "$(state_app_id)" = "$ID" ]; then
     [ -x "$SCALE_HELPER" ] && "$SCALE_HELPER" taiji >/dev/null 2>&1 || true
     switch_ws taiji
+    write_state taiji closed 0 0
 fi
 printf '[taiji] exit %s\n' "$CODE" >> "$LOG_FILE"
+# Leave a short-lived marker so the UI can explain a failed launch instead of
+# silently snapping back to the desktop.
+if [ "$CODE" -gt 0 ] 2>/dev/null && [ "$CODE" -lt 128 ] 2>/dev/null; then
+    printf '%s\n' "$CODE" > "$STATE_DIR/last_exit" 2>/dev/null || true
+    printf '%s\n' "$NAME" > "$STATE_DIR/last_exit_name" 2>/dev/null || true
+    date +%s > "$STATE_DIR/last_exit_time" 2>/dev/null || true
+fi
 exit 0

@@ -25,7 +25,7 @@ static void oobe_focus_default(App *app, int step)
             break;
         case OOBE_STEP_THEME: {
             int idx = app->config.theme_auto ? 0 : app->config.theme + 1;
-            int n = theme_preset_count() + 1;
+            int n = theme_builtin_count() + 1;
             if (idx < 0 || idx >= n) idx = 0;
             app->oobe_focus = idx;
             break;
@@ -167,7 +167,7 @@ void oobe_input(App *app, InputAction action)
             app_rebuild(app);
             audio_play(SND_NAV);
         } else if (step == OOBE_STEP_THEME) {
-            int n = theme_preset_count() + 1;
+            int n = theme_builtin_count() + 1;
             app->oobe_focus = (app->oobe_focus + dir + n) % n;
             app_rebuild(app);
             audio_play(SND_NAV);

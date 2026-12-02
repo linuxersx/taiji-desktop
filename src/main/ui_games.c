@@ -235,9 +235,9 @@ static void build_card(App *app, lv_obj_t *parent, GameList *list, int idx,
     int cr = glass_radius();
     lv_obj_t *wrap = ui_rect(card, ix, 0, img, img, cr, PAL.surface);
     lv_obj_set_style_bg_opa(wrap, PAL.is_light ? 165 : 110, 0);
-    lv_obj_set_style_border_width(wrap, 1, 0);
-    lv_obj_set_style_border_color(wrap, lv_color_hex(PAL.border), 0);
-    lv_obj_set_style_border_opa(wrap, PAL.is_light ? 170 : 105, 0);
+    /* Covers are their own frame; a themed blue-gray hairline read as a
+     * stray blue border around every game tile. */
+    lv_obj_set_style_border_width(wrap, 0, 0);
     lv_obj_set_style_shadow_width(wrap, 14, 0);
     lv_obj_set_style_shadow_color(wrap, lv_color_hex(0x000000), 0);
     lv_obj_set_style_shadow_opa(wrap, PAL.is_light ? 30 : 60, 0);

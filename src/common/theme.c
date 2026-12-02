@@ -23,7 +23,8 @@ static int g_theme_count;
 
 static GlassStyle default_glass(void)
 {
-    GlassStyle g = {10, 1.25f, 0.08f, 0.35f, 0.28f, 0.30f, 0.22f, 0.18f};
+    GlassStyle g = {4, 1.15f, 0.095f, 0.62f, 0.42f, 0.40f, 0.18f, 0.34f,
+                    1, 0.75f, 1.0f};
     return g;
 }
 
@@ -45,6 +46,74 @@ static ResponsiveStyle default_resp(void)
 {
     ResponsiveStyle r = {720, 640, 480};
     return r;
+}
+
+/* Per-theme glass recipes.  The four built-in colour themes get a glass
+ * material that matches their palette instead of one shared recipe:
+ *   Deep Space - crisp, cool, transparent dock glass
+ *   Paper White - thin, low-wash frosted paper (no blown-out white)
+ *   Sunset     - warmer, richer and a little more milky
+ *   Forest     - soft, matte, low-contrast green glass */
+static GlassStyle builtin_glass(int index)
+{
+    GlassStyle g = default_glass();
+    switch (index) {
+    case 0: /* Deep Space */
+        g.blur_px = 4;
+        g.blur_passes = 1;
+        g.saturate = 1.18f;
+        g.fill_white = 0.095f;
+        g.white_wash = 0.75f;
+        g.rim_light = 0.62f;
+        g.rim_dark = 0.42f;
+        g.inner_shadow = 0.40f;
+        g.specular = 0.18f;
+        g.lens = 1.0f;
+        g.shadow = 0.34f;
+        break;
+    case 1: /* Paper White */
+        g.blur_px = 4;
+        g.blur_passes = 1;
+        g.saturate = 1.05f;
+        g.fill_white = 0.085f;
+        g.white_wash = 0.80f;
+        g.rim_light = 0.50f;
+        g.rim_dark = 0.16f;
+        g.inner_shadow = 0.22f;
+        g.specular = 0.10f;
+        g.lens = 0.60f;
+        g.shadow = 0.14f;
+        break;
+    case 2: /* Sunset */
+        g.blur_px = 4;
+        g.blur_passes = 1;
+        g.saturate = 1.35f;
+        g.fill_white = 0.075f;
+        g.white_wash = 0.35f;
+        g.rim_light = 0.72f;
+        g.rim_dark = 0.50f;
+        g.inner_shadow = 0.46f;
+        g.specular = 0.24f;
+        g.lens = 1.15f;
+        g.shadow = 0.40f;
+        break;
+    case 3: /* Forest */
+        g.blur_px = 4;
+        g.blur_passes = 1;
+        g.saturate = 1.10f;
+        g.fill_white = 0.090f;
+        g.white_wash = 0.28f;
+        g.rim_light = 0.52f;
+        g.rim_dark = 0.36f;
+        g.inner_shadow = 0.34f;
+        g.specular = 0.14f;
+        g.lens = 0.85f;
+        g.shadow = 0.26f;
+        break;
+    default:
+        break;
+    }
+    return g;
 }
 
 static ThemeStyle make_default(const char *name, Palette p)
@@ -269,6 +338,9 @@ static bool parse_theme_file(const char *path, ThemeStyle *out)
             else if (strcmp(key, "inner_shadow") == 0) t.glass.inner_shadow = strtof(val, NULL);
             else if (strcmp(key, "specular") == 0) t.glass.specular = strtof(val, NULL);
             else if (strcmp(key, "shadow") == 0) t.glass.shadow = strtof(val, NULL);
+            else if (strcmp(key, "blur_passes") == 0) t.glass.blur_passes = atoi(val);
+            else if (strcmp(key, "white_wash") == 0) t.glass.white_wash = strtof(val, NULL);
+            else if (strcmp(key, "lens") == 0) t.glass.lens = strtof(val, NULL);
         } else if (strcmp(section, "shape") == 0) {
             if (strcmp(key, "pad") == 0) t.shape.pad = atoi(val);
             else if (strcmp(key, "gap") == 0) t.shape.gap = atoi(val);
@@ -340,6 +412,17 @@ static bool parse_theme_file(const char *path, ThemeStyle *out)
 
 static void theme_push(const ThemeStyle *t)
 {
+    /* The same .ini may be installed in both assets/themes and
+     * /usr/share/taiji/themes.  Keep one entry per name, with the later
+     * (user/higher-priority) copy replacing the earlier one. */
+    if (t && !t->builtin) {
+        for (int i = 4; i < g_theme_count; i++) {
+            if (strcmp(g_themes[i].name, t->name) == 0) {
+                g_themes[i] = *t;
+                return;
+            }
+        }
+    }
     ThemeStyle *n = realloc(g_themes, sizeof(*g_themes) * (size_t)(g_theme_count + 1));
     if (!n) return;
     g_themes = n;
@@ -364,6 +447,20 @@ static void scan_dir(const char *dir)
     closedir(d);
 }
 
+static void scan_dir_once(const char *dir, char seen[][768], int *seen_count)
+{
+    if (!dir || !*dir) return;
+    char canon[768];
+    if (realpath(dir, canon) == NULL) canon[0] = '\0';
+    const char *key = canon[0] ? canon : dir;
+    for (int i = 0; i < *seen_count; i++)
+        if (strcmp(seen[i], key) == 0) return;
+    if (*seen_count >= 8) return;
+    snprintf(seen[*seen_count], 768, "%s", key);
+    (*seen_count)++;
+    scan_dir(dir);
+}
+
 void theme_reload_files(void)
 {
     free(g_themes);
@@ -371,21 +468,25 @@ void theme_reload_files(void)
     g_theme_count = 0;
     for (int i = 0; i < 4; i++) {
         ThemeStyle t = make_default(BUILTIN_NAMES[i], BUILTIN_PALETTES[i]);
+        t.glass = builtin_glass(i);
         theme_push(&t);
     }
     char dir[768];
-    /* User themes win by being scanned last; theme_find prefers the last
-     * exact-name match. */
+    char seen[8][768];
+    int seen_count = 0;
+    /* The asset root is often /usr/share/taiji itself, so "themes" and
+     * /usr/share/taiji/themes are the same directory.  Scanning it twice
+     * duplicated every theme and layout entry. */
     const char *asset = taiji_asset_root();
     if (asset && *asset) {
         snprintf(dir, sizeof(dir), "%s/themes", asset);
-        scan_dir(dir);
+        scan_dir_once(dir, seen, &seen_count);
     }
-    scan_dir("/usr/share/taiji/themes");
+    scan_dir_once("/usr/share/taiji/themes", seen, &seen_count);
     const char *home = getenv("HOME");
     if (home && *home) {
         snprintf(dir, sizeof(dir), "%s/.config/taiji/themes", home);
-        scan_dir(dir);
+        scan_dir_once(dir, seen, &seen_count);
     }
 }
 
@@ -448,6 +549,43 @@ int theme_preset_count(void) { return g_theme_count > 0 ? g_theme_count : 4; }
  * Layout/variant INI files remain loadable by name but are not listed as
  * separate colour themes. */
 int theme_builtin_count(void) { return 4; }
+
+int theme_layout_count(void)
+{
+    int n = 0;
+    for (int i = theme_builtin_count(); i < g_theme_count; i++)
+        if (g_themes[i].slot_count > 0) n++;
+    return n;
+}
+
+const char *theme_layout_name(int index)
+{
+    int n = 0;
+    for (int i = theme_builtin_count(); i < g_theme_count; i++) {
+        if (g_themes[i].slot_count <= 0) continue;
+        if (n++ == index) return g_themes[i].name;
+    }
+    return "";
+}
+
+void theme_apply_layout(const char *name)
+{
+    if (!name || !*name) return;
+    int idx = theme_find(name);
+    if (idx < 0) return;
+    const ThemeStyle *src = theme_theme_at(idx);
+    if (!src || src->slot_count <= 0) return;
+    ThemeStyle t = g_style;
+    snprintf(t.layout, sizeof(t.layout), "%s", src->layout);
+    t.shape = src->shape;
+    t.responsive = src->responsive;
+    t.comp = src->comp;
+    t.slot_count = src->slot_count;
+    memcpy(t.slots, src->slots, sizeof(t.slots));
+    t.slot_compact_count = src->slot_compact_count;
+    memcpy(t.slots_compact, src->slots_compact, sizeof(t.slots_compact));
+    theme_apply_style(&t);
+}
 
 #define MAX_SYMBOL_FONTS 16
 static lv_font_t *g_symbol_fonts[MAX_SYMBOL_FONTS];

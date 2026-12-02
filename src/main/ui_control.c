@@ -238,19 +238,28 @@ static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
         ui_set_focus_ring(row, true, PAL.accent);
 
     int pad = 8;
-    int icon = compact ? 20 : 24;
-    ui_label(row, bt ? LV_SYMBOL_BLUETOOTH : LV_SYMBOL_WIFI,
-             compact ? FONT_MD : FONT_LG, PAL.text, pad, 5, icon, icon + 4);
-
-    int title_x = pad + icon + 6;
+    int icon = compact ? 18 : 20;
     int chev_w = 14;
     int toggle_w = compact ? 30 : 36;
+    int toggle_h = 18;
+    /* Icon above, switch below it; the expand chevron keeps the far right
+     * corner to itself. */
+    int left_w = (toggle_w > icon ? toggle_w : icon) + 4;
+    int icon_x = pad + (left_w - icon) / 2;
+    int toggle_x = pad + (left_w - toggle_w) / 2;
+    int toggle_y = h - toggle_h - 6;
+    int title_x = pad + left_w + 8;
+    int title_y = (h - 48) / 2;
+    if (title_y < 6) title_y = 6;
+    int sub_y = title_y + 24;
+    ui_label(row, bt ? LV_SYMBOL_BLUETOOTH : LV_SYMBOL_WIFI,
+             compact ? FONT_SM : FONT_MD, PAL.text, icon_x, 6, icon, icon + 4);
     ui_label(row, bt ? "蓝牙" : "Wi-Fi",
              compact ? FONT_SM : FONT_MD, PAL.text,
-             title_x, 3, w - title_x - chev_w - pad, 22);
+             title_x, title_y, w - title_x - chev_w - pad, 22);
     ui_label(row, expanded ? LV_SYMBOL_DOWN : LV_SYMBOL_RIGHT, FONT_XS,
-             selected ? PAL.accent2 : PAL.text3,
-             w - chev_w - pad, 7, chev_w, 16);
+             selected ? PAL.accent2 : PAL.text,
+             w - chev_w - pad, (h - 16) / 2, chev_w, 16);
 
     char sub[256];
     sub[0] = '\0';
@@ -287,25 +296,217 @@ static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
     bool show_sub = h >= 50;
     lv_obj_t *value = ui_label(row, show_sub ? sub : "",
                                FONT_SM,
-                               on ? PAL.text2 : PAL.text3,
-                               pad, h - 28,
-                               w - pad * 2 - toggle_w - 4, 24);
+                               on ? PAL.text : PAL.text,
+                               title_x, sub_y,
+                               w - title_x - pad - toggle_w - 4, 24);
     lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
 
-    int toggle_h = 18;
-    lv_obj_t *toggle = ui_rect(row, w - toggle_w - pad,
-                               h - toggle_h - 5, toggle_w, toggle_h,
-                               toggle_h / 2,
+    lv_obj_t *toggle = ui_rect(row, toggle_x, toggle_y,
+                               toggle_w, toggle_h, toggle_h / 2,
                                on ? PAL.success : PAL.elevated);
     lv_obj_set_style_bg_opa(toggle, on ? 220 : 180, 0);
     ui_label_center(toggle, on ? "开" : "关", FONT_XS,
-                    on ? 0xFF06111A : PAL.text2, 0, 1, toggle_w, 16);
+                    on ? 0xFF06111A : PAL.text, 0, 1, toggle_w, 16);
     lv_obj_add_flag(toggle, LV_OBJ_FLAG_CLICKABLE);
     RadioClickCtx *swctx = xmalloc(sizeof(*swctx));
     swctx->app = app;
     swctx->col = col;
     lv_obj_add_event_cb(toggle, radio_switch_clicked, LV_EVENT_CLICKED, swctx);
     lv_obj_add_event_cb(toggle, ctx_free, LV_EVENT_DELETE, swctx);
+}
+
+/* Right-hand audio pane: master, output device, microphone and per-app
+ * streams all live in one list. */
+static void control_volume_pane(App *app, lv_obj_t *panel, int x, int y,
+                                int w, int h, bool compact)
+{
+    const AudioGraph *g = &app->audio;
+    int row_h = compact ? 30 : 34;
+    int gap = 6;
+    VolRow rows[64];
+    int n = app_volume_rows(app, rows, 64);
+    int focus = app->control_focus;
+    if (focus >= n) focus = n > 0 ? n - 1 : 0;
+    int def_src = 0;
+    for (int i = 0; i < g->source_count; i++)
+        if (g->sources[i].is_default) { def_src = i; break; }
+
+    lv_obj_t *list = lv_obj_create(panel);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_pos(list, ui_scale_x(x), ui_scale_y(y));
+    lv_obj_set_size(list, ui_scale_x(w), ui_scale_y(h));
+    lv_obj_set_style_pad_all(list, 0, 0);
+    lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
+    ui_scrollbar_style(list);
+    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+
+    int pad = 6;
+    int input_idx = n;
+    for (int i = 0; i < n; i++)
+        if (rows[i].kind == VOL_ROW_INPUT) { input_idx = i; break; }
+    int vol_rows = input_idx;
+    int in_rows = n - input_idx;
+    int vol_h = vol_rows > 0 ? vol_rows * (row_h + gap) - gap + pad * 2 : 0;
+    int in_top = vol_rows * (row_h + gap) + 8;
+    int in_h = in_rows > 0 ? in_rows * (row_h + gap) - gap + pad * 2 : 0;
+    if (vol_h > 0) {
+        lv_obj_t *grp = ui_rect(list, 0, 0, w, vol_h, 12, PAL.card);
+        lv_obj_set_style_bg_opa(grp, 42, 0);
+        lv_obj_set_style_border_width(grp, 1, 0);
+        lv_obj_set_style_border_color(grp, lv_color_hex(PAL.border), 0);
+        lv_obj_set_style_border_opa(grp, 52, 0);
+    }
+    if (in_h > 0) {
+        lv_obj_t *grp = ui_rect(list, 0, in_top, w, in_h, 12, PAL.card);
+        lv_obj_set_style_bg_opa(grp, 42, 0);
+        lv_obj_set_style_border_width(grp, 1, 0);
+        lv_obj_set_style_border_color(grp, lv_color_hex(PAL.border), 0);
+        lv_obj_set_style_border_opa(grp, 52, 0);
+    }
+    int cy = pad;
+    lv_obj_t *focus_row = NULL;
+    for (int r = 0; r < n; r++) {
+        VolRow vr = rows[r];
+        if (r == input_idx && input_idx < n) cy = in_top + pad;
+        bool sub = (vr.kind == VOL_ROW_SINK || vr.kind == VOL_ROW_SOURCE ||
+                    vr.kind == VOL_ROW_APP);
+        int rx = pad + (sub ? 12 : 0);
+        int rw = w - pad * 2 - (sub ? 12 : 0);
+        bool focused = (app->control_col == 1 && r == focus);
+        lv_obj_t *row = ui_rect(list, rx, cy, rw, row_h, 10,
+                                focused ? PAL.accent : PAL.card);
+        lv_obj_set_style_bg_opa(row, focused ? 58 : (sub ? 30 : 42), 0);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row,
+            lv_color_hex(focused ? PAL.accent : PAL.border), 0);
+        lv_obj_set_style_border_opa(row, focused ? 150 : 55, 0);
+        if (focused) {
+            ui_set_focus_ring(row, true, PAL.accent);
+            focus_row = row;
+        }
+
+        char label[96] = "";
+        char value[64] = "";
+        int pct = -1;
+        bool muted = false;
+        bool expandable = false;
+        bool expanded = false;
+        bool selected = false;
+        switch (vr.kind) {
+        case VOL_ROW_MASTER:
+            snprintf(label, sizeof(label), "主音量");
+            pct = app->sysvol.percent;
+            muted = app->sysvol.muted;
+            break;
+        case VOL_ROW_OUTPUT:
+            snprintf(label, sizeof(label), "输出设备");
+            if (g->sink_count == 0) {
+                snprintf(value, sizeof(value), "无");
+            } else {
+                for (int i = 0; i < g->sink_count; i++)
+                    if (g->sinks[i].is_default) {
+                        snprintf(value, sizeof(value), "%s", g->sinks[i].name);
+                        break;
+                    }
+            }
+            expandable = g->sink_count > 0;
+            expanded = app->vol_out_open;
+            break;
+        case VOL_ROW_SINK: {
+            int si = vr.index;
+            if (si >= 0 && si < g->sink_count) {
+                snprintf(label, sizeof(label), "%s", g->sinks[si].name);
+                pct = g->sinks[si].percent;
+                muted = g->sinks[si].muted;
+                selected = g->sinks[si].is_default;
+            }
+            break;
+        }
+        case VOL_ROW_INPUT:
+            snprintf(label, sizeof(label), "输入设备");
+            if (g->source_count == 0) {
+                snprintf(value, sizeof(value), "无");
+            } else {
+                snprintf(value, sizeof(value), "%s", g->sources[def_src].name);
+            }
+            expandable = g->source_count > 0;
+            expanded = app->vol_in_open;
+            break;
+        case VOL_ROW_SOURCE: {
+            int si = vr.index;
+            if (si >= 0 && si < g->source_count) {
+                snprintf(label, sizeof(label), "%s", g->sources[si].name);
+                pct = g->sources[si].percent;
+                muted = g->sources[si].muted;
+                selected = g->sources[si].is_default;
+            }
+            break;
+        }
+        case VOL_ROW_APPS:
+            snprintf(label, sizeof(label), "应用程序");
+            if (g->app_count == 0) snprintf(value, sizeof(value), "无");
+            else snprintf(value, sizeof(value), "%d 个", g->app_count);
+            expandable = g->app_count > 0;
+            expanded = app->vol_apps_open;
+            break;
+        case VOL_ROW_APP: {
+            int ai = vr.index;
+            if (ai >= 0 && ai < g->app_count) {
+                snprintf(label, sizeof(label), "%s", g->apps[ai].name);
+                pct = g->apps[ai].percent;
+                muted = g->apps[ai].muted;
+            }
+            break;
+        }
+        }
+        if (pct >= 0) {
+            if (value[0] == 0)
+                snprintf(value, sizeof(value), "%s%d%%", muted ? "静音 " : "", pct);
+            else
+                snprintf(value + strlen(value), sizeof(value) - strlen(value),
+                         "  %d%%", pct);
+        }
+
+        int text_x = 12;
+        int text_w = rw - 28;
+        if (expandable || value[0]) text_w -= 70;
+        if (selected) {
+            ui_label(row, LV_SYMBOL_OK, FONT_XS, PAL.success,
+                     12, (row_h - 18) / 2, 16, 18);
+            text_x = 32;
+            text_w -= 20;
+        }
+        ui_label(row, label, compact ? FONT_XS : FONT_SM, PAL.text,
+                 text_x, (row_h - 20) / 2, text_w, 20);
+        if (value[0]) {
+            int val_w = expandable ? 74 : 92;
+            lv_obj_t *v = ui_label(row, value, compact ? FONT_XS : FONT_SM,
+                                   selected ? PAL.accent2 : PAL.text,
+                                   rw - 118, (row_h - 20) / 2, val_w, 20);
+            lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
+            lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
+        }
+        if (expandable) {
+            ui_label(row, expanded ? LV_SYMBOL_UP : LV_SYMBOL_DOWN,
+                     FONT_XS, PAL.text, rw - 30, (row_h - 16) / 2, 16, 16);
+        }
+        if (pct >= 0) {
+            int bw = rw - 24;
+            lv_obj_t *bg = ui_rect(row, 12, row_h - 8, bw, 3, 1, PAL.elevated);
+            lv_obj_set_style_bg_opa(bg, 200, 0);
+            int fw = bw * pct / 100;
+            if (fw < 2) fw = 2;
+            lv_obj_t *fg = ui_rect(row, 12, row_h - 8, fw, 3, 1, PAL.accent2);
+            lv_obj_set_style_bg_opa(fg, 255, 0);
+        }
+        cy += row_h + gap;
+    }
+    lv_obj_update_layout(list);
+    if (focus_row) lv_obj_scroll_to_view(focus_row, LV_ANIM_OFF);
+    if (n == 0)
+        ui_label(panel, "音频服务不可用", FONT_XS, PAL.text, x, y, w, 24);
 }
 
 static void network_clicked(lv_event_t *e)
@@ -656,13 +857,13 @@ static void draw_brightness_strip(App *app, lv_obj_t *card, int y, int cw,
     int value_h = ui_text_height(FONT_XS);
     int row_h = icon_h > value_h ? icon_h : value_h;
     app->ui.control_brightness_icon =
-        ui_label(card, LV_SYMBOL_EYE_OPEN, FONT_SM, PAL.text2,
+        ui_label(card, LV_SYMBOL_EYE_OPEN, FONT_SM, PAL.text,
                  14, y + (row_h - icon_h) / 2, 24, icon_h);
     char pbuf[16];
     if (system_brightness_available()) snprintf(pbuf, sizeof(pbuf), "%d%%", pct);
     else snprintf(pbuf, sizeof(pbuf), "--");
     app->ui.control_brightness_value =
-        ui_label(card, pbuf, FONT_XS, PAL.text3, cw - 14 - 60,
+        ui_label(card, pbuf, FONT_XS, PAL.text, cw - 14 - 60,
                  y + (row_h - value_h) / 2, 60, value_h);
     lv_obj_set_style_text_align(app->ui.control_brightness_value,
                                 LV_TEXT_ALIGN_RIGHT, 0);
@@ -761,26 +962,28 @@ static void control_option_row(App *app, lv_obj_t *panel, int x, int y,
         ui_set_focus_ring(r, true, PAL.accent);
 
     int pad = 8;
-    int icon = compact ? 20 : 24;
+    int icon = compact ? 18 : 20;
     int pct = app->sys.battery;
     int vol = app->sysvol.percent;
     bool muted = !app->sysvol.available || app->sysvol.muted || vol <= 0;
     const char *sym = power ? (pct >= 0 ? battery_icon(pct) : LV_SYMBOL_CHARGE)
                             : volume_symbol(vol, muted);
-    ui_label(r, sym, compact ? FONT_MD : FONT_LG, PAL.text,
-             pad, 5, icon, icon + 4);
-
-    int title_x = pad + icon + 6;
+    int title_x = pad + icon + 12;
     int chev_w = 14;
+    int title_y = (h - 48) / 2;
+    if (title_y < 6) title_y = 6;
+    int sub_y = title_y + 24;
+    ui_label(r, sym, compact ? FONT_SM : FONT_MD, PAL.text,
+             pad, title_y, icon, icon + 4);
     ui_label(r, power ? "电源" : "音量", compact ? FONT_SM : FONT_MD, PAL.text,
-             title_x, 3, w - title_x - chev_w - pad, 22);
-    ui_label(r, LV_SYMBOL_RIGHT, FONT_XS, selected ? PAL.accent2 : PAL.text3,
-             w - chev_w - pad, 7, chev_w, 16);
+             title_x, title_y, w - title_x - chev_w - pad, 22);
+    ui_label(r, LV_SYMBOL_RIGHT, FONT_XS, selected ? PAL.accent2 : PAL.text,
+             w - chev_w - pad, (h - 16) / 2, chev_w, 16);
 
     char sub[96];
     if (power) {
         if (pct < 0) snprintf(sub, sizeof(sub), "没有检测到电池");
-        else snprintf(sub, sizeof(sub), "%d%%  /  %s", pct,
+        else snprintf(sub, sizeof(sub), "%d%%  %s", pct,
                       app->sys.charging ? "充电中" : "使用电池");
     } else {
         if (!app->sysvol.available) snprintf(sub, sizeof(sub), "不可用");
@@ -789,8 +992,8 @@ static void control_option_row(App *app, lv_obj_t *panel, int x, int y,
     }
     bool show_sub = h >= 50;
     lv_obj_t *value = ui_label(r, show_sub ? sub : "", FONT_SM,
-                               selected ? PAL.text2 : PAL.text3,
-                               pad, h - 28, w - pad * 2 - chev_w - 4, 24);
+                               selected ? PAL.text : PAL.text,
+                               title_x, sub_y, w - title_x - pad - chev_w - 4, 24);
     lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
     (void)tiny;
 }
@@ -826,17 +1029,17 @@ static void draw_power_module(App *app, lv_obj_t *card, int y, int cw,
         (app->power_module == (gpu ? 1 : 0));
     int title_h = (compact || very_compact) ? 18 : 20;
     lv_font_t *title_font = (compact || very_compact) ? FONT_SM : FONT_MD;
-    uint32_t title_color = active ? PAL.accent2 : PAL.text2;
+    uint32_t title_color = active ? PAL.accent2 : PAL.text;
     ui_label(card, gpu ? "GPU" : "CPU", title_font, title_color,
              14, y, 46, title_h);
     if (gpu && !very_compact) {
         ui_label(card, app->gpu.name[0] ? app->gpu.name : "GPU",
-                 FONT_XS, PAL.text3, 52, y + 1, cw - 160, title_h);
+                 FONT_XS, PAL.text, 52, y + 1, cw - 160, title_h);
     }
 
-    int row_y = y + title_h + ((compact || very_compact) ? 2 : 4);
+    int row_y = y + title_h + ((compact || very_compact) ? 6 : 8);
     int pill_h = very_compact ? 22 : (compact ? 26 : 38);
-    int gapw = 6;
+    int gapw = 10;
     int avail = cw - 24;
     if (avail < count * 40) avail = count * 40;
     int bw = (avail - (count - 1) * gapw) / count;
@@ -861,11 +1064,11 @@ static void draw_power_module(App *app, lv_obj_t *card, int y, int cw,
             lv_color_hex(current ? PAL.accent : PAL.border), 0);
         lv_obj_set_style_border_opa(btn, current ? 220 : 70, 0);
         lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-        if (active && app->control_focus == i)
+        if (active && app->control_col == 1 && app->control_focus == i)
             ui_set_focus_ring(btn, true, PAL.accent2);
         ui_label_center(btn,
                         gpu ? gpu_mode_label(mode) : perf_mode_label(mode),
-                        pill_font, current ? PAL.text : PAL.text2,
+                        pill_font, current ? PAL.text : PAL.text,
                         0, (pill_h - 14) / 2, bw, 16);
 
         PowerClickCtx *ctx = xmalloc(sizeof(*ctx));
@@ -1035,8 +1238,11 @@ void ui_build_modal_control(App *app)
     int ppw = ui_scale_x(pw);
     int pph = ui_scale_y(ph);
     int prad = ui_scale_y(ui_clamp((int)(22.0f * cs), 14, 40));
+    /* Low tint keeps the panel a translucent liquid-glass sheet.  The old
+     * 205/255 tint mixed 80 % of the very dark theme surface into it, which
+     * made the control centre look like an opaque black card. */
     lv_obj_t *panel = backdrop_glass(app->ui.modal, ppx, ppy, ppw, pph,
-                                     prad, PAL.is_light ? 155 : 205,
+                                     prad, PAL.is_light ? 135 : 112,
                                      GLASS_PANEL);
     lv_obj_set_style_bg_opa(panel, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(panel, 0, 0);
@@ -1065,8 +1271,9 @@ void ui_build_modal_control(App *app)
         else hfont = FONT_XS;
     }
     int hline = lv_font_get_line_height(hfont);
-    ui_label(panel, heading, hfont, PAL.text, inner,
-             (header_h - hline) / 2, cw, hline + 2);
+    int title_y = (header_h - hline) / 2;
+    if (title_y < 8) title_y = 8;
+    ui_label(panel, heading, hfont, PAL.text, inner + 2, title_y, cw, hline + 2);
 
     if (app->control_view != STATUS_WIFI) {
         int card_y = header_h + 6;
@@ -1120,7 +1327,7 @@ void ui_build_modal_control(App *app)
                           pct <= 15 ? "电量偏低" : "电量正常");
             int health = app->sys.battery_health;
             char hbuf[96];
-            uint32_t hcolor = PAL.text3;
+            uint32_t hcolor = PAL.text;
             if (health >= 0) {
                 const char *raw = battery_health_text(app->sys.battery_health_label);
                 if (raw && *raw)
@@ -1170,7 +1377,7 @@ void ui_build_modal_control(App *app)
             ui_label_center(card, big, big_font, PAL.text, 0, y_cur, cw, h_big);
             y_cur += h_big + gap2;
             if (h_state > 0) {
-                ui_label_center(card, state, state_font, PAL.text2,
+                ui_label_center(card, state, state_font, PAL.text,
                                 (cw - text_w) / 2, y_cur, text_w, h_state);
                 y_cur += h_state + gap2;
             }
@@ -1180,7 +1387,7 @@ void ui_build_modal_control(App *app)
             }
 
             if (modules > 0) {
-                lv_obj_t *divider = ui_rect(card, 12, body_y + hero_h, cw - 24, 1, 0, PAL.text2);
+                lv_obj_t *divider = ui_rect(card, 12, body_y + hero_h, cw - 24, 1, 0, PAL.border);
                 lv_obj_set_style_bg_opa(divider, 190, 0);
                 int my = body_y + hero_h + 4;
                 if (has_cpu) {
@@ -1197,12 +1404,12 @@ void ui_build_modal_control(App *app)
                     ui_button_hint(app, hint, sizeof(hint), modules > 1 ?
                         "上下切换模块 / 左右选择 / {A} 应用" :
                         "左右选择 / {A} 应用");
-                    ui_label(card, hint, FONT_XS, PAL.text3,
+                    ui_label(card, hint, FONT_XS, PAL.text,
                              14, body_y + body_h - 36, cw - 28, 16);
                     const char *detail = (app->power_module == 1 && has_gpu) ?
                         app->gpu.detail : app->perf.detail;
                     if (!detail || !*detail) detail = "由系统驱动管理";
-                    ui_label(card, detail, FONT_XS, PAL.text3,
+                    ui_label(card, detail, FONT_XS, PAL.text,
                              14, body_y + body_h - 18, cw - 28, 18);
                 }
             }
@@ -1275,7 +1482,7 @@ void ui_build_modal_control(App *app)
             lv_obj_add_event_cb(hit, volume_slider_drag, LV_EVENT_PRESSING, app);
 
             if (show_hint) {
-                ui_label_center(card, hint, FONT_XS, PAL.text3,
+                ui_label_center(card, hint, FONT_XS, PAL.text,
                                 4, hint_y, cw - 8, hint_h);
             }
             ui_update_volume_modal(app);
@@ -1303,13 +1510,13 @@ void ui_build_modal_control(App *app)
             top_y += time_h;
             if (show_date) {
                 top_y += 4;
-                ui_label_center(card, datebuf, date_font, PAL.text2, 8, top_y,
+                ui_label_center(card, datebuf, date_font, PAL.text, 8, top_y,
                                 cw - 16, date_h);
                 top_y += date_h;
             }
             if (show_local) {
                 top_y += 4;
-                ui_label_center(card, "本地时间", FONT_XS, PAL.text3, 0, top_y,
+                ui_label_center(card, "本地时间", FONT_XS, PAL.text, 0, top_y,
                                 cw, local_h);
             }
         } else {
@@ -1346,17 +1553,17 @@ void ui_build_modal_control(App *app)
             ui_label_center(card, disp_name, name_font, PAL.text,
                             8, top_y, text_w, name_h);
             top_y += name_h + 4;
-            ui_label_center(card, line, line_font, PAL.text2,
+            ui_label_center(card, line, line_font, PAL.text,
                             8, top_y, text_w, line_h);
             top_y += line_h;
             if (labels_h > 0) {
                 top_y += 4;
-                ui_label_center(card, labels, FONT_XS, PAL.text3,
+                ui_label_center(card, labels, FONT_XS, PAL.text,
                                 8, top_y, text_w, labels_h);
             }
             if (show_hint) {
                 int hint_y = card_h - hint_h - 4;
-                ui_label_center(card, hint, FONT_XS, PAL.text3,
+                ui_label_center(card, hint, FONT_XS, PAL.text,
                                 8, hint_y, text_w, hint_h);
             }
         }
@@ -1379,9 +1586,9 @@ void ui_build_modal_control(App *app)
     int area_bottom = content_h - bottom_h - 8;
     if (area_bottom < y + 40) area_bottom = y + 40;
 
-    int row_gap = 8;
+    int row_gap = 14;
     int avail_rows = area_bottom - y;
-    int radio_h = ui_clamp((avail_rows - row_gap * 3) / 4, 52, 72);
+    int radio_h = ui_clamp((avail_rows - row_gap * 3) / 4, 54, 96);
     int row_y = y;
     control_radio_row(app, panel, inner, row_y, side_w, radio_h, false,
                       cs, compact, tiny);
@@ -1396,7 +1603,7 @@ void ui_build_modal_control(App *app)
                        false, cs, compact, tiny);
 
     lv_obj_t *divider = ui_rect(panel, inner + side_w + gap / 2, y, 1,
-                                area_bottom - y, 0, PAL.text3);
+                                area_bottom - y, 0, PAL.text);
     lv_obj_set_style_bg_opa(divider, 190, 0);
 
     /* Power is an inline right-hand section, just like the Wi-Fi/Bluetooth
@@ -1424,43 +1631,43 @@ void ui_build_modal_control(App *app)
         int py = 10;
         if (!has_cpu && !has_gpu) {
             ui_label_center(card, "当前平台未提供 CPU/GPU 性能调节",
-                            FONT_XS, PAL.text3, 8, 24, right_w - 16, 40);
+                            FONT_XS, PAL.text, 8, 24, right_w - 16, 40);
             py = 72;
         } else {
             if (has_cpu) {
                 draw_power_module(app, card, py, right_w, 0, false,
                                   pcompact, pvery);
-                py += pcompact ? 52 : 62;
+                py += pcompact ? 60 : 74;
             }
             if (has_cpu && has_gpu) {
                 lv_obj_t *div = ui_rect(card, 12, py - 8, right_w - 24, 1,
-                                        0, PAL.text3);
+                                        0, PAL.text);
                 lv_obj_set_style_bg_opa(div, 190, 0);
             }
             if (has_gpu) {
                 draw_power_module(app, card, py, right_w, 0, true,
                                   pcompact, pvery);
-                py += pcompact ? 52 : 62;
+                py += pcompact ? 60 : 74;
             }
         }
-        lv_obj_t *div = ui_rect(card, 12, py - 6, right_w - 24, 1, 0, PAL.text2);
+        lv_obj_t *div = ui_rect(card, 12, py - 6, right_w - 24, 1, 0, PAL.border);
         lv_obj_set_style_bg_opa(div, 190, 0);
-        ui_label(card, "亮度", FONT_XS, PAL.text2, 14, py + 2, right_w - 28, 18);
+        ui_label(card, "亮度", FONT_XS, PAL.text, 14, py + 2, right_w - 28, 18);
         draw_brightness_strip(app, card, py + 24, right_w, 44, pcompact);
         py += 70;
 
         /* Fan */
-        lv_obj_t *divf = ui_rect(card, 12, py - 8, right_w - 24, 1, 0, PAL.text2);
+        lv_obj_t *divf = ui_rect(card, 12, py - 8, right_w - 24, 1, 0, PAL.border);
         lv_obj_set_style_bg_opa(divf, 190, 0);
         lv_obj_t *fan_head = ui_rect(card, 8, py, right_w - 16, 22, 9, 0x000000);
         lv_obj_set_style_bg_opa(fan_head, LV_OPA_TRANSP, 0);
         lv_obj_add_flag(fan_head, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(fan_head, fan_toggle_clicked, LV_EVENT_CLICKED, app);
-        if (app->power_row == 2) {
+        if (app->control_col == 1 && app->power_row == 2) {
             ui_set_focus_ring(fan_head, true, PAL.accent2);
             focus_obj = fan_head;
         }
-        ui_label(card, "风扇", FONT_SM, PAL.text2, 14, py + 1, 60, 20);
+        ui_label(card, "风扇", FONT_SM, PAL.text, 14, py + 1, 60, 20);
         char fan_s[64];
         if (!app->fan.available) snprintf(fan_s, sizeof(fan_s), "不可用");
         else if (!app->fan.manual) snprintf(fan_s, sizeof(fan_s), "自动");
@@ -1470,7 +1677,7 @@ void ui_build_modal_control(App *app)
             snprintf(t, sizeof(t), "  %d°C", app->fan.temp_c);
             strncat(fan_s, t, sizeof(fan_s) - strlen(fan_s) - 1);
         }
-        ui_label(card, fan_s, FONT_SM, PAL.text3, 60, py + 1,
+        ui_label(card, fan_s, FONT_SM, PAL.text, 60, py + 1,
                  right_w - 150, 20);
         lv_obj_t *fan_mode = ui_rect(card, right_w - 84, py - 1, 76, 22, 11,
                                      app->fan.manual ? PAL.accent : PAL.elevated);
@@ -1494,13 +1701,13 @@ void ui_build_modal_control(App *app)
         lv_obj_set_style_bg_opa(fan_persist, LV_OPA_TRANSP, 0);
         lv_obj_add_flag(fan_persist, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(fan_persist, fan_persist_clicked, LV_EVENT_CLICKED, app);
-        if (app->power_row == 3) {
+        if (app->control_col == 1 && app->power_row == 3) {
             ui_set_focus_ring(fan_persist, true, PAL.accent2);
             focus_obj = fan_persist;
         }
         char fph[64];
         snprintf(fph, sizeof(fph), "持久化风扇: %s", app->config.fan_persist ? "开" : "关");
-        ui_label(card, fph, FONT_SM, app->config.fan_persist ? PAL.accent2 : PAL.text3,
+        ui_label(card, fph, FONT_SM, app->config.fan_persist ? PAL.accent2 : PAL.text,
                  14, py + 51, right_w - 28, 20);
         py += 78;
 
@@ -1509,13 +1716,14 @@ void ui_build_modal_control(App *app)
         lv_obj_set_style_bg_opa(adv_head, LV_OPA_TRANSP, 0);
         lv_obj_add_flag(adv_head, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(adv_head, adv_toggle_clicked, LV_EVENT_CLICKED, app);
-        if (app->power_row == 4 && (!app->power_adv_open || app->adv_focus < 0)) {
+        if (app->control_col == 1 && app->power_row == 4 &&
+            (!app->power_adv_open || app->adv_focus < 0)) {
             ui_set_focus_ring(adv_head, true, PAL.accent2);
             focus_obj = adv_head;
         }
-        ui_label(card, "高级频率", FONT_SM, PAL.text2, 14, py + 1, 110, 20);
+        ui_label(card, "高级频率", FONT_SM, PAL.text, 14, py + 1, 110, 20);
         ui_label(card, app->power_adv_open ? LV_SYMBOL_UP : LV_SYMBOL_DOWN,
-                 FONT_XS, PAL.text3, right_w - 30, py + 2, 16, 16);
+                 FONT_XS, PAL.text, right_w - 30, py + 2, 16, 16);
         py += 26;
 
         if (app->power_adv_open) {
@@ -1529,14 +1737,15 @@ void ui_build_modal_control(App *app)
                     if (c->freqs[k] <= c->max_freq) vidx = k;
                 lv_obj_t *fr = ui_rect(card, 8, py - 2, right_w - 16, 46, 9, 0x000000);
                 lv_obj_set_style_bg_opa(fr, LV_OPA_TRANSP, 0);
-                if (app->power_row == 4 && app->adv_focus == af) {
+                if (app->control_col == 1 && app->power_row == 4 &&
+                    app->adv_focus == af) {
                     ui_set_focus_ring(fr, true, PAL.accent2);
                     focus_obj = fr;
                 }
                 char lab[64];
                 snprintf(lab, sizeof(lab), "%s  %ld MHz", c->label,
                          c->max_freq / 1000);
-                ui_label(card, lab, FONT_SM, PAL.text2, 14, py, right_w - 28, 20);
+                ui_label(card, lab, FONT_SM, PAL.text, 14, py, right_w - 28, 20);
                 draw_tune_slider(app, card, 18, py + 24, right_w - 36,
                                  TUNE_CPU_MAX, i, 0, c->freq_count - 1, vidx);
                 py += 52;
@@ -1547,7 +1756,8 @@ void ui_build_modal_control(App *app)
                 int gidx = gpu_freq_current_index(&app->gpu);
                 lv_obj_t *fr = ui_rect(card, 8, py - 2, right_w - 16, 46, 9, 0x000000);
                 lv_obj_set_style_bg_opa(fr, LV_OPA_TRANSP, 0);
-                if (app->power_row == 4 && app->adv_focus == af) {
+                if (app->control_col == 1 && app->power_row == 4 &&
+                    app->adv_focus == af) {
                     ui_set_focus_ring(fr, true, PAL.accent2);
                     focus_obj = fr;
                 }
@@ -1557,7 +1767,7 @@ void ui_build_modal_control(App *app)
                 else
                     snprintf(lab, sizeof(lab), "GPU 最高  %ld MHz",
                              gpu_freq_at(&app->gpu, gidx) / 1000000);
-                ui_label(card, lab, FONT_SM, PAL.text2, 14, py, right_w - 28, 20);
+                ui_label(card, lab, FONT_SM, PAL.text, 14, py, right_w - 28, 20);
                 draw_tune_slider(app, card, 18, py + 24, right_w - 36,
                                  TUNE_GPU_MAX, 0, 0, gc - 1, gidx);
                 py += 52;
@@ -1567,25 +1777,27 @@ void ui_build_modal_control(App *app)
             lv_obj_set_style_bg_opa(rst, 70, 0);
             lv_obj_add_flag(rst, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(rst, tune_restore_clicked, LV_EVENT_CLICKED, app);
-            if (app->power_row == 4 && app->adv_focus == af) {
+            if (app->control_col == 1 && app->power_row == 4 &&
+                app->adv_focus == af) {
                 ui_set_focus_ring(rst, true, PAL.accent2);
                 focus_obj = rst;
             }
-            ui_label_center(rst, "恢复自动", FONT_XS, PAL.text2, 0, 2,
+            ui_label_center(rst, "恢复自动", FONT_XS, PAL.text, 0, 2,
                             (right_w - 36) / 2, 18);
             lv_obj_t *freqp = ui_rect(card, 14 + (right_w - 36) / 2 + 8, py,
                                       (right_w - 36) / 2, 22, 11, PAL.elevated);
             lv_obj_set_style_bg_opa(freqp, 70, 0);
             lv_obj_add_flag(freqp, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(freqp, freq_persist_clicked, LV_EVENT_CLICKED, app);
-            if (app->power_row == 4 && app->adv_focus == af + 1) {
+            if (app->control_col == 1 && app->power_row == 4 &&
+                app->adv_focus == af + 1) {
                 ui_set_focus_ring(freqp, true, PAL.accent2);
                 focus_obj = freqp;
             }
             char fpl[64];
             snprintf(fpl, sizeof(fpl), "持久化: %s", app->config.freq_persist ? "开" : "关");
             ui_label_center(freqp, fpl, FONT_XS,
-                            app->config.freq_persist ? PAL.accent2 : PAL.text2,
+                            app->config.freq_persist ? PAL.accent2 : PAL.text,
                             0, 2, (right_w - 36) / 2, 18);
             py += 30;
         }
@@ -1602,37 +1814,20 @@ void ui_build_modal_control(App *app)
                        compact ? "{A} 应用  {B} 返回"
                                : "上下 切换 CPU/GPU   左右 选择    {A} 应用    {B} 返回");
         int hy = content_h - bottom_h - 2;
-        ui_label_center(panel, phint, FONT_XS, PAL.text3,
+        ui_label_center(panel, phint, FONT_XS, PAL.text,
                         inner, hy, cw - 8, bottom_h);
         return;
     }
 
-    /* Volume still opens as a compact sub-page of the same control centre. */
     if (app->control_row == 3) {
-        const char *title = "音量";
-        char big[48];
-        int vol = app->sysvol.percent;
-        bool muted = !app->sysvol.available || app->sysvol.muted || vol <= 0;
-        if (!app->sysvol.available) snprintf(big, sizeof(big), "--");
-        else if (muted) snprintf(big, sizeof(big), "静音");
-        else snprintf(big, sizeof(big), "%d%%", vol);
-        int top = y + (area_bottom - y) / 5;
-        ui_label(panel, title, FONT_SM, PAL.text3, right_x, top, right_w, 20);
-        ui_label_center(panel, big, FONT_HERO, PAL.text,
-                        right_x, top + 24, right_w, 56);
-        ui_label_center(panel, "调节系统音量", FONT_XS, PAL.text2,
-                        right_x, top + 84, right_w, 22);
-        char openhint[96];
-        ui_button_hint(app, openhint, sizeof(openhint),
-                       compact ? "{A} 打开  {B} 返回" : "按 {A} 打开  /  {B} 返回");
-        ui_label_center(panel, openhint, FONT_XS, PAL.text3,
-                        right_x, top + 112, right_w, 22);
-        char phint[160];
-        ui_button_hint(app, phint, sizeof(phint),
-                       compact ? "{A} 打开  {B} 返回"
-                               : "上下 选择    {A} 打开    {B} 返回");
+        control_volume_pane(app, panel, right_x, y, right_w,
+                            area_bottom - y, compact);
+        char vhint[160];
+        ui_button_hint(app, vhint, sizeof(vhint),
+                       compact ? "上下 选择  {B} 返回"
+                               : "上下 选择   左右 调整    {A} 切换/静音    {B} 返回");
         int hy = content_h - bottom_h - 2;
-        ui_label_center(panel, phint, FONT_XS, PAL.text3,
+        ui_label_center(panel, vhint, FONT_XS, PAL.text,
                         inner, hy, cw - 8, bottom_h);
         return;
     }
@@ -1640,11 +1835,21 @@ void ui_build_modal_control(App *app)
     int section_h = tiny ? 16 : 20;
     lv_obj_t *list_focus_row = NULL;
     bool bt = app->control_radio == 1;
+    if (app->control_expanded) {
+        /* Very light layer behind the device list: keeps the text readable
+         * over a busy wallpaper without turning the glass opaque. */
+        lv_obj_t *lc = ui_rect(panel, right_x, y, right_w, area_bottom - y,
+                               12, PAL.card);
+        lv_obj_set_style_bg_opa(lc, 54, 0);
+        lv_obj_set_style_border_width(lc, 1, 0);
+        lv_obj_set_style_border_color(lc, lv_color_hex(PAL.border), 0);
+        lv_obj_set_style_border_opa(lc, 35, 0);
+    }
     int count = bt ? app->bt.count : app->wifi.count;
     char section[64];
     if (bt) snprintf(section, sizeof(section), "蓝牙设备  %d", count);
     else snprintf(section, sizeof(section), "可用网络  %d", count);
-    ui_label(panel, section, FONT_SM, PAL.text3,
+    ui_label(panel, section, FONT_SM, PAL.text,
              right_x, y, right_w - 66, section_h);
     lv_obj_t *refresh = ui_rect(panel, right_x + right_w - 64, y - 2,
                                 64, section_h + 4, 9, PAL.card);
@@ -1654,21 +1859,23 @@ void ui_build_modal_control(App *app)
     lv_obj_set_style_border_opa(refresh, 90, 0);
     lv_obj_add_flag(refresh, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(refresh, refresh_clicked, LV_EVENT_CLICKED, app);
-    char refresh_label[32];
-    snprintf(refresh_label, sizeof(refresh_label), "%s 刷新",
-             backend_button_north_label(&app->backend));
-    ui_label_center(refresh, refresh_label, FONT_XS, PAL.text2,
+    /* Icon only: the full key hints already live in the bottom bar. */
+    ui_label_center(refresh, LV_SYMBOL_REFRESH, FONT_SM, PAL.text,
                     0, 1, 64, section_h);
+    /* With no devices in the right pane there is no row to carry the focus
+     * frame; keep it on the refresh button so the pane still shows focus. */
+    if (app->control_col == 1 && count == 0)
+        ui_set_focus_ring(refresh, true, PAL.accent);
 
     if (!app->control_expanded) {
         ui_label(panel, "点击左侧的 Wi-Fi 或蓝牙查看扫描设备",
-                 FONT_XS, PAL.text3, right_x, y + section_h + 20,
+                 FONT_XS, PAL.text, right_x, y + section_h + 20,
                  right_w, 40);
     } else {
-        int list_y = y + section_h + 2;
+        int list_y = y + section_h + 6;
         int list_h = area_bottom - list_y;
         if (list_h < 28) list_h = 28;
-        int row_h = ui_clamp(list_h / 4, 28, 42);
+        int row_h = ui_clamp(list_h / 6, 34, 50);
 
         lv_obj_t *list = lv_obj_create(panel);
         lv_obj_remove_style_all(list);
@@ -1699,15 +1906,16 @@ void ui_build_modal_control(App *app)
             ui_button_hint(app, emptybuf, sizeof(emptybuf), empty);
             int empty_h = control_text_height(emptybuf, FONT_XS, right_w - 8);
             if (empty_h < 22) empty_h = 22;
-            ui_label(list, emptybuf, FONT_XS, PAL.text3, 2, 6, right_w - 8, empty_h);
+            ui_label(list, emptybuf, FONT_XS, PAL.text, 2, 6, right_w - 8, empty_h);
         } else if (!bt) {
             int meta_w = compact ? 44 : 80;
             for (int i = 0; i < app->wifi.count; i++) {
                 WifiNetwork *n = &app->wifi.items[i];
                 int ry = i * row_h;
-                lv_obj_t *row = ui_rect(list, 0, ry, right_w - 4, row_h - 4, 9,
+                int rh = row_h - 8;
+                lv_obj_t *row = ui_rect(list, 0, ry, right_w - 4, rh, 9,
                                         n->active ? PAL.accent : PAL.card);
-                lv_obj_set_style_bg_opa(row, n->active ? 30 : 45, 0);
+                lv_obj_set_style_bg_opa(row, n->active ? 42 : 66, 0);
                 lv_obj_set_style_border_width(row, 1, 0);
                 lv_obj_set_style_border_color(row,
                     lv_color_hex(n->active ? PAL.accent : PAL.border), 0);
@@ -1720,11 +1928,11 @@ void ui_build_modal_control(App *app)
                 }
 
                 ui_label(row, LV_SYMBOL_WIFI, FONT_SM, PAL.text,
-                         7, (row_h - 20) / 2, 20, 20);
+                         7, (rh - 20) / 2, 20, 20);
                 int name_w = right_w - 26 - meta_w - 8;
                 if (name_w < 24) name_w = 24;
                 lv_obj_t *name = ui_label(row, n->ssid, FONT_SM, PAL.text,
-                                          28, (row_h - 20) / 2, name_w, 20);
+                                          28, (rh - 20) / 2, name_w, 20);
                 lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
                 char meta[64];
                 if (compact) {
@@ -1735,9 +1943,9 @@ void ui_build_modal_control(App *app)
                              n->active ? " 已连接" : "");
                 }
                 lv_obj_t *m = ui_label(row, meta, FONT_SM,
-                                       n->active ? PAL.accent2 : PAL.text3,
+                                       n->active ? PAL.accent2 : PAL.text,
                                        right_w - meta_w - 6,
-                                       (row_h - 18) / 2, meta_w, 18);
+                                       (rh - 18) / 2, meta_w, 18);
                 lv_obj_set_style_text_align(m, LV_TEXT_ALIGN_RIGHT, 0);
 
                 WifiClickCtx *ctx = xmalloc(sizeof(*ctx));
@@ -1753,9 +1961,10 @@ void ui_build_modal_control(App *app)
             for (int i = 0; i < app->bt.count; i++) {
                 BtDevice *d = &app->bt.items[i];
                 int ry = i * row_h;
-                lv_obj_t *row = ui_rect(list, 0, ry, right_w - 4, row_h - 4, 9,
+                int rh = row_h - 8;
+                lv_obj_t *row = ui_rect(list, 0, ry, right_w - 4, rh, 9,
                                         d->connected ? PAL.accent : PAL.card);
-                lv_obj_set_style_bg_opa(row, d->connected ? 30 : 45, 0);
+                lv_obj_set_style_bg_opa(row, d->connected ? 42 : 66, 0);
                 lv_obj_set_style_border_width(row, 1, 0);
                 lv_obj_set_style_border_color(row,
                     lv_color_hex(d->connected ? PAL.accent : PAL.border), 0);
@@ -1768,19 +1977,19 @@ void ui_build_modal_control(App *app)
                 }
 
                 ui_label(row, LV_SYMBOL_BLUETOOTH, FONT_SM, PAL.text,
-                         7, (row_h - 20) / 2, 20, 20);
+                         7, (rh - 20) / 2, 20, 20);
                 int name_w = right_w - 26 - meta_w - 8;
                 if (name_w < 24) name_w = 24;
                 const char *label = d->name[0] ? d->name :
                                    (d->address[0] ? d->address : "未知设备");
                 lv_obj_t *name = ui_label(row, label, FONT_SM, PAL.text,
-                                          28, (row_h - 20) / 2, name_w, 20);
+                                          28, (rh - 20) / 2, name_w, 20);
                 lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
                 const char *meta = d->connected ?
                     (compact ? "已连" : "已连接") :
                     (d->paired ? (compact ? "配对" : "已配对") : "");
                 lv_obj_t *m = ui_label(row, meta, FONT_SM,
-                                       d->connected ? PAL.accent2 : PAL.text3,
+                                       d->connected ? PAL.accent2 : PAL.text,
                                        right_w - meta_w - 6,
                                        (row_h - 18) / 2, meta_w, 18);
                 lv_obj_set_style_text_align(m, LV_TEXT_ALIGN_RIGHT, 0);
@@ -1807,7 +2016,7 @@ void ui_build_modal_control(App *app)
     }
     y = content_h - bottom_h - 2;
     /* 底部按键提示；网络面板不显示电量，避免底边与背景大卡片边框重叠。 */
-    ui_label_center(panel, hint, FONT_XS, PAL.text3,
+    ui_label_center(panel, hint, FONT_XS, PAL.text,
                     inner, y, cw - 8, bottom_h);
 
 }

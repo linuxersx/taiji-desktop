@@ -486,9 +486,14 @@ void ui_build_modal_choice(App *app)
         if (n > 64) n = 64;
         for (int i = 0; i < n; i++) opts[i] = app->core_items[i].label;
     } else if (app->choice_purpose == CHOICE_THEME) {
-        n = theme_preset_count() + 1;
-        for (int i = 0; i < n - 1 && i < 15; i++) opts[i] = theme_preset_name(i);
-        opts[n - 1] = "自动（深色/浅色）";
+        n = theme_builtin_count() + 1;
+        opts[0] = "自动（深色/浅色）";
+        for (int i = 0; i < n - 1; i++) opts[i + 1] = theme_preset_name(i);
+    } else if (app->choice_purpose == CHOICE_LAYOUT) {
+        n = theme_layout_count() + 1;
+        if (n > 64) n = 64;
+        opts[0] = "默认（跟随主题）";
+        for (int i = 1; i < n; i++) opts[i] = theme_layout_name(i - 1);
     } else if (app->choice_purpose == CHOICE_COLUMNS) {
         n = 6;
         const char *o[] = {"自动（按窗口宽度）", "4 列", "5 列", "6 列", "7 列", "8 列"};
@@ -560,8 +565,15 @@ void ui_build_modal_choice(App *app)
     } else if (app->choice_purpose == CHOICE_LANGUAGE) {
         current = app->config.language == 1 ? 1 : 0;
     } else if (app->choice_purpose == CHOICE_THEME) {
-        current = app->config.theme_auto ? theme_preset_count()
-                                         : app->config.theme;
+        current = app->config.theme_auto ? 0 : app->config.theme + 1;
+    } else if (app->choice_purpose == CHOICE_LAYOUT) {
+        current = 0;
+        for (int i = 0; i < theme_layout_count(); i++) {
+            if (strcmp(theme_layout_name(i), app->config.layout_name) == 0) {
+                current = i + 1;
+                break;
+            }
+        }
     } else if (app->choice_purpose == CHOICE_COLUMNS) {
         const int vals[] = {0, 4, 5, 6, 7, 8};
         for (int i = 0; i < 6; i++)
@@ -586,12 +598,14 @@ void ui_build_modal_choice(App *app)
     }
     if (current >= n) current = -1;
 
-    /* 超过 8 项时才使用滚动容器；短列表保持原有紧凑布局。 */
-    int max_visible = 8;
+    /* Keep the list window slightly shorter than the panel: at 1080p seven
+     * rows clipped the last one against the hint.  Six rows always fit, and
+     * the edge-triggered window below still reaches every entry. */
+    int max_visible = 6;
     int phys_h = app->backend.height > 0 ? app->backend.height : app->layout.h;
     if (phys_h <= 260) max_visible = 2;
-    else if (phys_h <= 360) max_visible = 5;
-    else if (phys_h <= 520) max_visible = 6;
+    else if (phys_h <= 360) max_visible = 4;
+    else if (phys_h <= 520) max_visible = 5;
     int visible = n < max_visible ? n : max_visible;
     if (visible < 1) visible = 1;
     int list_h = visible * 48;
@@ -616,11 +630,21 @@ void ui_build_modal_choice(App *app)
         list_h = visible * 48;
     }
 
+    /* Edge-triggered list scrolling: the focus moves inside the visible
+     * window and the window only shifts when it reaches the top/bottom row.
+     * Centering the focused row made long lists jump on every step. */
     int start_index = 0;
     if (n > visible) {
-        start_index = app->choice_focus - visible / 2;
-        if (start_index < 0) start_index = 0;
-        if (start_index + visible > n) start_index = n - visible;
+        if (app->choice_top < 0) app->choice_top = 0;
+        if (app->choice_top > n - visible) app->choice_top = n - visible;
+        if (app->choice_focus < app->choice_top)
+            app->choice_top = app->choice_focus;
+        else if (app->choice_focus >= app->choice_top + visible)
+            app->choice_top = app->choice_focus - visible + 1;
+        if (app->choice_top > n - visible) app->choice_top = n - visible;
+        start_index = app->choice_top;
+    } else {
+        app->choice_top = 0;
     }
 
     /* Core lists can be long; use a real scroll container so touch users can

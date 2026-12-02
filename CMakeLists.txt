@@ -127,6 +127,7 @@ add_executable(taiji
   src/main/launcher.c
   src/main/system_status.c
   src/main/system_volume.c
+  src/main/audio_graph.c
   src/main/system_brightness.c
   src/main/perf.c
   src/main/gpu.c

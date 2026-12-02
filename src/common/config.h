@@ -34,6 +34,7 @@ typedef struct {
     int language;       /* 0 中文, 1 English */
     int theme;          /* 0..3 legacy built-in index, -1 = theme_name */
     char theme_name[64]; /* data-driven theme name or .ini path */
+    char layout_name[128]; /* optional layout preset (.ini) name */
     char app_favorites[1024]; /* comma-separated app ids */
     bool theme_auto;    /* auto dark/light */
     int auto_dark_min;  /* minutes from midnight; -1 = sunset */

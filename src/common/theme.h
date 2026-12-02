@@ -37,6 +37,9 @@ typedef struct {
     float inner_shadow; /* 0..1 */
     float specular;     /* radial highlight */
     float shadow;       /* panel drop shadow 0..1 */
+    int blur_passes;    /* 1..3 box-blur iterations */
+    float white_wash;   /* extra milk wash factor on top of fill_white */
+    float lens;         /* rim-lens displacement multiplier */
 } GlassStyle;
 
 typedef struct {
@@ -150,6 +153,11 @@ int theme_current_preset(void);
 const char *theme_preset_name(int preset);
 int theme_preset_count(void);
 int theme_builtin_count(void);
+/* Layout presets are the .ini themes that define [slots]. */
+int theme_layout_count(void);
+const char *theme_layout_name(int index);
+/* Overlay only the layout fields of a preset, keeping the colour theme. */
+void theme_apply_layout(const char *name);
 void theme_preview_colors(int preset, uint32_t *bg, uint32_t *card, uint32_t *accent);
 uint32_t platform_accent(const char *platform_id);
 

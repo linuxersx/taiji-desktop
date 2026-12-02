@@ -19,6 +19,7 @@
 #include "perf.h"
 #include "system_status.h"
 #include "system_volume.h"
+#include "audio_graph.h"
 #include "library.h"
 #include "files.h"
 #include "tasks.h"
@@ -26,6 +27,26 @@
 #include "icon_index.h"
 #include "appstream_index.h"
 #include "ui.h"
+
+typedef enum {
+    VOL_ROW_MASTER = 0,
+    VOL_ROW_OUTPUT,
+    VOL_ROW_SINK,
+    VOL_ROW_INPUT,
+    VOL_ROW_SOURCE,
+    VOL_ROW_MIC,
+    VOL_ROW_MIC_MUTE,
+    VOL_ROW_APPS,
+    VOL_ROW_APP,
+} VolRowKind;
+
+typedef struct {
+    VolRowKind kind;
+    int index;
+} VolRow;
+
+struct App;
+int app_volume_rows(struct App *app, VolRow *out, int max);
 
 typedef enum {
     SCREEN_HOME = 0,
@@ -133,6 +154,7 @@ typedef enum {
 
 typedef enum {
     CHOICE_THEME = 0,
+    CHOICE_LAYOUT,
     CHOICE_COLUMNS,
     CHOICE_SORT,
     CHOICE_FILTER,
@@ -311,6 +333,7 @@ typedef struct App {
     AppRuntime runtime;
     SystemStatus sys;
     SystemVolume sysvol;
+    AudioGraph audio;
     WifiState wifi;
     BtState bt;
     PerfState perf;
@@ -321,6 +344,13 @@ typedef struct App {
     int control_row;
     bool control_expanded;
     bool control_subview;
+    bool restore_focus_after_modal;
+    int choice_top;              /* first visible row of a choice list */
+    bool vol_out_open;           /* output device list expanded */
+    bool vol_in_open;            /* input device list expanded */
+    bool vol_apps_open;          /* application stream list expanded */
+    bool desk_home;              /* game library home: recent/add rows */
+    int home_section;            /* 0 = recently played, 1 = recently added */
     int active_theme;
     uint32_t theme_auto_check;
     int power_module;
@@ -647,6 +677,7 @@ void app_power_action(App *app, int action);
 void app_open_overview(App *app);
 void app_close_overview(App *app);
 void app_activate_task(App *app, int index);
+void app_overview_open_task_now(App *app, int index);
 void app_close_task(App *app, int index);
 void app_control_set_perf(App *app, int mode);
 void app_control_set_gpu(App *app, int mode);

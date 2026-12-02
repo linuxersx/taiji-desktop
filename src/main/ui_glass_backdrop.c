@@ -620,7 +620,9 @@ static void wallpaper_blur_small(void)
     int radius = gs->blur_px > 0 ? gs->blur_px / 4 : (int)((float)BH / 135.0f / 4.0f);
     if (radius < 1) radius = 1;
     if (radius > 8) radius = 8;
-    for (int pass = 0; pass < 3; ++pass) {
+    int passes = gs->blur_passes > 0 ? gs->blur_passes : 1;
+    if (passes > 4) passes = 4;
+    for (int pass = 0; pass < passes; ++pass) {
         blur_h(g_tmp, g_small, g_sw, g_sh, radius);
         blur_v(g_dst, g_tmp, g_sw, g_sh, radius);
         memcpy(g_small, g_dst, (size_t)g_sw * g_sh * 4u);
@@ -828,7 +830,13 @@ static void bake_surface(GlassSurface *s)
     const float Lx = -0.70710678f, Ly = -0.70710678f;
     lens_lut_init();
     float mag = 1.0f, A = 0.0f, R = 1.0f;
-    if (pill) {
+    if (s->liquid) {
+        /* Dock-style pill: keep the body optically flat and put the lens
+         * only in a narrow band at the rim. */
+        mag = 1.0f;
+        A = 4.0f * ((float)h / 84.0f);
+        R = 0.16f * (float)h;
+    } else if (pill) {
         mag = 1.08f;
         A = 10.0f * ((float)h / 84.0f);
         R = 0.30f * (float)h;
@@ -837,9 +845,11 @@ static void bake_surface(GlassSurface *s)
         A = 6.0f;
         R = (float)h * 0.55f;
     } else {
-        mag = 1.05f;
-        A = 7.0f;
-        R = 56.0f;
+        /* Cards/panels: keep the sampled image aligned with the page and
+         * restrict the lens to a narrow rim band, like the macOS dock. */
+        mag = 1.0f;
+        A = 2.5f;
+        R = 14.0f;
     }
 
     double lum_sum = 0.0;
@@ -866,7 +876,9 @@ static void bake_surface(GlassSurface *s)
             float sy = cy + (py - cy) / mag;
             if (A > 0.0f) {
                 float t = clampf(d / R, 0.0f, 1.0f);
-                float disp = A * lens_lut_at(t);
+                float lens = theme_style()->glass.lens;
+                if (lens < 0.0f) lens = 0.0f;
+                float disp = A * lens * lens_lut_at(t);
                 sx += gx * disp;
                 sy += gy * disp;
             }
@@ -895,12 +907,13 @@ static void bake_surface(GlassSurface *s)
                 if (wa_panel < 0.03f) wa_panel = 0.03f;
                 if (wa_panel > 0.14f) wa_panel = 0.14f;
                 float wa;
-                if (s->liquid) wa = wa_panel + 2.0f / denom;
+                if (s->liquid) wa = wa_panel * 0.80f;
                 else if (s->kind == GLASS_BAR || s->kind == GLASS_PANEL)
                     wa = wa_panel;
                 else wa = 9.0f / denom;
                 if (wa < 0.04f) wa = 0.04f;
                 if (wa > 0.20f) wa = 0.20f;
+                if (PAL.is_light) wa *= 0.55f;
                 float fw = theme_style()->glass.fill_white;
                 if (fw > 0.005f) {
                     float scale = fw / 0.08f;
@@ -929,6 +942,19 @@ static void bake_surface(GlassSurface *s)
                 cg = cg * (1.0f - t) + tg * t;
                 cb = cb * (1.0f - t) + tb * t;
             }
+            /* A soft white wash gives the glass the milky lift of the macOS
+             * dock without increasing blur or hiding the page behind it. */
+            {
+                float ww = theme_style()->glass.white_wash;
+                if (ww < 0.0f) ww = 0.0f;
+                float wl = theme_style()->glass.fill_white * ww;
+                if (wl > 0.001f) {
+                    if (wl > 0.22f) wl = 0.22f;
+                    cr = lerpf(cr, 255.0f, wl);
+                    cg = lerpf(cg, 255.0f, wl);
+                    cb = lerpf(cb, 255.0f, wl);
+                }
+            }
             /* Fine dither/noise breaks the smooth gradients and reads as the
              * frosted grain of the reference material. */
             {
@@ -948,23 +974,6 @@ static void bake_surface(GlassSurface *s)
             if (cb < 0.0f) cb = 0.0f;
             lum_sum += 0.299 * cr + 0.587 * cg + 0.114 * cb;
             lum_cnt++;
-
-            float sz = pill ? (float)h : fminf((float)w, (float)h);
-            float dx = (px - 0.30f * (float)w) / sz;
-            float dy = (py - 0.25f * (float)h) / sz;
-            float rr = sqrtf(dx * dx + dy * dy);
-            float sr = 0.60f;
-            if (rr < sr) {
-                float t = 1.0f - rr / sr;
-                float spec = theme_style()->glass.specular > 0.001f
-                                 ? theme_style()->glass.specular : 0.28f;
-                /* Every surface shares the same specular lobe; pills get the
-                 * full strength, larger panels a softer sheen. */
-                float sa = t * t * (pill ? spec : spec * 0.55f);
-                cr = lerpf(cr, 255.0f, sa);
-                cg = lerpf(cg, 255.0f, sa);
-                cb = lerpf(cb, 255.0f, sa);
-            }
 
             float lit = gx * Lx + gy * Ly;
             if (lit < 0.0f) lit = 0.0f;
@@ -1319,16 +1328,21 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     lv_obj_set_style_radius(s->canvas, s->radius, 0);
     lv_obj_clear_flag(s->canvas, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(s->canvas, LV_OBJ_FLAG_SCROLLABLE);
+    /* Every glass surface floats: a wider, softer shadow with a little more
+     * downward offset reads as depth above the page instead of a painted
+     * rectangle. */
     if (liquid) {
-        lv_obj_set_style_shadow_width(p, (int)(BH * 0.0122f), 0);
-        lv_obj_set_style_shadow_offset_y(p, (int)(BH * 0.0035f), 0);
+        lv_obj_set_style_shadow_width(p, (int)(BH * 0.0300f), 0);
+        lv_obj_set_style_shadow_offset_y(p, (int)(BH * 0.0090f), 0);
         lv_obj_set_style_shadow_color(p, lv_color_hex(0xFF000000), 0);
-        lv_obj_set_style_shadow_opa(p, 31, 0);
+        lv_obj_set_style_shadow_opa(p, 95, 0);
+        lv_obj_set_style_shadow_spread(p, (int)(BH * 0.0020f), 0);
     } else {
-        lv_obj_set_style_shadow_width(p, (int)(BH * 0.0243f), 0);
-        lv_obj_set_style_shadow_offset_y(p, (int)(BH * 0.0087f), 0);
+        lv_obj_set_style_shadow_width(p, (int)(BH * 0.0500f), 0);
+        lv_obj_set_style_shadow_offset_y(p, (int)(BH * 0.0140f), 0);
         lv_obj_set_style_shadow_color(p, lv_color_hex(0xFF000000), 0);
-        lv_obj_set_style_shadow_opa(p, 51, 0);
+        lv_obj_set_style_shadow_opa(p, 115, 0);
+        lv_obj_set_style_shadow_spread(p, (int)(BH * 0.0030f), 0);
     }
     surface_register(s);
     lv_obj_add_event_cb(p, surface_delete_cb, LV_EVENT_DELETE, s);
@@ -1362,9 +1376,16 @@ lv_obj_t *backdrop_glass(lv_obj_t *parent, int x, int y, int w, int h,
     lv_obj_set_style_bg_opa(p, LV_OPA_TRANSP, 0);
     lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
     {
+        /* Cards are often created before the parent grid has been laid out;
+         * sampling with stale (0,0) coords painted a different part of the
+         * wallpaper inside each card.  Resolve layout first and account for
+         * the parent's scroll offset. */
+        lv_obj_update_layout(parent);
         lv_area_t pa;
         lv_obj_get_coords(parent, &pa);
-        create_surface(p, x + pa.x1, y + pa.y1, w, h, radius, kind,
+        int ox = pa.x1 - lv_obj_get_scroll_x(parent);
+        int oy = pa.y1 - lv_obj_get_scroll_y(parent);
+        create_surface(p, x + ox, y + oy, w, h, radius, kind,
                        tint_opa, false, false);
     }
     return p;
@@ -1397,9 +1418,12 @@ lv_obj_t *backdrop_liquid(lv_obj_t *parent, int x, int y, int w, int h,
     lv_obj_set_style_bg_opa(p, LV_OPA_TRANSP, 0);
     lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
     {
+        lv_obj_update_layout(parent);
         lv_area_t pa;
         lv_obj_get_coords(parent, &pa);
-        create_surface(p, x + pa.x1, y + pa.y1, w, h, radius, GLASS_PILL,
+        int ox = pa.x1 - lv_obj_get_scroll_x(parent);
+        int oy = pa.y1 - lv_obj_get_scroll_y(parent);
+        create_surface(p, x + ox, y + oy, w, h, radius, GLASS_PILL,
                        0, true, active);
     }
     if (active) {

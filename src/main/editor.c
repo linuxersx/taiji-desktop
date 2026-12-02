@@ -476,22 +476,6 @@ void editor_input(App *app, InputAction action, const char *text)
         audio_play(SND_NAV);
         return;
     }
-    if (action == IN_LT) {
-        ed->focus = 0;
-        ed->col = 0;
-        ed->want_col = 0;
-        app_rebuild(app);
-        audio_play(SND_NAV);
-        return;
-    }
-    if (action == IN_RT) {
-        ed->focus = n > 0 ? n - 1 : 0;
-        ed->col = editor_line_len(app, ed->focus);
-        ed->want_col = ed->col;
-        app_rebuild(app);
-        audio_play(SND_NAV);
-        return;
-    }
     if (action == IN_CONFIRM || action == IN_A) {
         audio_play(SND_ENTER);
         editor_begin_edit(app);
