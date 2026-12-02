@@ -31,6 +31,20 @@ static int safe_word(const char *s)
     return 1;
 }
 
+static int safe_component(const char *s)
+{
+    if (!s || !*s || strlen(s) > 96) return 0;
+    if (strstr(s, "..")) return 0;
+    for (const char *p = s; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+              (c >= 'A' && c <= 'Z') || c == '_' || c == '-' ||
+              c == '.' || c == ':' || c == ',' || c == '@'))
+            return 0;
+    }
+    return 1;
+}
+
 static int safe_int(const char *s, long min, long max, long *out)
 {
     if (!s || !*s) return 0;
@@ -206,7 +220,7 @@ static int cmd_kgsl(int argc, char **argv)
 
 static int cmd_devfreq(int argc, char **argv)
 {
-    if (argc != 5 || !safe_word(argv[2]) || !safe_word(argv[3])) return 2;
+    if (argc != 5 || !safe_component(argv[2]) || !safe_word(argv[3])) return 2;
     if (strcmp(argv[3], "max_freq") && strcmp(argv[3], "min_freq") &&
         strcmp(argv[3], "governor")) return 2;
     if (!safe_word(argv[4])) return 2;
