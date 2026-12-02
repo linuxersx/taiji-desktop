@@ -187,29 +187,6 @@ static bool write_text_file(const char *path, const char *value)
     return ok;
 }
 
-static bool privileged_shell(const char *shell_cmd)
-{
-    char cmd[2048];
-    if (command_exists("sudo")) {
-        snprintf(cmd, sizeof(cmd), "sudo -n sh -c '%s' 2>/dev/null", shell_cmd);
-        if (run_cmd(cmd) == 0) return true;
-    }
-    if (command_exists("pkexec")) {
-        snprintf(cmd, sizeof(cmd), "pkexec sh -c '%s' 2>/dev/null", shell_cmd);
-        if (run_cmd(cmd) == 0) return true;
-    }
-    return false;
-}
-
-static bool privileged_write(const char *path, const char *value)
-{
-    if (write_text_file(path, value)) return true;
-    if (hwctl_write(path, value)) return true;
-    char shell[1024];
-    snprintf(shell, sizeof(shell), "printf \"%%s\\n\" %s > %s", value, path);
-    return privileged_shell(shell);
-}
-
 static int profile_mode(const char *value)
 {
     if (!value || !*value) return PERF_MODE_NONE;
@@ -541,7 +518,9 @@ bool perf_set_cluster_max(PerfState *state, int index, long hz,
     char path[512], val[32];
     snprintf(path, sizeof(path), "%s/scaling_max_freq", c->path);
     snprintf(val, sizeof(val), "%ld", hz);
-    if (!privileged_write(path, val)) {
+    bool ok = write_text_file(path, val);
+    if (!ok) ok = hwctl_cpu_max(c->policy, hz);
+    if (!ok) {
         if (error && error_size) snprintf(error, error_size, "写入 CPU 最高频率失败");
         return false;
     }
@@ -646,14 +625,7 @@ static bool cpufreq_set(const char *governor)
     }
     if (!any) return false;
     if (all_ok) return true;
-
-    char shell[768];
-    snprintf(shell, sizeof(shell),
-             "for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor "
-             "/sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do "
-             "[ -e \"$f\" ] && printf \"%%s\\n\" %s > \"$f\" || exit 1; done",
-             governor);
-    return privileged_shell(shell);
+    return hwctl_cpu_governor(governor);
 }
 
 bool perf_set(PerfState *out, int mode, char *error, size_t error_size)
@@ -714,7 +686,8 @@ bool perf_set(PerfState *out, int mode, char *error, size_t error_size)
             value = "balanced";
         else
             value = "performance";
-        ok = privileged_write("/sys/firmware/acpi/platform_profile", value);
+        ok = write_text_file("/sys/firmware/acpi/platform_profile", value);
+        if (!ok) ok = hwctl_platform_profile(value);
     } else {
         char govs[512], cur[64], target[32];
         cpufreq_governors(govs, sizeof(govs), cur, sizeof(cur));

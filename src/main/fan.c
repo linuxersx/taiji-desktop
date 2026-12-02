@@ -32,64 +32,6 @@ static void read_text_file(const char *path, char *out, size_t n)
     fclose(f);
 }
 
-static bool write_text_file(const char *path, const char *value)
-{
-    FILE *f = fopen(path, "w");
-    if (!f) return false;
-    bool ok = fprintf(f, "%s\n", value) > 0;
-    if (fclose(f) != 0) ok = false;
-    return ok;
-}
-
-static bool command_exists(const char *name)
-{
-    const char *path = getenv("PATH");
-    if (!path) path = "/usr/bin:/bin:/usr/sbin:/sbin";
-    char *copy = strdup(path);
-    if (!copy) return false;
-    char *save = NULL;
-    for (char *dir = strtok_r(copy, ":", &save); dir;
-         dir = strtok_r(NULL, ":", &save)) {
-        char full[1024];
-        snprintf(full, sizeof(full), "%s/%s", dir, name);
-        bool ok = access(full, X_OK) == 0;
-        if (ok) { free(copy); return true; }
-    }
-    free(copy);
-    return false;
-}
-
-static int run_cmd(const char *cmd)
-{
-    FILE *f = popen(cmd, "r");
-    if (!f) return -1;
-    char buf[256];
-    while (fgets(buf, sizeof(buf), f)) { /* drain */ }
-    int rc = pclose(f);
-    if (rc < 0) return -1;
-    if (WIFEXITED(rc)) return WEXITSTATUS(rc);
-    return 1;
-}
-
-static bool privileged_write(const char *path, const char *value)
-{
-    if (write_text_file(path, value)) return true;
-    if (hwctl_write(path, value)) return true;
-    char shell[1024];
-    snprintf(shell, sizeof(shell), "printf \"%%s\\n\" %s > %s", value, path);
-    if (command_exists("sudo")) {
-        char cmd[1200];
-        snprintf(cmd, sizeof(cmd), "sudo -n sh -c '%s' 2>/dev/null", shell);
-        if (run_cmd(cmd) == 0) return true;
-    }
-    if (command_exists("pkexec")) {
-        char cmd[1200];
-        snprintf(cmd, sizeof(cmd), "pkexec sh -c '%s' 2>/dev/null", shell);
-        if (run_cmd(cmd) == 0) return true;
-    }
-    return false;
-}
-
 static bool find_pwmfan(char *dir, size_t n)
 {
     DIR *d = opendir("/sys/class/hwmon");
@@ -191,26 +133,16 @@ bool fan_set_percent(FanState *out, int percent, char *error, size_t error_size)
     }
     if (percent < 5) percent = 5;
     if (percent > 100) percent = 100;
-    int pwm = (percent * 255 + 50) / 100;
-    if (pwm < 13) pwm = 13; /* ~5% */
-    char path[512], val[32];
-    snprintf(path, sizeof(path), "%s/pwm1_enable", out->path);
-    bool ok_enable = privileged_write(path, "1");
-    snprintf(path, sizeof(path), "%s/pwm1", out->path);
-    snprintf(val, sizeof(val), "%d", pwm);
-    bool ok_pwm = privileged_write(path, val);
-    if (!ok_enable || !ok_pwm) {
+    if (!hwctl_fan(percent)) {
         if (error && error_size) snprintf(error, error_size, "写入风扇转速失败，需要权限");
         return false;
     }
-    out->pwm = read_int_file(path);
-    if (out->pwm < 0 || out->pwm != pwm) {
+    fan_poll(out);
+    if (!out->available || !out->manual) {
         if (error && error_size) snprintf(error, error_size, "风扇转速未生效");
         return false;
     }
     out->percent = percent;
-    out->enable = 1;
-    out->manual = true;
     return true;
 }
 
@@ -221,25 +153,17 @@ bool fan_set_auto(FanState *out, char *error, size_t error_size)
         if (error && error_size) snprintf(error, error_size, "没有检测到可控风扇");
         return false;
     }
-    char path[512];
-    snprintf(path, sizeof(path), "%s/pwm1_enable", out->path);
-    bool ok = privileged_write(path, "2");
-    int got = read_int_file(path);
-    if (!ok || got != 2) {
-        /* Fall back to the firmware/kernel original setting. */
-        char val[32];
-        snprintf(val, sizeof(val), "%d", out->original_enable >= 0 ? out->original_enable : 1);
-        privileged_write(path, val);
-        snprintf(path, sizeof(path), "%s/pwm1", out->path);
-        snprintf(val, sizeof(val), "%d", out->original_pwm >= 0 ? out->original_pwm : 70);
-        privileged_write(path, val);
-        if (error && error_size) snprintf(error, error_size, "内核不支持自动风扇控制，已恢复原始设置");
+    bool ok = hwctl_fan_auto();
+    fan_poll(out);
+    if (!ok || !out->available || out->enable != 2) {
+        hwctl_fan_set(out->original_enable >= 0 ? out->original_enable : 1,
+                      out->original_pwm >= 0 ? out->original_pwm : 70);
+        if (error && error_size) snprintf(error, error_size,
+                                         "内核不支持自动风扇控制，已恢复原始设置");
         fan_poll(out);
         return false;
     }
-    out->enable = 2;
     out->manual = false;
-    fan_poll(out);
     return true;
 }
 
@@ -247,17 +171,10 @@ bool fan_restore(FanState *out, char *error, size_t error_size)
 {
     if (error && error_size) error[0] = '\0';
     if (!out || !out->available) return false;
-    char path[512], val[32];
-    snprintf(path, sizeof(path), "%s/pwm1_enable", out->path);
-    snprintf(val, sizeof(val), "%d", out->original_enable >= 0 ? out->original_enable : 1);
-    bool ok_enable = privileged_write(path, val);
-    snprintf(path, sizeof(path), "%s/pwm1", out->path);
-    snprintf(val, sizeof(val), "%d", out->original_pwm >= 0 ? out->original_pwm : 70);
-    bool ok_pwm = privileged_write(path, val);
+    bool ok = hwctl_fan_set(out->original_enable >= 0 ? out->original_enable : 1,
+                            out->original_pwm >= 0 ? out->original_pwm : 70);
     fan_poll(out);
-    if (!ok_enable || !ok_pwm) {
-        if (error && error_size) snprintf(error, error_size, "恢复风扇设置失败，需要权限");
-        return false;
-    }
-    return true;
+    if (!ok && error && error_size)
+        snprintf(error, error_size, "恢复风扇设置失败，需要权限");
+    return ok;
 }

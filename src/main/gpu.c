@@ -108,50 +108,6 @@ bool gpu_set(GpuState *out, int mode, char *error, size_t error_size)
 
 #else
 
-static bool command_exists(const char *name)
-{
-    const char *path = getenv("PATH");
-    if (!path) path = "/usr/bin:/bin:/usr/sbin:/sbin";
-    char *copy = strdup(path);
-    if (!copy) return false;
-    char *save = NULL;
-    for (char *dir = strtok_r(copy, ":", &save); dir;
-         dir = strtok_r(NULL, ":", &save)) {
-        char full[1024];
-        snprintf(full, sizeof(full), "%s/%s", dir, name);
-        bool ok = access(full, X_OK) == 0;
-        if (ok) { free(copy); return true; }
-    }
-    free(copy);
-    return false;
-}
-
-static int run_cmd(const char *cmd)
-{
-    FILE *f = popen(cmd, "r");
-    if (!f) return -1;
-    char buf[256];
-    while (fgets(buf, sizeof(buf), f)) { /* drain */ }
-    int rc = pclose(f);
-    if (rc < 0) return -1;
-    if (WIFEXITED(rc)) return WEXITSTATUS(rc);
-    return 1;
-}
-
-static bool privileged_shell(const char *shell_cmd)
-{
-    char cmd[2048];
-    if (command_exists("sudo")) {
-        snprintf(cmd, sizeof(cmd), "sudo -n sh -c '%s' 2>/dev/null", shell_cmd);
-        if (run_cmd(cmd) == 0) return true;
-    }
-    if (command_exists("pkexec")) {
-        snprintf(cmd, sizeof(cmd), "pkexec sh -c '%s' 2>/dev/null", shell_cmd);
-        if (run_cmd(cmd) == 0) return true;
-    }
-    return false;
-}
-
 static void read_text_file(const char *path, char *out, size_t n)
 {
     out[0] = '\0';
@@ -228,15 +184,6 @@ static bool write_text_file(const char *path, const char *value)
     bool ok = fprintf(f, "%s\n", value) > 0;
     if (fclose(f) != 0) ok = false;
     return ok;
-}
-
-static bool privileged_write(const char *path, const char *value)
-{
-    if (write_text_file(path, value)) return true;
-    if (hwctl_write(path, value)) return true;
-    char shell[1024];
-    snprintf(shell, sizeof(shell), "printf \"%%s\\n\" %s > %s", value, path);
-    return privileged_shell(shell);
 }
 
 static bool contains_word(const char *list, const char *word)
@@ -644,6 +591,13 @@ int gpu_freq_current_index(const GpuState *state)
     return index_of_freq(state, state->max_freq);
 }
 
+static const char *gpu_devfreq_name(const GpuState *state)
+{
+    if (!state || !state->devfreq_dir[0]) return NULL;
+    const char *p = strrchr(state->devfreq_dir, '/');
+    return p ? p + 1 : state->devfreq_dir;
+}
+
 bool gpu_set_max_freq(GpuState *state, int index, char *error, size_t error_size)
 {
     if (error && error_size) error[0] = '\0';
@@ -657,7 +611,8 @@ bool gpu_set_max_freq(GpuState *state, int index, char *error, size_t error_size
         long hz = state->freqs[index];
         snprintf(path, sizeof(path), "%s/max_freq", state->devfreq_dir);
         snprintf(val, sizeof(val), "%ld", hz);
-        ok = privileged_write(path, val);
+        ok = write_text_file(path, val);
+        if (!ok) ok = hwctl_devfreq_freq(gpu_devfreq_name(state), hz);
         if (ok) {
             long got = read_long_file(path);
             ok = got == hz;
@@ -667,7 +622,8 @@ bool gpu_set_max_freq(GpuState *state, int index, char *error, size_t error_size
         int level = state->freq_count - 1 - index;
         char val[16];
         snprintf(val, sizeof(val), "%d", level);
-        ok = privileged_write(state->max_level_path, val);
+        ok = write_text_file(state->max_level_path, val);
+        if (!ok) ok = hwctl_kgsl("max_pwrlevel", level);
         if (ok) {
             int got = read_int_file(state->max_level_path);
             ok = got == level;
@@ -676,7 +632,8 @@ bool gpu_set_max_freq(GpuState *state, int index, char *error, size_t error_size
     } else if (strcmp(state->backend, "mtk_ged") == 0) {
         char val[16];
         snprintf(val, sizeof(val), "%d", index);
-        ok = privileged_write(state->mtk_upbound_path, val);
+        ok = write_text_file(state->mtk_upbound_path, val);
+        if (!ok) ok = hwctl_ged("custom_upbound_gpu_freq", index);
         if (ok) {
             int got = read_int_file(state->mtk_upbound_path);
             ok = got == index;
@@ -748,7 +705,8 @@ bool gpu_set(GpuState *out, int mode, char *error, size_t error_size)
                           (mode == GPU_MODE_PERFORMANCE ? out->perf_governor :
                            out->auto_governor);
         if (!gov || !*gov) gov = out->original_governor;
-        ok = privileged_write(out->governor_path, gov);
+        ok = write_text_file(out->governor_path, gov);
+        if (!ok) ok = hwctl_devfreq_governor(gpu_devfreq_name(out), gov);
         if (ok) ok = verify_devfreq(out, mode);
     } else if (strcmp(out->backend, "kgsl") == 0) {
         int min_level = 0, max_level = 0;
@@ -765,8 +723,10 @@ bool gpu_set(GpuState *out, int mode, char *error, size_t error_size)
         char min_str[16], max_str[16];
         snprintf(min_str, sizeof(min_str), "%d", min_level);
         snprintf(max_str, sizeof(max_str), "%d", max_level);
-        bool ok_min = privileged_write(out->min_level_path, min_str);
-        bool ok_max = privileged_write(out->max_level_path, max_str);
+        bool ok_min = write_text_file(out->min_level_path, min_str);
+        if (!ok_min) ok_min = hwctl_kgsl("min_pwrlevel", min_level);
+        bool ok_max = write_text_file(out->max_level_path, max_str);
+        if (!ok_max) ok_max = hwctl_kgsl("max_pwrlevel", max_level);
         int got_min = read_int_file(out->min_level_path);
         int got_max = read_int_file(out->max_level_path);
         ok = ok_min && ok_max && got_min == min_level && got_max == max_level;
@@ -782,9 +742,11 @@ bool gpu_set(GpuState *out, int mode, char *error, size_t error_size)
         char bstr[16], ustr[16];
         snprintf(bstr, sizeof(bstr), "%d", boost);
         snprintf(ustr, sizeof(ustr), "%d", upbound);
-        bool ok_boost = privileged_write(out->mtk_boost_path, bstr);
+        bool ok_boost = write_text_file(out->mtk_boost_path, bstr);
+        if (!ok_boost) ok_boost = hwctl_ged("custom_boost_gpu_freq", boost);
         bool ok_up = !out->mtk_upbound_path[0] ||
-                     privileged_write(out->mtk_upbound_path, ustr);
+                     write_text_file(out->mtk_upbound_path, ustr);
+        if (!ok_up) ok_up = hwctl_ged("custom_upbound_gpu_freq", upbound);
         int got_boost = read_int_file(out->mtk_boost_path);
         int got_up = out->mtk_upbound_path[0] ?
                      read_int_file(out->mtk_upbound_path) : 0;
@@ -806,7 +768,8 @@ bool gpu_set(GpuState *out, int mode, char *error, size_t error_size)
     } else if (strcmp(out->backend, "amdgpu") == 0) {
         const char *level = mode == GPU_MODE_SAVER ? "low" :
                             (mode == GPU_MODE_PERFORMANCE ? "high" : "auto");
-        ok = privileged_write(out->governor_path, level);
+        ok = write_text_file(out->governor_path, level);
+        if (!ok) ok = hwctl_amdgpu(level);
         if (ok) {
             char got[64];
             read_text_file(out->governor_path, got, sizeof(got));

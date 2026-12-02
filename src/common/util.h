@@ -31,7 +31,19 @@ bool dir_exists(const char *path);
 bool mkdir_p(const char *path);
 char *read_file(const char *path, size_t *out_len);
 bool write_file_atomic(const char *path, const char *data, size_t len);
-bool hwctl_write(const char *path, const char *value);
+
+/* Fixed-operation hardware helper (invoked through pkexec/polkit). */
+bool hwctl_fan(int percent);
+bool hwctl_fan_auto(void);
+bool hwctl_fan_set(int enable, int pwm);
+bool hwctl_cpu_max(const char *policy, long hz);
+bool hwctl_cpu_governor(const char *governor);
+bool hwctl_kgsl(const char *attr, int level);
+bool hwctl_devfreq_freq(const char *name, long hz);
+bool hwctl_devfreq_governor(const char *name, const char *governor);
+bool hwctl_ged(const char *attr, int value);
+bool hwctl_platform_profile(const char *value);
+bool hwctl_amdgpu(const char *value);
 
 /* 用桌面默认程序打开文件（xdg-open / gio open）。 */
 bool fs_open_default(const char *path);

@@ -1,128 +1,284 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Small root helper for hardware tuning.  The GUI runs as a normal user, so
- * it cannot write cpufreq/devfreq/hwmon nodes directly.  This binary is
- * installed setuid-root and only accepts a strict whitelist of sysfs paths. */
+/* Narrow hardware helper.  The GUI runs as a normal user; this program is
+ * invoked through pkexec/polkit and only accepts fixed operations, never
+ * arbitrary filesystem paths. */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/magic.h>
 #include <linux/stat.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
 #include <unistd.h>
 
-static const char *base_name(const char *p)
-{
-    const char *s = strrchr(p, '/');
-    return s ? s + 1 : p;
-}
+#ifndef SYSFS_MAGIC
+#define SYSFS_MAGIC 0x62656572
+#endif
 
-static int safe_value(const char *v)
+static int safe_word(const char *s)
 {
-    if (!v || !*v || strlen(v) > 32) return 0;
-    for (const char *p = v; *p; p++) {
+    if (!s || !*s || strlen(s) > 64) return 0;
+    for (const char *p = s; *p; p++) {
         unsigned char c = (unsigned char)*p;
-        if (!((c >= '0' && c <= '9') || c == '-' || c == '_' ||
-              (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+              (c >= 'A' && c <= 'Z') || c == '_' || c == '-'))
             return 0;
     }
     return 1;
 }
 
-static int allowed(const char *path)
+static int safe_int(const char *s, long min, long max, long *out)
 {
-    if (strstr(path, "..")) return 0;
-    const char *b = base_name(path);
-    if (strncmp(path, "/sys/devices/system/cpu/", 24) == 0) {
-        return strstr(path, "/cpufreq/") &&
-               (!strcmp(b, "scaling_max_freq") ||
-                !strcmp(b, "scaling_min_freq") ||
-                !strcmp(b, "scaling_setspeed") ||
-                !strcmp(b, "scaling_governor"));
-    }
-    if (strncmp(path, "/sys/class/hwmon/", 17) == 0) {
-        return !strcmp(b, "pwm1") || !strcmp(b, "pwm1_enable");
-    }
-    if (strncmp(path, "/sys/class/kgsl/kgsl-3d0/", 25) == 0) {
-        return !strcmp(b, "max_pwrlevel") || !strcmp(b, "min_pwrlevel");
-    }
-    if (strncmp(path, "/sys/class/devfreq/", 19) == 0) {
-        return !strcmp(b, "max_freq") || !strcmp(b, "min_freq") ||
-               !strcmp(b, "governor");
-    }
-    if (strncmp(path, "/sys/kernel/ged/hal/", 20) == 0 ||
-        strncmp(path, "/sys/module/ged/parameters/", 27) == 0) {
-        return !strcmp(b, "custom_boost_gpu_freq") ||
-               !strcmp(b, "custom_upbound_gpu_freq") ||
-               !strcmp(b, "gpu_boost_level") ||
-               !strcmp(b, "dvfs_enable") ||
-               !strcmp(b, "gpu_cust_boost_freq") ||
-               !strcmp(b, "gpu_cust_upbound_freq");
-    }
-    if (!strcmp(path, "/sys/firmware/acpi/platform_profile")) return 1;
-    return 0;
+    if (!s || !*s) return 0;
+    char *end = NULL;
+    errno = 0;
+    long v = strtol(s, &end, 10);
+    if (errno || end == s || *end || v < min || v > max) return 0;
+    if (out) *out = v;
+    return 1;
 }
 
-#ifndef SYSFS_MAGIC
-#define SYSFS_MAGIC 0x62656572
-#endif
-
-/* A user can bind-mount a fake file over /sys inside their own mount
- * namespace.  The whitelist is path-based, so also verify that the opened
- * file really lives on the same sysfs mount as /sys (and is a root-owned
- * regular node).  O_NOFOLLOW below rejects a symlink as the final component. */
 static int opened_sysfs_ok(int fd)
 {
     struct stat st;
     if (fstat(fd, &st) != 0) return 0;
-    if (!S_ISREG(st.st_mode)) return 0;
-    if (st.st_uid != 0) return 0;
-
+    if (!S_ISREG(st.st_mode) || st.st_uid != 0) return 0;
     struct statx sx, root;
     if (statx(fd, "", AT_EMPTY_PATH | AT_STATX_SYNC_AS_STAT,
               STATX_MNT_ID, &sx) == 0 &&
         statx(AT_FDCWD, "/sys", AT_STATX_SYNC_AS_STAT,
-              STATX_MNT_ID, &root) == 0) {
+              STATX_MNT_ID, &root) == 0)
         return sx.stx_mnt_id == root.stx_mnt_id;
-    }
     struct statfs sf;
     if (fstatfs(fd, &sf) == 0) return sf.f_type == SYSFS_MAGIC;
     return 0;
 }
 
-int main(int argc, char **argv)
+static int write_path(const char *path, const char *value)
 {
-    if (argc != 4 || strcmp(argv[1], "write") != 0) {
-        fprintf(stderr, "usage: taiji-hwctl write <path> <value>\n");
-        return 2;
-    }
-    const char *path = argv[2];
-    const char *value = argv[3];
-    if (!allowed(path)) {
-        fprintf(stderr, "taiji-hwctl: path not allowed: %s\n", path);
-        return 3;
-    }
-    if (!safe_value(value)) {
-        fprintf(stderr, "taiji-hwctl: invalid value\n");
-        return 4;
-    }
+    if (!path || !value || !safe_word(value)) return 1;
     int fd = open(path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0) {
-        fprintf(stderr, "taiji-hwctl: open %s: %s\n", path, strerror(errno));
-        return 5;
-    }
+    if (fd < 0) return 1;
     if (!opened_sysfs_ok(fd)) {
-        fprintf(stderr, "taiji-hwctl: refusing non-sysfs target: %s\n", path);
         close(fd);
-        return 7;
+        return 1;
     }
-    char buf[64];
+    char buf[80];
     int n = snprintf(buf, sizeof(buf), "%s\n", value);
     ssize_t w = write(fd, buf, (size_t)n);
-    int rc = (w == n) ? 0 : 6;
-    if (rc) fprintf(stderr, "taiji-hwctl: write %s: %s\n", path, strerror(errno));
+    int rc = (w == n) ? 0 : 1;
     close(fd);
     return rc;
+}
+
+static int name_has(const char *name, const char *needle)
+{
+    return name && needle && strcasestr(name, needle) != NULL;
+}
+
+static int find_fan(char *dir, size_t n)
+{
+    DIR *d = opendir("/sys/class/hwmon");
+    if (!d) return 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (strncmp(e->d_name, "hwmon", 5) != 0) continue;
+        char base[512], name_path[512], name[128], pwm[512];
+        snprintf(base, sizeof(base), "/sys/class/hwmon/%s", e->d_name);
+        snprintf(name_path, sizeof(name_path), "%s/name", base);
+        FILE *f = fopen(name_path, "r");
+        name[0] = '\0';
+        if (f) { if (fgets(name, sizeof(name), f)) name[strcspn(name, "\r\n")] = '\0'; fclose(f); }
+        snprintf(pwm, sizeof(pwm), "%s/pwm1", base);
+        if (access(pwm, F_OK) == 0 && (name_has(name, "fan") || name_has(name, "pwm"))) {
+            snprintf(dir, n, "%s", base);
+            closedir(d);
+            return 1;
+        }
+    }
+    closedir(d);
+    return 0;
+}
+
+static int fan_write(const char *file, const char *value)
+{
+    char dir[512], path[600];
+    if (!find_fan(dir, sizeof(dir))) return 1;
+    snprintf(path, sizeof(path), "%s/%s", dir, file);
+    return write_path(path, value);
+}
+
+static int cmd_fan(int argc, char **argv)
+{
+    long pct;
+    if (argc != 3 || !safe_int(argv[2], 5, 100, &pct)) return 2;
+    char val[16];
+    if (fan_write("pwm1_enable", "1")) return 1;
+    snprintf(val, sizeof(val), "%ld", (pct * 255 + 50) / 100);
+    return fan_write("pwm1", val);
+}
+
+static int cmd_fan_auto(int argc, char **argv)
+{
+    (void)argv;
+    if (argc != 2) return 2;
+    return fan_write("pwm1_enable", "2");
+}
+
+static int cmd_fan_set(int argc, char **argv)
+{
+    long en, pwm;
+    if (argc != 4 || !safe_int(argv[2], 0, 2, &en) ||
+        !safe_int(argv[3], 0, 255, &pwm)) return 2;
+    char e[8], p[8];
+    snprintf(e, sizeof(e), "%ld", en);
+    snprintf(p, sizeof(p), "%ld", pwm);
+    if (fan_write("pwm1_enable", e)) return 1;
+    return fan_write("pwm1", p);
+}
+
+static int cmd_cpu_max(int argc, char **argv)
+{
+    long hz;
+    if (argc != 4 || !safe_word(argv[2]) ||
+        !safe_int(argv[3], 1, 20000000, &hz)) return 2;
+    char path[512], val[32];
+    snprintf(path, sizeof(path),
+             "/sys/devices/system/cpu/cpufreq/%s/scaling_max_freq", argv[2]);
+    snprintf(val, sizeof(val), "%ld", hz);
+    return write_path(path, val);
+}
+
+static int cmd_cpu_governor(int argc, char **argv)
+{
+    if (argc != 3 || !safe_word(argv[2])) return 2;
+    char path[512];
+    int any = 0, rc = 0;
+    DIR *d = opendir("/sys/devices/system/cpu/cpufreq");
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            if (strncmp(e->d_name, "policy", 6) != 0) continue;
+            snprintf(path, sizeof(path),
+                     "/sys/devices/system/cpu/cpufreq/%s/scaling_governor",
+                     e->d_name);
+            any = 1;
+            if (write_path(path, argv[2])) rc = 1;
+        }
+        closedir(d);
+    }
+    if (!any) {
+        d = opendir("/sys/devices/system/cpu");
+        if (d) {
+            struct dirent *e;
+            while ((e = readdir(d))) {
+                if (strncmp(e->d_name, "cpu", 3) != 0 ||
+                    !(e->d_name[3] >= '0' && e->d_name[3] <= '9')) continue;
+                snprintf(path, sizeof(path),
+                         "/sys/devices/system/cpu/%s/cpufreq/scaling_governor",
+                         e->d_name);
+                if (access(path, F_OK) != 0) continue;
+                any = 1;
+                if (write_path(path, argv[2])) rc = 1;
+            }
+            closedir(d);
+        }
+    }
+    if (!any) return 1;
+    return rc;
+}
+
+static int cmd_kgsl(int argc, char **argv)
+{
+    long level;
+    if (argc != 4 || (strcmp(argv[2], "min_pwrlevel") &&
+                      strcmp(argv[2], "max_pwrlevel")) ||
+        !safe_int(argv[3], 0, 128, &level)) return 2;
+    char path[512], val[16];
+    snprintf(path, sizeof(path), "/sys/class/kgsl/kgsl-3d0/%s", argv[2]);
+    snprintf(val, sizeof(val), "%ld", level);
+    return write_path(path, val);
+}
+
+static int cmd_devfreq(int argc, char **argv)
+{
+    if (argc != 5 || !safe_word(argv[2]) || !safe_word(argv[3])) return 2;
+    if (strcmp(argv[3], "max_freq") && strcmp(argv[3], "min_freq") &&
+        strcmp(argv[3], "governor")) return 2;
+    if (!safe_word(argv[4])) return 2;
+    char path[640];
+    snprintf(path, sizeof(path), "/sys/class/devfreq/%s/%s",
+             argv[2], argv[3]);
+    return write_path(path, argv[4]);
+}
+
+static int cmd_ged(int argc, char **argv)
+{
+    if (argc != 4 || !safe_word(argv[2]) || !safe_word(argv[3])) return 2;
+    const char *attrs[] = {
+        "custom_boost_gpu_freq", "custom_upbound_gpu_freq",
+        "gpu_boost_level", "dvfs_enable",
+        "gpu_cust_boost_freq", "gpu_cust_upbound_freq", NULL
+    };
+    int ok = 0;
+    for (int i = 0; attrs[i]; i++) if (!strcmp(argv[2], attrs[i])) ok = 1;
+    if (!ok) return 2;
+    char path[640];
+    snprintf(path, sizeof(path), "/sys/kernel/ged/hal/%s", argv[2]);
+    if (write_path(path, argv[3]) == 0) return 0;
+    snprintf(path, sizeof(path), "/sys/module/ged/parameters/%s", argv[2]);
+    return write_path(path, argv[3]);
+}
+
+static int cmd_platform_profile(int argc, char **argv)
+{
+    if (argc != 3 || !safe_word(argv[2])) return 2;
+    return write_path("/sys/firmware/acpi/platform_profile", argv[2]);
+}
+
+static int cmd_amdgpu(int argc, char **argv)
+{
+    if (argc != 3 || !safe_word(argv[2])) return 2;
+    DIR *d = opendir("/sys/class/drm");
+    if (!d) return 1;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (strncmp(e->d_name, "card", 4) != 0 ||
+            !(e->d_name[4] >= '0' && e->d_name[4] <= '9')) continue;
+        char path[640], vendor[32] = {0};
+        snprintf(path, sizeof(path), "/sys/class/drm/%s/device/vendor", e->d_name);
+        FILE *f = fopen(path, "r");
+        if (f) { if (fgets(vendor, sizeof(vendor), f)) vendor[strcspn(vendor, "\r\n")] = '\0'; fclose(f); }
+        if (strcmp(vendor, "0x1002") != 0) continue;
+        snprintf(path, sizeof(path),
+                 "/sys/class/drm/%s/device/power_dpm_force_performance_level",
+                 e->d_name);
+        if (write_path(path, argv[2]) == 0) { closedir(d); return 0; }
+    }
+    closedir(d);
+    return 1;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "usage: taiji-hwctl <operation> ...\n");
+        return 2;
+    }
+    if (!strcmp(argv[1], "fan")) return cmd_fan(argc, argv);
+    if (!strcmp(argv[1], "fan-auto")) return cmd_fan_auto(argc, argv);
+    if (!strcmp(argv[1], "fan-set")) return cmd_fan_set(argc, argv);
+    if (!strcmp(argv[1], "cpu-max")) return cmd_cpu_max(argc, argv);
+    if (!strcmp(argv[1], "cpu-governor")) return cmd_cpu_governor(argc, argv);
+    if (!strcmp(argv[1], "kgsl")) return cmd_kgsl(argc, argv);
+    if (!strcmp(argv[1], "devfreq")) return cmd_devfreq(argc, argv);
+    if (!strcmp(argv[1], "ged")) return cmd_ged(argc, argv);
+    if (!strcmp(argv[1], "platform-profile")) return cmd_platform_profile(argc, argv);
+    if (!strcmp(argv[1], "amdgpu")) return cmd_amdgpu(argc, argv);
+    fprintf(stderr, "taiji-hwctl: unknown operation\n");
+    return 2;
 }

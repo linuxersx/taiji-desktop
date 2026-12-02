@@ -1,10 +1,10 @@
 post_install() {
   # Older packages shipped a switch that disabled the compositor glass pass.
   rm -f /etc/taiji/osd-frosted-fallback
-  # Hardware tuning helper needs the setuid bit to write cpufreq/fan nodes.
+  # Hardware tuning now goes through pkexec/polkit; never keep a stale
+  # setuid bit from older packages.
   if [ -e /usr/libexec/taiji/taiji-hwctl ]; then
-    chown root:root /usr/libexec/taiji/taiji-hwctl
-    chmod 4755 /usr/libexec/taiji/taiji-hwctl
+    chmod 0755 /usr/libexec/taiji/taiji-hwctl
   fi
   if command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules || true

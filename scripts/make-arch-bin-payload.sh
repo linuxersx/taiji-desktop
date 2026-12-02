@@ -93,6 +93,8 @@ copy_file "$ROOT/packaging/systemd/logind.conf.d/taiji-power.conf" \
   "$PKGROOT/etc/systemd/logind.conf.d/taiji-power.conf"
 copy_file "$ROOT/packaging/polkit/50-taiji-system.rules" \
   "$PKGROOT/usr/share/polkit-1/rules.d/50-taiji-system.rules"
+copy_file "$ROOT/packaging/polkit/org.taiji.hwctl.policy" \
+  "$PKGROOT/usr/share/polkit-1/actions/org.taiji.hwctl.policy"
 copy_file "$ROOT/packaging/polkit/50-taiji-store.rules" \
   "$PKGROOT/usr/share/polkit-1/rules.d/50-taiji-store.rules"
 copy_file "$ROOT/packaging/polkit/50-taiji-smb.rules" \

@@ -227,22 +227,116 @@ char *read_file(const char *path, size_t *out_len)
     return data;
 }
 
-bool hwctl_write(const char *path, const char *value)
+static bool hwctl_run(const char *const *args, int n)
 {
-    if (!path || !value) return false;
     const char *env = getenv("TAIJI_HWCTL");
     const char *helper = (env && *env) ? env : "/usr/libexec/taiji/taiji-hwctl";
-    if (access(helper, X_OK) != 0) return false;
+    const char *pkexec = "/usr/bin/pkexec";
+    if (access(pkexec, X_OK) != 0 || access(helper, X_OK) != 0) return false;
+    char *argv[16];
+    int k = 0;
+    argv[k++] = (char *)pkexec;
+    argv[k++] = (char *)helper;
+    for (int i = 0; i < n && k < 15; i++) argv[k++] = (char *)args[i];
+    argv[k] = NULL;
     pid_t pid = fork();
     if (pid < 0) return false;
     if (pid == 0) {
-        execl(helper, helper, "write", path, value, (char *)NULL);
+        execv(pkexec, argv);
         _exit(127);
     }
     int status = 0;
     if (waitpid(pid, &status, 0) < 0) return false;
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
+
+bool hwctl_fan(int percent)
+{
+    char v[16];
+    snprintf(v, sizeof(v), "%d", percent);
+    const char *args[] = {"fan", v};
+    return hwctl_run(args, 2);
+}
+
+bool hwctl_fan_auto(void)
+{
+    const char *args[] = {"fan-auto"};
+    return hwctl_run(args, 1);
+}
+
+bool hwctl_fan_set(int enable, int pwm)
+{
+    char e[16], p[16];
+    snprintf(e, sizeof(e), "%d", enable);
+    snprintf(p, sizeof(p), "%d", pwm);
+    const char *args[] = {"fan-set", e, p};
+    return hwctl_run(args, 3);
+}
+
+bool hwctl_cpu_max(const char *policy, long hz)
+{
+    if (!policy) return false;
+    char v[32];
+    snprintf(v, sizeof(v), "%ld", hz);
+    const char *args[] = {"cpu-max", policy, v};
+    return hwctl_run(args, 3);
+}
+
+bool hwctl_cpu_governor(const char *governor)
+{
+    if (!governor) return false;
+    const char *args[] = {"cpu-governor", governor};
+    return hwctl_run(args, 2);
+}
+
+bool hwctl_kgsl(const char *attr, int level)
+{
+    if (!attr) return false;
+    char v[16];
+    snprintf(v, sizeof(v), "%d", level);
+    const char *args[] = {"kgsl", attr, v};
+    return hwctl_run(args, 3);
+}
+
+bool hwctl_devfreq_freq(const char *name, long hz)
+{
+    if (!name) return false;
+    char v[32];
+    snprintf(v, sizeof(v), "%ld", hz);
+    const char *args[] = {"devfreq", name, "max_freq", v};
+    return hwctl_run(args, 4);
+}
+
+bool hwctl_devfreq_governor(const char *name, const char *governor)
+{
+    if (!name || !governor) return false;
+    const char *args[] = {"devfreq", name, "governor", governor};
+    return hwctl_run(args, 4);
+}
+
+bool hwctl_ged(const char *attr, int value)
+{
+    if (!attr) return false;
+    char v[16];
+    snprintf(v, sizeof(v), "%d", value);
+    const char *args[] = {"ged", attr, v};
+    return hwctl_run(args, 3);
+}
+
+bool hwctl_platform_profile(const char *value)
+{
+    if (!value) return false;
+    const char *args[] = {"platform-profile", value};
+    return hwctl_run(args, 2);
+}
+
+bool hwctl_amdgpu(const char *value)
+{
+    if (!value) return false;
+    const char *args[] = {"amdgpu", value};
+    return hwctl_run(args, 2);
+}
+
 
 bool write_file_atomic(const char *path, const char *data, size_t len)
 {
