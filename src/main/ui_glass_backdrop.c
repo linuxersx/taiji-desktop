@@ -2257,11 +2257,12 @@ lv_obj_t *backdrop_liquid(lv_obj_t *parent, int x, int y, int w, int h,
  * rows/cards created with ui_rect() share the same material as the home page.
  * Borders, shadows and focus glow stay on the container and draw above the
  * glass. */
-void ui_glass_attach(lv_obj_t *o, int radius, bool active)
+lv_obj_t *ui_glass_attach_kind(lv_obj_t *o, int radius, bool active, int kind)
 {
-    if (!o) return;
+    (void)active;
+    if (!o) return NULL;
     lv_obj_t *parent = lv_obj_get_parent(o);
-    if (!parent) return;
+    if (!parent) return NULL;
     lv_obj_update_layout(parent);
     lv_area_t a, pa;
     lv_obj_get_coords(o, &a);
@@ -2271,11 +2272,17 @@ void ui_glass_attach(lv_obj_t *o, int radius, bool active)
     int x = a.x1 - pa.x1 + sx;
     int y = a.y1 - pa.y1 + sy;
     int w = a.x2 - a.x1 + 1, h = a.y2 - a.y1 + 1;
-    if (w <= 4 || h <= 4) return;
+    if (w <= 4 || h <= 4) return NULL;
     if (radius <= 0) radius = 10;
-    lv_obj_t *g = backdrop_liquid(parent, x, y, w, h, radius, active);
-    if (!g) return;
+    lv_obj_t *g = backdrop_glass(parent, x, y, w, h, radius, 0, kind);
+    if (!g) return NULL;
     lv_obj_clear_flag(g, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_move_to_index(g, lv_obj_get_index(o));
     lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
+    return g;
+}
+
+lv_obj_t *ui_glass_attach(lv_obj_t *o, int radius, bool active)
+{
+    return ui_glass_attach_kind(o, radius, active, GLASS_PILL);
 }
