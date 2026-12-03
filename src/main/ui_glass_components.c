@@ -27,7 +27,10 @@ lv_obj_t *ui_comp_card(lv_obj_t *parent, int x, int y, int w, int h, int radius)
      * opaque, but if a bake is ever skipped the card must not let the previous
      * page show through its translucent card style. */
     lv_obj_set_style_bg_color(c, lv_color_hex(PAL.surface), 0);
-    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+    /* With presenter glass the card's material is drawn under the content
+     * layer; an opaque base here would cover it and read as a black tile. */
+    lv_obj_set_style_bg_opa(c, backdrop_presenter_glass_active()
+                               ? 64 : LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(c, 0, 0);
     /* The baked glass already carries the directional rim (bright top and
      * sides, darker bottom).  A flat 1px border on top of it made cards read

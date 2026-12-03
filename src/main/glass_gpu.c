@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "ui_glass_backdrop.h"
 
@@ -176,6 +177,14 @@ struct glass_gpu_ctx {
 };
 
 static struct glass_gpu_ctx g_gpu;
+static const uint32_t *g_src_last;
+static int g_src_w_last, g_src_h_last;
+static bool g_src_dirty = true;
+
+void glass_gpu_invalidate_source(void)
+{
+    g_src_dirty = true;
+}
 
 static GLuint compile_shader(GLenum type, const char *src)
 {
@@ -459,7 +468,11 @@ bool glass_gpu_render(const uint32_t *src, int sw, int sh, int out_w,
         prev_attrib = attrib_enabled ? GL_TRUE : GL_FALSE;
     }
 
-    if (g_gpu.src_w != sw || g_gpu.src_h != sh) {
+    /* The wallpaper is static while the UI scrolls.  Re-uploading the whole
+     * 1920x1080 buffer on every glass pass cost ~200 ms per frame; upload it
+     * only when the source pointer or size changes (or after a wallpaper
+     * refresh explicitly invalidates it). */
+    if (g_src_dirty || g_gpu.src_w != sw || g_gpu.src_h != sh) {
         glBindTexture(GL_TEXTURE_2D, g_gpu.src_tex);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, sw, sh, 0, GL_RGBA,
                      GL_UNSIGNED_BYTE, NULL);
@@ -467,14 +480,24 @@ bool glass_gpu_render(const uint32_t *src, int sw, int sh, int out_w,
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, sw, sh, GL_RGBA,
+                        GL_UNSIGNED_BYTE, src);
+        glBindTexture(GL_TEXTURE_2D, 0);
         g_gpu.src_w = sw;
         g_gpu.src_h = sh;
+        g_src_last = src;
+        g_src_w_last = sw;
+        g_src_h_last = sh;
+        g_src_dirty = false;
+    } else if (src != g_src_last) {
+        glBindTexture(GL_TEXTURE_2D, g_gpu.src_tex);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, sw, sh, GL_RGBA,
+                        GL_UNSIGNED_BYTE, src);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        g_src_last = src;
     }
-    glBindTexture(GL_TEXTURE_2D, g_gpu.src_tex);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, sw, sh, GL_RGBA,
-                    GL_UNSIGNED_BYTE, src);
-    glBindTexture(GL_TEXTURE_2D, 0);
 
     glDisable(GL_BLEND);
     glDisable(GL_SCISSOR_TEST);

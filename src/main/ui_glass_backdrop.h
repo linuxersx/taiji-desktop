@@ -24,7 +24,14 @@ void backdrop_rebake_all(void);
 /* Ask the live GPU material for a fresh backdrop.  No-op on the baked/solid
  * paths; safe to call from scroll/animation callbacks. */
 void backdrop_live_invalidate(void);
+void backdrop_live_track_motion(void);
+void backdrop_push_glass(void);
+bool backdrop_presenter_glass_active(void);
+void backdrop_set_modal_build(bool on);
 void backdrop_live_flush(void);
+void backdrop_live_reposition(void);
+void backdrop_reposition_all(void);
+void backdrop_schedule_reposition(void);
 /* Select the live page snapshot for glass surfaces created until the next
  * call.  Default is false: chrome samples the blue wallpaper backdrop like the
  * baked material.  Used only for the category bar/chips over scrolling icons. */
@@ -35,6 +42,7 @@ bool backdrop_gpu_live_active(void);
  * backdrop_rebake_all(); everything else keeps its existing bake. */
 void backdrop_set_live_mode(bool on);
 void backdrop_set_gpu_ok(bool on);
+void backdrop_debug_wallpaper(void);
 void backdrop_set_ui_refresh_cb(void (*cb)(void));
 void backdrop_set_wallpaper(int kind); /* 0 icy, 1 night, 2 sunset, 3 photo */
 void backdrop_set_wallpaper_file(const char *path);
@@ -51,6 +59,22 @@ int backdrop_luma_at(int x, int y, int w, int h, bool sharp);
 
 /* Full-screen wallpaper (bottom layer). */
 void backdrop_draw(lv_obj_t *root);
+/* Sample the sharp wallpaper at full-screen coordinates.  Used to flatten
+ * cached page previews so transparent gaps show the wallpaper instead of the
+ * page underneath. */
+void backdrop_wallpaper_rgb(int x, int y, uint8_t *r, uint8_t *g, uint8_t *b);
+/* While a cached page preview covers this screen rect, hide the live GPU
+ * glass canvases under it.  Those canvases are composited by the compositor
+ * above the app surface, so LVGL z-order alone cannot cover them.  Pass a
+ * zero/negative size to restore all surfaces. */
+void backdrop_preview_region(int x, int y, int w, int h);
+/* Temporarily attach an opaque copy of the wallpaper behind the page so a
+ * snapshot has a real background instead of the transparent window buffer.
+ * Returns the object to delete after lv_snapshot_take(). */
+lv_obj_t *backdrop_snapshot_wallpaper(lv_obj_t *root);
+/* True when the compositor advertises its own wallpaper layer.  In that mode
+ * the app surface stays transparent and only glass/page content is drawn. */
+bool backdrop_compositor_wallpaper(void);
 
 /* Frosted glass: blurred backdrop crop with baked milky tint, white border,
  * inner top highlight and a soft drop shadow. Children added afterwards draw

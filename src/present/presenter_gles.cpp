@@ -14,7 +14,7 @@ Presenter* gpu_create_presenter_gles(void*, std::string*) { return nullptr; }
 }  // namespace gpu
 #else
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <GLES3/gl3.h>
 
 #include <algorithm>
@@ -57,7 +57,11 @@ vec3 hsv2rgb(vec3 c)
 void main()
 {
     vec4 ui = texture(u_overlay, vec2(v_uv.x, 1.0 - v_uv.y));
+    /* LVGL stores straight (non-premultiplied) ARGB.  Keep the surface alpha:
+     * transparent desktop pixels must let the compositor wallpaper show
+     * through instead of being flattened to opaque black. */
     vec3 c = ui.rgb * ui.a;
+    float out_a = ui.a;
 
     if (u_focus_on > 0.5) {
         vec2 p = vec2(v_uv.x * u_size.x, (1.0 - v_uv.y) * u_size.y);
@@ -80,10 +84,93 @@ void main()
         if (band > 0.001) {
             float ang = atan(p.y - ctr.y, p.x - ctr.x);
             float hue = fract(ang / 6.2831853 + u_phase);
-            c = mix(c, hsv2rgb(vec3(hue, 0.9, 1.0)), band * 0.97);
+            c = mix(c, hsv2rgb(vec3(hue, 0.9, 1.0)) * band, 0.97);
+            /* The ring must stay visible even when it wraps a transparent
+             * region of the desktop. */
+            out_a = max(out_a, band * 0.97);
         }
     }
-    o_color = vec4(c * u_fade, 1.0);
+    o_color = vec4(c * u_fade, out_a * u_fade);
+}
+)GLSL";
+
+
+const char* kGlassVS = R"GLSL(
+#version 300 es
+out vec2 v_uv;
+void main()
+{
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    v_uv = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+)GLSL";
+
+const char* kGlassFS = R"GLSL(
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_wall;
+uniform vec2 u_screen;
+uniform vec4 u_rect;
+uniform float u_radius;
+uniform vec3 u_tint;
+uniform float u_tint_amt;
+uniform float u_alpha;
+uniform float u_active;
+out vec4 o_color;
+
+float sdRound(vec2 p, vec2 b, float r)
+{
+    vec2 q = abs(p) - b + r;
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}
+
+void main()
+{
+    vec2 q = v_uv * u_rect.zw;
+    vec2 p = q - u_rect.zw * 0.5;
+    vec2 b = u_rect.zw * 0.5 - 1.0;
+    float d = -sdRound(p, b, u_radius);
+    float a = smoothstep(-0.8, 0.8, d) * u_alpha;
+    if (a <= 0.003) discard;
+
+    /* u_rect is top-left origin; the viewport is bottom-left. */
+    vec2 sp = vec2(u_rect.x + q.x, u_rect.y + (u_rect.w - q.y));
+    vec2 uv = clamp(sp / u_screen, vec2(0.001), vec2(0.999));
+    vec3 col = texture(u_wall, uv).bgr;
+    /* Neutral frosted lift so tiles/pills never read as a black hole over
+     * darker wallpaper areas. */
+    /* Small tiles sit on the darkest part of the wallpaper; lift them more
+     * so the icon backdrop keeps the frosted look instead of reading black. */
+    float small = step(u_rect.z, 180.0);
+    /* Wide, short rectangles are the sidebar pills.  Give them a little more
+     * body so their shape reads clearly over a busy wallpaper. */
+    float pill = step(220.0, u_rect.z) * step(u_rect.w, 150.0);
+    col = mix(col, vec3(0.58, 0.64, 0.74), 0.10 + 0.10 * small + 0.02 * pill);
+    col = mix(col, u_tint, u_tint_amt * (1.0 - 0.40 * small));
+    if (u_active > 0.5) col = mix(col, vec3(0.20, 0.62, 0.98), 0.12);
+    /* Visible 1px rim (white top, softer sides) keeps the pill/card shape
+     * readable, which the baked material provided. */
+    float depth = max(d, 0.0);
+    /* Directional glass rim: bright specular top edge, medium sides, no
+     * bright bottom line, plus a dark lower lip and a soft inner top glow.
+     * A uniform outline reads as a flat stroked border, not glass. */
+    float topw = clamp((v_uv.y - 0.52) / 0.48, 0.0, 1.0);
+    float botw = clamp((0.48 - v_uv.y) / 0.48, 0.0, 1.0);
+    float sidew = abs(p.x) / max(b.x, 1.0);
+    float band = 1.0 - smoothstep(0.0, 1.5, abs(depth - 1.5));
+    /* Dark outer contour, stronger at the bottom. */
+    col *= 1.0 - (0.08 + 0.16 * botw) * (1.0 - smoothstep(0.0, 2.2, depth));
+    /* Specular rim: nearly pure white at the top, fading down the sides. */
+    float rim_amt = band * (0.98 * topw + 0.46 * sidew * (1.0 - topw) + 0.10);
+    col = mix(col, vec3(1.0, 1.0, 1.0), min(rim_amt * (1.0 + 0.10 * pill), 1.0));
+    /* Soft top sheen just inside the rim. */
+    float sheen = (1.0 - smoothstep(0.0, 9.0, depth)) * topw * 0.20;
+    col = mix(col, vec3(1.0), sheen);
+    /* Inner bottom shadow gives the pill thickness. */
+    col *= 1.0 - 0.12 * botw * (1.0 - smoothstep(0.0, 9.0, depth));
+    o_color = vec4(col * a, a);
 }
 )GLSL";
 
@@ -145,6 +232,27 @@ public:
             return false;
         }
         glGenVertexArrays(1, &vao_);
+        GLuint gvs = compile(GL_VERTEX_SHADER, kGlassVS, err);
+        GLuint gfs = gvs ? compile(GL_FRAGMENT_SHADER, kGlassFS, err) : 0;
+        if (gvs && gfs) {
+            glass_prog_ = glCreateProgram();
+            glAttachShader(glass_prog_, gvs);
+            glAttachShader(glass_prog_, gfs);
+            glLinkProgram(glass_prog_);
+            GLint glink = 0;
+            glGetProgramiv(glass_prog_, GL_LINK_STATUS, &glink);
+            glass_ok_ = glink != 0;
+            if (!glass_ok_) {
+                char glog[2048] = {0};
+                glGetProgramInfoLog(glass_prog_, sizeof(glog), nullptr, glog);
+                fprintf(stderr, "[presenter] glass link failed: %s\n", glog);
+                glDeleteProgram(glass_prog_);
+                glass_prog_ = 0;
+            }
+        }
+        if (gvs) glDeleteShader(gvs);
+        if (gfs) glDeleteShader(gfs);
+        if (glass_ok_) fprintf(stderr, "[presenter] presenter-side glass enabled\n");
         const char* renderer = (const char*)glGetString(GL_RENDERER);
         const char* version = (const char*)glGetString(GL_VERSION);
         name_ = std::string("GLES ") + (version ? version : "?") + " / " +
@@ -206,26 +314,152 @@ public:
 
     void set_fade(float f) override { fade_ = std::max(0.0f, std::min(1.0f, f)); }
 
+    bool glass_supported() const override { return glass_ok_; }
+
+    void set_wallpaper(const uint32_t* px, int w, int h) override
+    {
+        if (px != wall_px_ || w != wall_w_ || h != wall_h_)
+            wall_dirty_ = true;
+        wall_px_ = px;
+        wall_w_ = w;
+        wall_h_ = h;
+    }
+
+    void invalidate_wallpaper() override { wall_dirty_ = true; }
+
+    void set_glass(const PresentGlass* items, int count) override
+    {
+        if (!items || count <= 0) { glass_n_ = 0; return; }
+        if (count > (int)(sizeof(glass_) / sizeof(glass_[0])))
+            count = (int)(sizeof(glass_) / sizeof(glass_[0]));
+        for (int i = 0; i < count; i++) glass_[i] = items[i];
+        glass_n_ = count;
+    }
+
     void set_focus_rect(int x, int y, int w, int h, int radius, bool on) override
     {
-        focus_[0] = (float)x; focus_[1] = (float)y;
-        focus_[2] = (float)w; focus_[3] = (float)h;
-        focus_r_ = (float)radius;
-        focus_on_ = on && w > 4 && h > 4;
+        focus_target_[0] = (float)x; focus_target_[1] = (float)y;
+        focus_target_[2] = (float)w; focus_target_[3] = (float)h;
+        focus_target_r_ = (float)radius;
+        focus_target_on_ = on && w > 4 && h > 4;
+        if (focus_target_on_ && !focus_on_) {
+            /* Appearing: start at the target instead of sliding in from the
+             * previous (possibly off-screen) rect. */
+            for (int i = 0; i < 4; i++) focus_[i] = focus_target_[i];
+            focus_r_ = focus_target_r_;
+            focus_on_ = true;
+        }
     }
 
     void end_frame() override
     {
         Uint64 t0 = SDL_GetPerformanceCounter();
         int dw = 0, dh = 0;
-        SDL_GL_GetDrawableSize(win_, &dw, &dh);
+        SDL_GetWindowSizeInPixels(win_, &dw, &dh);
         if (dw <= 0 || dh <= 0) { dw = w_; dh = h_; }
         glViewport(0, 0, dw, dh);
         glDisable(GL_DEPTH_TEST);
-        glDisable(GL_BLEND);
-        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        /* Alpha 0 matters for SDL_WINDOW_TRANSPARENT: the compositor owns
+         * the desktop and blends this surface over its wallpaper layer. */
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
+        if (glass_ok_ && glass_n_ > 0 && wall_px_ && wall_w_ > 0 &&
+            wall_h_ > 0 && w_ > 0 && h_ > 0) {
+            if (wall_tex_ == 0) {
+                glGenTextures(1, &wall_tex_);
+                glBindTexture(GL_TEXTURE_2D, wall_tex_);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
+            if (wall_dirty_) {
+                glBindTexture(GL_TEXTURE_2D, wall_tex_);
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, wall_w_, wall_h_, 0,
+                             GL_RGBA, GL_UNSIGNED_BYTE, wall_px_);
+                wall_dirty_ = false;
+            }
+            glUseProgram(glass_prog_);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, wall_tex_);
+            glUniform1i(glGetUniformLocation(glass_prog_, "u_wall"), 0);
+            glUniform2f(glGetUniformLocation(glass_prog_, "u_screen"),
+                        (float)w_, (float)h_);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            glDisable(GL_DEPTH_TEST);
+            glBindVertexArray(vao_);
+            float scx = (float)dw / (float)w_;
+            float scy = (float)dh / (float)h_;
+            for (int i = 0; i < glass_n_; i++) {
+                const PresentGlass* g = &glass_[i];
+                if (g->w <= 0 || g->h <= 0) continue;
+                int rx = (int)(g->x * scx + 0.5f);
+                int ry = (int)(g->y * scy + 0.5f);
+                int rw = (int)(g->w * scx + 0.5f);
+                int rh = (int)(g->h * scy + 0.5f);
+                if (rw <= 0 || rh <= 0) continue;
+                glViewport(rx, dh - (ry + rh), rw, rh);
+                if (g->cx2 > g->cx1 && g->cy2 > g->cy1) {
+                    int cx = (int)(g->cx1 * scx + 0.5f);
+                    int cy = (int)(g->cy1 * scy + 0.5f);
+                    int cw = (int)((g->cx2 - g->cx1 + 1) * scx + 0.5f);
+                    int chh = (int)((g->cy2 - g->cy1 + 1) * scy + 0.5f);
+                    glEnable(GL_SCISSOR_TEST);
+                    glScissor(cx, dh - (cy + chh), cw, chh);
+                } else {
+                    glDisable(GL_SCISSOR_TEST);
+                }
+                glUniform4f(glGetUniformLocation(glass_prog_, "u_rect"),
+                            (float)g->x, (float)g->y,
+                            (float)g->w, (float)g->h);
+                glUniform1f(glGetUniformLocation(glass_prog_, "u_radius"),
+                            (float)g->radius);
+                uint32_t tc = g->tint & 0xFFFFFFu;
+                glUniform3f(glGetUniformLocation(glass_prog_, "u_tint"),
+                            (float)((tc >> 16) & 0xFF) / 255.0f,
+                            (float)((tc >> 8) & 0xFF) / 255.0f,
+                            (float)(tc & 0xFF) / 255.0f);
+                glUniform1f(glGetUniformLocation(glass_prog_, "u_tint_amt"),
+                            g->tint_amt);
+                glUniform1f(glGetUniformLocation(glass_prog_, "u_alpha"),
+                            g->alpha);
+                glUniform1f(glGetUniformLocation(glass_prog_, "u_active"),
+                            g->active ? 1.0f : 0.0f);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+            }
+            glDisable(GL_SCISSOR_TEST);
+            glViewport(0, 0, dw, dh);
+            glBindVertexArray(0);
+            glass_n_ = 0;
+        }
         if (has_overlay_) {
+            /* Smooth the focus frame between rows instead of snapping.  This
+             * is presenter-side, so it keeps animating at the ring's 30 fps
+             * cadence even when the UI is idle. */
+            uint32_t now_ms = SDL_GetTicks();
+            float dt = (float)(now_ms - last_anim_ms_);
+            last_anim_ms_ = now_ms;
+            if (!focus_target_on_) {
+                focus_on_ = false;
+            } else {
+                float dx = focus_target_[0] - focus_[0];
+                float dy = focus_target_[1] - focus_[1];
+                if (dx * dx + dy * dy > 300.0f * 300.0f) {
+                    for (int i = 0; i < 4; i++) focus_[i] = focus_target_[i];
+                    focus_r_ = focus_target_r_;
+                } else {
+                    float k = dt * 0.020f;
+                    if (k > 1.0f) k = 1.0f;
+                    for (int i = 0; i < 4; i++)
+                        focus_[i] += (focus_target_[i] - focus_[i]) * k;
+                    focus_r_ += (focus_target_r_ - focus_r_) * k;
+                }
+                focus_on_ = true;
+            }
             glUseProgram(prog_);
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, tex_);
@@ -258,9 +492,11 @@ private:
     void release()
     {
         if (tex_) { glDeleteTextures(1, &tex_); tex_ = 0; }
+        if (wall_tex_) { glDeleteTextures(1, &wall_tex_); wall_tex_ = 0; }
+        if (glass_prog_) { glDeleteProgram(glass_prog_); glass_prog_ = 0; }
         if (vao_) { glDeleteVertexArrays(1, &vao_); vao_ = 0; }
         if (prog_) { glDeleteProgram(prog_); prog_ = 0; }
-        if (ctx_) { SDL_GL_DeleteContext(ctx_); ctx_ = nullptr; }
+        if (ctx_) { SDL_GL_DestroyContext(ctx_); ctx_ = nullptr; }
     }
 
     SDL_Window* win_ = nullptr;
@@ -270,9 +506,21 @@ private:
     int w_ = 0, h_ = 0;
     bool has_overlay_ = false;
     float fade_ = 1.0f;
+    GLuint glass_prog_ = 0;
+    bool glass_ok_ = false;
+    GLuint wall_tex_ = 0;
+    const uint32_t* wall_px_ = nullptr;
+    int wall_w_ = 0, wall_h_ = 0;
+    bool wall_dirty_ = true;
+    PresentGlass glass_[512];
+    int glass_n_ = 0;
     float focus_[4] = {0, 0, 0, 0};
+    float focus_target_[4] = {0, 0, 0, 0};
     float focus_r_ = 8.0f;
+    float focus_target_r_ = 8.0f;
     bool focus_on_ = false;
+    bool focus_target_on_ = false;
+    uint32_t last_anim_ms_ = 0;
     double last_ms_ = 0.0;
     std::string name_;
     std::string err_;

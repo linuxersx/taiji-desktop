@@ -2,12 +2,12 @@
 #include "audio.h"
 #include "util.h"
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static SDL_AudioDeviceID g_device = 0;
+static SDL_AudioStream *g_stream;
 static bool g_enabled = true;
 static int g_volume = 60;
 static Uint8 *g_clip[SND_COUNT];
@@ -19,22 +19,24 @@ static const char *CLIP_NAMES[SND_COUNT] = {
 
 bool audio_init(void)
 {
-    if (SDL_WasInit(SDL_INIT_AUDIO) == 0 && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+    if (SDL_WasInit(SDL_INIT_AUDIO) == 0 && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
         fprintf(stderr, "[taiji] audio unavailable: %s\n", SDL_GetError());
         return false;
     }
-    SDL_AudioSpec want, have;
+    SDL_AudioSpec want;
     SDL_zero(want);
     want.freq = 44100;
-    want.format = AUDIO_S16SYS;
+    want.format = SDL_AUDIO_S16;
     want.channels = 2;
-    want.samples = 1024;
-    g_device = SDL_OpenAudioDevice(NULL, 0, &want, &have, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
-    if (!g_device) {
+    g_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
+                                         &want, NULL, NULL);
+    if (!g_stream) {
         fprintf(stderr, "[taiji] audio device unavailable: %s\n", SDL_GetError());
         return false;
     }
-    SDL_PauseAudioDevice(g_device, 0);
+    SDL_ResumeAudioStreamDevice(g_stream);
+    SDL_AudioSpec have;
+    if (!SDL_GetAudioStreamFormat(g_stream, NULL, &have)) have = want;
 
     for (int i = 0; i < SND_COUNT; i++) {
         char *path = asset_path(CLIP_NAMES[i]);
@@ -46,23 +48,23 @@ bool audio_init(void)
             free(path);
             continue;
         }
-        SDL_AudioCVT cvt;
-        if (SDL_BuildAudioCVT(&cvt, spec.format, spec.channels, spec.freq,
-                              have.format, have.channels, have.freq) < 0) {
-            SDL_FreeWAV(buf);
-            free(path);
-            continue;
+        SDL_AudioStream *conv = SDL_CreateAudioStream(&spec, &have);
+        if (conv &&
+            SDL_PutAudioStreamData(conv, buf, (int)len) &&
+            SDL_FlushAudioStream(conv)) {
+            int avail = SDL_GetAudioStreamAvailable(conv);
+            if (avail > 0) {
+                Uint8 *out = SDL_malloc((size_t)avail);
+                if (out && SDL_GetAudioStreamData(conv, out, avail) == avail) {
+                    g_clip[i] = out;
+                    g_clip_len[i] = (Uint32)avail;
+                } else {
+                    SDL_free(out);
+                }
+            }
         }
-        cvt.len = (int)len;
-        cvt.buf = (Uint8 *)SDL_malloc((size_t)cvt.len * (size_t)cvt.len_mult);
-        memcpy(cvt.buf, buf, len);
-        SDL_FreeWAV(buf);
-        if (SDL_ConvertAudio(&cvt) == 0) {
-            g_clip[i] = cvt.buf;
-            g_clip_len[i] = (Uint32)cvt.len_cvt;
-        } else {
-            SDL_free(cvt.buf);
-        }
+        if (conv) SDL_DestroyAudioStream(conv);
+        SDL_free(buf);
         free(path);
     }
     return true;
@@ -70,9 +72,9 @@ bool audio_init(void)
 
 void audio_shutdown(void)
 {
-    if (g_device) {
-        SDL_CloseAudioDevice(g_device);
-        g_device = 0;
+    if (g_stream) {
+        SDL_DestroyAudioStream(g_stream);
+        g_stream = NULL;
     }
     for (int i = 0; i < SND_COUNT; i++) {
         if (g_clip[i]) { SDL_free(g_clip[i]); g_clip[i] = NULL; }
@@ -82,23 +84,23 @@ void audio_shutdown(void)
 
 void audio_play(SoundId id)
 {
-    if (!g_enabled || !g_device || id < 0 || id >= SND_COUNT || !g_clip[id]) return;
-    if (SDL_GetQueuedAudioSize(g_device) > g_clip_len[id] * 3) {
-        SDL_ClearQueuedAudio(g_device);
-    }
+    if (!g_enabled || !g_stream || id < 0 || id >= SND_COUNT || !g_clip[id]) return;
+    if ((Uint32)SDL_GetAudioStreamQueued(g_stream) > g_clip_len[id] * 3)
+        SDL_ClearAudioStream(g_stream);
     if (g_volume >= 100) {
-        SDL_QueueAudio(g_device, g_clip[id], g_clip_len[id]);
+        SDL_PutAudioStreamData(g_stream, g_clip[id], (int)g_clip_len[id]);
     } else {
         int16_t *tmp = (int16_t *)malloc(g_clip_len[id]);
         if (tmp) {
             const int16_t *src = (const int16_t *)g_clip[id];
             size_t samples = g_clip_len[id] / sizeof(int16_t);
-            for (size_t i = 0; i < samples; i++) tmp[i] = (int16_t)((int)src[i] * g_volume / 100);
-            SDL_QueueAudio(g_device, tmp, g_clip_len[id]);
+            for (size_t i = 0; i < samples; i++)
+                tmp[i] = (int16_t)((int)src[i] * g_volume / 100);
+            SDL_PutAudioStreamData(g_stream, tmp, (int)g_clip_len[id]);
             free(tmp);
         }
     }
-    SDL_PauseAudioDevice(g_device, 0);
+    SDL_ResumeAudioStreamDevice(g_stream);
 }
 
 void audio_set_enabled(bool enabled) { g_enabled = enabled; }

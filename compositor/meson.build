@@ -15,6 +15,7 @@ wayland_client = dependency('wayland-client')
 xkbcommon = dependency('xkbcommon')
 egl = dependency('egl')
 glesv2 = dependency('glesv2')
+libpng = dependency('libpng')
 
 wayland_scanner = find_program('wayland-scanner')
 
@@ -58,13 +59,14 @@ compositor_sources = [
 	'src/xwayland.c',
 	'src/osd.c',
 	'src/blur.c',
+	'src/wallpaper.c',
 	layer_header,
 ]
 
 executable('taiji-compositor',
 	compositor_sources,
 	include_directories: include_directories('include'),
-	dependencies: [wlroots, wayland_server, xkbcommon, egl, glesv2],
+	dependencies: [wlroots, wayland_server, xkbcommon, egl, glesv2, libpng],
 	install: false)
 
 executable('taiji-input-probe',

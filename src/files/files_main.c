@@ -279,7 +279,7 @@ int main(int argc, char **argv)
 
     if (!no_fullscreen) {
         if (app.mode != FM_MANAGER) picker_leave_caller_fullscreen();
-        SDL_SetWindowFullscreen(app.backend.window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+        SDL_SetWindowFullscreen(app.backend.window, SDL_WINDOW_FULLSCREEN);
         SDL_SetWindowAlwaysOnTop(app.backend.window, SDL_TRUE);
         SDL_SetWindowBordered(app.backend.window, SDL_FALSE);
         app.backend.fullscreen = true;

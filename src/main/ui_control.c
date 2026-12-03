@@ -464,7 +464,7 @@ static void control_volume_pane(App *app, lv_obj_t *panel, int x, int y,
         cy += row_h + gap;
     }
     lv_obj_update_layout(list);
-    if (focus_row) lv_obj_scroll_to_view(focus_row, LV_ANIM_OFF);
+    if (focus_row) lv_obj_scroll_to_view(focus_row, LV_ANIM_ON);
     if (n == 0)
         ui_label(panel, "音频服务不可用", FONT_XS, PAL.text, x, y, w, 24);
 }
@@ -1066,10 +1066,17 @@ void ui_refresh_control_modal(App *app)
     ui_focus_clear();
     lv_obj_del(old);
     g_control_refresh = true;
+    backdrop_set_modal_build(true);
     ui_build_modal_control(app);
+    backdrop_set_modal_build(false);
     g_control_refresh = false;
     ui_set_draw_scale(1.0f);
     ui_glassify_pending();
+    /* The new panel must already show its material in the very next frame;
+     * deferring this to the live timer produced a dark flash on every row
+     * change.  Hidden cached pages are skipped by the live pass now, so this
+     * only renders the visible control centre and page. */
+    backdrop_live_invalidate();
     backdrop_live_flush();
 }
 
@@ -1769,7 +1776,7 @@ void ui_build_modal_control(App *app)
         if (!focus_obj)
             lv_obj_scroll_to_y(card, g_power_scroll_y, LV_ANIM_OFF);
         lv_obj_update_layout(card);
-        if (focus_obj) lv_obj_scroll_to_view(focus_obj, LV_ANIM_OFF);
+        if (focus_obj) lv_obj_scroll_to_view(focus_obj, LV_ANIM_ON);
         lv_obj_update_layout(card);
 
         char phint[160];
@@ -1962,7 +1969,7 @@ void ui_build_modal_control(App *app)
         if (!list_focus_row)
             lv_obj_scroll_to_y(list, g_control_list_scroll_y, LV_ANIM_OFF);
         lv_obj_update_layout(list);
-        if (list_focus_row) lv_obj_scroll_to_view(list_focus_row, LV_ANIM_OFF);
+        if (list_focus_row) lv_obj_scroll_to_view(list_focus_row, LV_ANIM_ON);
         lv_obj_update_layout(list);
     }
     y = content_h - bottom_h - 2;

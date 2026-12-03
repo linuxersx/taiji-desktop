@@ -52,8 +52,7 @@ static const struct wl_interface taiji_glass_interface = {
 #include <time.h>
 #include <unistd.h>
 
-#include <SDL.h>
-#include <SDL_syswm.h>
+#include <SDL3/SDL.h>
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/extensions/shape.h>
@@ -620,31 +619,23 @@ static bool x11_init(int *screen_w, int *screen_h)
 static void x11_create_window(int screen_w, int screen_h)
 {
     (void)screen_h;
-    Uint32 flags = SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALWAYS_ON_TOP |
-                   SDL_WINDOW_SKIP_TASKBAR | SDL_WINDOW_HIDDEN;
+    SDL_WindowFlags flags = SDL_WINDOW_BORDERLESS |
+                   SDL_WINDOW_ALWAYS_ON_TOP | SDL_WINDOW_HIDDEN;
 #ifdef SDL_WINDOW_POPUP_MENU
     flags |= SDL_WINDOW_POPUP_MENU;
 #endif
-    x_win = SDL_CreateWindow("Taiji Volume OSD", 0, 0, g_stage_w, g_stage_h, flags);
+    x_win = SDL_CreateWindow("Taiji Volume OSD", g_stage_w, g_stage_h, flags);
     if (!x_win) {
         fprintf(stderr, "[taiji-osd] window failed: %s\n", SDL_GetError());
         return;
     }
-    x_ren = SDL_CreateRenderer(x_win, -1, SDL_RENDERER_SOFTWARE);
-    if (!x_ren) x_ren = SDL_CreateRenderer(x_win, -1, 0);
+    x_ren = SDL_CreateRenderer(x_win, SDL_SOFTWARE_RENDERER);
+    if (!x_ren) x_ren = SDL_CreateRenderer(x_win, NULL);
     if (x_ren) {
         x_tex = SDL_CreateTexture(x_ren, SDL_PIXELFORMAT_ARGB8888,
                                   SDL_TEXTUREACCESS_STREAMING, g_stage_w, g_stage_h);
     }
 
-    SDL_SysWMinfo info;
-    SDL_VERSION(&info.version);
-    if (SDL_GetWindowWMInfo(x_win, &info) && info.subsystem == SDL_SYSWM_X11) {
-        x_dpy = info.info.x11.display;
-        x_wid = info.info.x11.window;
-        x11_set_above();
-        x11_apply_shape();
-    }
     x_win_x = screen_w - g_w - OSD_MARGIN;
     if (x_win_x < 0) x_win_x = 0;
     x_win_y = OSD_MARGIN;
@@ -665,7 +656,7 @@ static void x11_show(void)
         SDL_UpdateTexture(x_tex, NULL, g_lv_buf, g_stage_w * 4);
         SDL_SetTextureBlendMode(x_tex, SDL_BLENDMODE_NONE);
         SDL_RenderClear(x_ren);
-        SDL_RenderCopy(x_ren, x_tex, NULL, NULL);
+        SDL_RenderTexture(x_ren, x_tex, NULL, NULL);
         SDL_RenderPresent(x_ren);
     }
     if (x_dpy && x_wid) {

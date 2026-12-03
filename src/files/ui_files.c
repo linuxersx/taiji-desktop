@@ -3574,7 +3574,18 @@ void ui_build_files(App *app)
 
 void ui_update_files(App *app)
 {
-    for (int i = 0; i < app->ui.files_row_count; i++) {
+    static int prev_focus = -1;
+    int lo = 0, hi = app->ui.files_row_count - 1;
+    if (prev_focus >= 0 && app->files_focus >= 0) {
+        lo = prev_focus < app->files_focus ? prev_focus : app->files_focus;
+        hi = prev_focus > app->files_focus ? prev_focus : app->files_focus;
+    } else {
+        lo = 0; hi = app->ui.files_row_count - 1;
+    }
+    prev_focus = app->files_focus;
+    if (lo < 0) lo = 0;
+    if (hi >= app->ui.files_row_count) hi = app->ui.files_row_count - 1;
+    for (int i = lo; i <= hi; i++) {
         lv_obj_t *r = app->ui.files_rows[i];
         if (!r) continue;
         bool marked = app->files_marked && i < app->files_list.count && app->files_marked[i];

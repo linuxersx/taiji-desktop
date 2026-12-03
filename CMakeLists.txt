@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
+add_compile_definitions(SDL_ENABLE_OLD_NAMES)
 project(taiji_desktop VERSION 1.0.0 LANGUAGES C CXX)
 
 set(TAIJI_BUILD_NUMBER "" CACHE STRING "Build number suffix")
@@ -25,7 +26,7 @@ endif()
 
 find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(SDL2 REQUIRED sdl2)
+pkg_check_modules(SDL3 REQUIRED sdl3)
 pkg_check_modules(PNG REQUIRED libpng)
 pkg_check_modules(SQLITE3 REQUIRED sqlite3)
 pkg_check_modules(WEBP REQUIRED libwebp)
@@ -64,7 +65,7 @@ add_library(taiji-present STATIC
 )
 target_include_directories(taiji-present PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/present"
-  ${SDL2_INCLUDE_DIRS}
+  ${SDL3_INCLUDE_DIRS}
   ${GL_INCLUDE_DIRS}
   ${GLES2_INCLUDE_DIRS}
   ${EGL_INCLUDE_DIRS}
@@ -86,7 +87,7 @@ else()
   target_compile_definitions(taiji-present PUBLIC PRESENT_HAVE_VULKAN=0)
 endif()
 target_link_libraries(taiji-present PUBLIC
-  ${SDL2_LIBRARIES} ${GL_LIBRARIES} ${GLES2_LIBRARIES} ${EGL_LIBRARIES} m)
+  ${SDL3_LIBRARIES} ${GL_LIBRARIES} ${GLES2_LIBRARIES} ${EGL_LIBRARIES} m)
 target_compile_options(taiji-present PRIVATE -w)
 
 # Shared shim: the GPU presenter bridge. Kept in a library because
@@ -101,7 +102,7 @@ target_include_directories(taiji-presentshim PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/common"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/store"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/present"
-  ${SDL2_INCLUDE_DIRS}
+  ${SDL3_INCLUDE_DIRS}
 )
 target_link_libraries(taiji-presentshim PUBLIC taiji-present lvgl)
 
@@ -179,15 +180,15 @@ target_include_directories(taiji PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src/common"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/store"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/present"
-  ${SDL2_INCLUDE_DIRS}
+  ${SDL3_INCLUDE_DIRS}
   ${GIO_INCLUDE_DIRS}
 )
-target_link_directories(taiji PRIVATE ${SDL2_LIBRARY_DIRS})
+target_link_directories(taiji PRIVATE ${SDL3_LIBRARY_DIRS})
 target_link_libraries(taiji PRIVATE
   taiji-presentshim
   taiji-present
   lvgl
-  ${SDL2_LIBRARIES}
+  ${SDL3_LIBRARIES}
   ${PNG_LIBRARIES}
   ${SQLITE3_LIBRARIES}
   ${WEBP_LIBRARIES}
@@ -217,7 +218,6 @@ install(DIRECTORY assets/themes/ DESTINATION share/taiji/themes)
 # Installed under libexec so session entries and the hotkey daemon can use
 # absolute paths (same layout as the old app).
 install(PROGRAMS
-  scripts/taiji-wayland-session
   scripts/taiji-session-loop
   scripts/taiji-run-app
   scripts/taiji-run-background
@@ -235,7 +235,6 @@ install(PROGRAMS
   scripts/taiji-wm-lib
   scripts/taiji-osd-fallback
   scripts/taiji-compositor-session
-  scripts/taiji-session-sway
   scripts/taiji-compositor-supervisor
   scripts/taiji-session-recover
   scripts/taiji-overview-close
@@ -243,13 +242,10 @@ install(PROGRAMS
   scripts/taiji-shot-preview
   DESTINATION libexec/taiji
 )
-install(FILES packaging/wayland/sway.conf DESTINATION share/taiji)
 install(PROGRAMS scripts/taiji-session DESTINATION libexec/taiji)
 install(FILES packaging/x11/openbox-rc.xml DESTINATION share/taiji)
 install(FILES packaging/xsessions/taiji.desktop
         DESTINATION share/xsessions RENAME taiji-x11.desktop)
-install(FILES packaging/wayland-sessions/taiji.desktop
-        DESTINATION share/wayland-sessions RENAME taiji-wayland.desktop)
 install(DIRECTORY packaging/sddm/themes/taiji/
         DESTINATION share/sddm/themes/taiji)
 install(FILES assets/fonts/TaijiCJK.ttf
@@ -282,12 +278,12 @@ target_include_directories(taiji-osd PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/main"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/common"
-  ${SDL2_INCLUDE_DIRS}
+  ${SDL3_INCLUDE_DIRS}
   ${WAYLAND_CLIENT_INCLUDE_DIRS}
   ${X11_INCLUDE_DIRS}
   ${PNG_INCLUDE_DIRS}
 )
-target_link_libraries(taiji-osd PRIVATE lvgl ${SDL2_LIBRARIES}
+target_link_libraries(taiji-osd PRIVATE lvgl ${SDL3_LIBRARIES}
   ${WAYLAND_CLIENT_LIBRARIES} ${X11_LIBRARIES} ${XEXT_LIBRARIES} ${PNG_LIBRARIES} m Threads::Threads)
 target_compile_definitions(taiji-osd PRIVATE
   TAIJI_BUILD_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
@@ -313,10 +309,10 @@ target_include_directories(taiji-files PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src/files"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/common"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/present"
-  ${SDL2_INCLUDE_DIRS}
+  ${SDL3_INCLUDE_DIRS}
 )
 target_link_libraries(taiji-files PRIVATE lvgl taiji-presentshim
-  ${SDL2_LIBRARIES} m Threads::Threads)
+  ${SDL3_LIBRARIES} m Threads::Threads)
 target_compile_definitions(taiji-files PRIVATE
   TAIJI_BUILD_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
   TAIJI_VERSION="${TAIJI_VERSION}")
@@ -344,10 +340,10 @@ target_include_directories(taiji-store PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src/store"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/common"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/present"
-  ${SDL2_INCLUDE_DIRS}
+  ${SDL3_INCLUDE_DIRS}
 )
 target_link_libraries(taiji-store PRIVATE lvgl taiji-presentshim
-  ${SDL2_LIBRARIES} m Threads::Threads)
+  ${SDL3_LIBRARIES} m Threads::Threads)
 target_compile_definitions(taiji-store PRIVATE
   TAIJI_BUILD_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
   TAIJI_VERSION="${TAIJI_VERSION}")

@@ -19,6 +19,8 @@
 #include <cstdint>
 #include <string>
 
+#include "present_glass.h"
+
 namespace gpu {
 
 enum class BackendApi { Auto, OpenGL33, OpenGLES30, Vulkan12, Software };
@@ -57,6 +59,19 @@ public:
     /* Flowing focus ring: conic rainbow border around (x, y, w, h) in the
      * LVGL coordinate space (top-left origin). */
     virtual void set_focus_rect(int x, int y, int w, int h, int radius, bool on) = 0;
+
+    /* Optional presenter-side glass layer.  Backends that cannot draw it
+     * leave the defaults and the app keeps its own material. */
+    virtual bool glass_supported() const { return false; }
+    virtual void set_wallpaper(const uint32_t* px, int w, int h)
+    {
+        (void)px; (void)w; (void)h;
+    }
+    virtual void invalidate_wallpaper() {}
+    virtual void set_glass(const PresentGlass* items, int count)
+    {
+        (void)items; (void)count;
+    }
 
     /* Submit the frame: composite the overlay, then swap/present. */
     virtual void end_frame() = 0;

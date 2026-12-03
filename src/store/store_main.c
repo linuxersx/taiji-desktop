@@ -81,7 +81,7 @@ int main(int argc, char **argv)
     backend_set_title(&app->backend, "应用商店");
     bool test_size = size && *size;
     if (!test_size) {
-        SDL_SetWindowFullscreen(app->backend.window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+        SDL_SetWindowFullscreen(app->backend.window, SDL_WINDOW_FULLSCREEN);
         SDL_SetWindowBordered(app->backend.window, SDL_FALSE);
         app->backend.fullscreen = true;
         backend_refresh_size(&app->backend);

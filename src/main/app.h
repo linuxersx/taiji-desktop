@@ -404,6 +404,14 @@ typedef struct App {
     pthread_t desktop_scan_thread;
     AppList desktop_scan_result;
     bool dirty;
+    /* Set for the app_rebuild() issued by app_goto_screen(): the rebuild is a
+     * navigation, so a cached page view may be reused.  Any other rebuild is
+     * a state change and forces the cached views to be rebuilt. */
+    bool ui_reuse;
+    /* Sticky "walking the main menu" state for live page previews.  Kept
+     * separately from menu_bar_focus so a page build cannot strand the
+     * highlight on one entry. */
+    bool side_nav;
 
     int home_focus;
     /* Columns the app grid actually rendered with (embedded layout). */

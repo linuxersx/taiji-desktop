@@ -6,7 +6,7 @@
  */
 #include "present.h"
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #ifdef __APPLE__
 #ifndef GL_SILENCE_DEPRECATION
@@ -59,7 +59,11 @@ vec3 hsv2rgb(vec3 c)
 void main()
 {
     vec4 ui = texture(u_overlay, vec2(v_uv.x, 1.0 - v_uv.y));
+    /* LVGL stores straight (non-premultiplied) ARGB.  Keep the surface alpha:
+     * transparent desktop pixels must let the compositor wallpaper show
+     * through instead of being flattened to opaque black. */
     vec3 c = ui.rgb * ui.a;
+    float out_a = ui.a;
 
     if (u_focus_on > 0.5) {
         vec2 p = vec2(v_uv.x * u_size.x, (1.0 - v_uv.y) * u_size.y);
@@ -83,9 +87,12 @@ void main()
             float ang = atan(p.y - ctr.y, p.x - ctr.x);
             float hue = fract(ang / 6.2831853 + u_phase);
             c = mix(c, hsv2rgb(vec3(hue, 0.9, 1.0)), band * 0.97);
+            /* The ring must stay visible even when it wraps a transparent
+             * region of the desktop. */
+            out_a = max(out_a, band * 0.97);
         }
     }
-    o_color = vec4(c * u_fade, 1.0);
+    o_color = vec4(c * u_fade, out_a * u_fade);
 }
 )GLSL";
 
@@ -207,24 +214,51 @@ public:
 
     void set_focus_rect(int x, int y, int w, int h, int radius, bool on) override
     {
-        focus_[0] = (float)x; focus_[1] = (float)y;
-        focus_[2] = (float)w; focus_[3] = (float)h;
-        focus_r_ = (float)radius;
-        focus_on_ = on && w > 4 && h > 4;
+        focus_target_[0] = (float)x; focus_target_[1] = (float)y;
+        focus_target_[2] = (float)w; focus_target_[3] = (float)h;
+        focus_target_r_ = (float)radius;
+        focus_target_on_ = on && w > 4 && h > 4;
+        if (focus_target_on_ && !focus_on_) {
+            for (int i = 0; i < 4; i++) focus_[i] = focus_target_[i];
+            focus_r_ = focus_target_r_;
+            focus_on_ = true;
+        }
     }
 
     void end_frame() override
     {
         Uint64 t0 = SDL_GetPerformanceCounter();
         int dw = 0, dh = 0;
-        SDL_GL_GetDrawableSize(win_, &dw, &dh);
+        SDL_GetWindowSizeInPixels(win_, &dw, &dh);
         if (dw <= 0 || dh <= 0) { dw = w_; dh = h_; }
         glViewport(0, 0, dw, dh);
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_BLEND);
-        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        /* Alpha 0 matters for SDL_WINDOW_TRANSPARENT: the compositor owns
+         * the desktop and blends this surface over its wallpaper layer. */
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         if (has_overlay_) {
+            uint32_t now_ms = SDL_GetTicks();
+            float dt = (float)(now_ms - last_anim_ms_);
+            last_anim_ms_ = now_ms;
+            if (!focus_target_on_) {
+                focus_on_ = false;
+            } else {
+                float dx = focus_target_[0] - focus_[0];
+                float dy = focus_target_[1] - focus_[1];
+                if (dx * dx + dy * dy > 300.0f * 300.0f) {
+                    for (int i = 0; i < 4; i++) focus_[i] = focus_target_[i];
+                    focus_r_ = focus_target_r_;
+                } else {
+                    float k = dt * 0.020f;
+                    if (k > 1.0f) k = 1.0f;
+                    for (int i = 0; i < 4; i++)
+                        focus_[i] += (focus_target_[i] - focus_[i]) * k;
+                    focus_r_ += (focus_target_r_ - focus_r_) * k;
+                }
+                focus_on_ = true;
+            }
             glUseProgram(prog_);
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, tex_);
@@ -259,7 +293,7 @@ private:
         if (tex_) { glDeleteTextures(1, &tex_); tex_ = 0; }
         if (vao_) { glDeleteVertexArrays(1, &vao_); vao_ = 0; }
         if (prog_) { glDeleteProgram(prog_); prog_ = 0; }
-        if (ctx_) { SDL_GL_DeleteContext(ctx_); ctx_ = nullptr; }
+        if (ctx_) { SDL_GL_DestroyContext(ctx_); ctx_ = nullptr; }
     }
 
     SDL_Window* win_ = nullptr;
@@ -270,8 +304,12 @@ private:
     bool has_overlay_ = false;
     float fade_ = 1.0f;
     float focus_[4] = {0, 0, 0, 0};
+    float focus_target_[4] = {0, 0, 0, 0};
     float focus_r_ = 8.0f;
+    float focus_target_r_ = 8.0f;
     bool focus_on_ = false;
+    bool focus_target_on_ = false;
+    uint32_t last_anim_ms_ = 0;
     double last_ms_ = 0.0;
     std::string name_;
     std::string err_;

@@ -77,6 +77,9 @@ struct taiji_config {
 	bool debug;
 };
 
+struct taiji_server;
+void taiji_wallpaper_init(struct taiji_server *server);
+
 struct taiji_server {
 	struct wl_display *wl_display;
 	struct wlr_backend *backend;
@@ -107,6 +110,7 @@ struct taiji_server {
 	enum taiji_workspace active_workspace;
 
 	struct wlr_output_layout *output_layout;
+	struct wl_listener wallpaper_layout_change;
 	struct wlr_xdg_shell *xdg_shell;
 	struct wlr_layer_shell_v1 *layer_shell;
 	struct wlr_viewporter *viewporter;

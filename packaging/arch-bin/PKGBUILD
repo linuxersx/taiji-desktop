@@ -2,7 +2,7 @@
 # Prebuilt aarch64 payload. Build the source package if you need x86_64.
 pkgname=taiji-bin
 pkgver=1.0.0
-pkgrel=055
+pkgrel=057
 pkgdesc="Taiji retro game library, app launcher and kiosk frontend (prebuilt aarch64)"
 arch=('aarch64')
 options=('!strip')
@@ -10,7 +10,7 @@ license=('GPL-3.0-or-later')
 provides=('taiji')
 conflicts=('taiji')
 depends=(
-  'sdl2'
+  'sdl3'
   'sqlite'
   'libwebp'
   'sddm'
@@ -77,7 +77,7 @@ optdepends=(
 backup=('etc/sddm.conf.d/taiji.conf' 'etc/sddm.conf.d/10-armdeck-autologin.conf')
 install=taiji-bin.install
 source=("taiji-$pkgver-$CARCH.tar.gz")
-sha256sums=('fdf41e36f7e25d7e7921393842209795b0bd0a07905220ce0f074c00cca613db')
+sha256sums=('76ffb8330e2766e00bc92204130eff44fc30db28acbd9bfc949a0125b3beb01e')
 
 package() {
   cp -a "$srcdir/taiji-$pkgver-$CARCH/." "$pkgdir/"

@@ -4,8 +4,9 @@
  * backend.c calls these functions to composite and swap the LVGL framebuffer.
  */
 #include "present.h"
+#include "../present/present_glass.h"
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include <cstdio>
 #include <cstring>
@@ -105,6 +106,26 @@ extern "C" void present_set_focus_rect(int x, int y, int w, int h, int radius, i
         fprintf(stderr, "[ring] %d,%d %dx%d r=%d on=%d presenter=%p\n", x, y, w, h, radius, on,
                 (void *)g_presenter);
     if (g_presenter) g_presenter->set_focus_rect(x, y, w, h, radius, on != 0);
+}
+
+extern "C" bool present_glass_available(void)
+{
+    return g_presenter && g_presenter->glass_supported();
+}
+
+extern "C" void present_set_wallpaper(const uint32_t *px, int w, int h)
+{
+    if (g_presenter) g_presenter->set_wallpaper(px, w, h);
+}
+
+extern "C" void present_invalidate_wallpaper(void)
+{
+    if (g_presenter) g_presenter->invalidate_wallpaper();
+}
+
+extern "C" void present_set_glass(const PresentGlass *items, int count)
+{
+    if (g_presenter) g_presenter->set_glass(items, count);
 }
 
 extern "C" void present_frame(const uint32_t *fb, int width, int height, int stride,

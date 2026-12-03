@@ -40,13 +40,19 @@ static void ctx_free(lv_event_t *e)
 
 static void scroll_settled(lv_event_t *e)
 {
+    /* Redrawing the whole scroller on every SCROLL event made long lists
+     * flash: the page was invalidated and re-uploaded continuously while the
+     * content had already damaged only the moved rows.  Settle once at the
+     * end instead. */
+    if (lv_event_get_code(e) != LV_EVENT_SCROLL_END) return;
+    /* Presenter glass redraws itself; invalidating the whole scroller here
+     * made every step upload the entire list viewport. */
+    if (backdrop_presenter_glass_active()) return;
     lv_obj_t *obj = lv_event_get_target(e);
     lv_obj_invalidate(obj);
     backdrop_live_invalidate();
-    if (lv_event_get_code(e) == LV_EVENT_SCROLL_END) {
-        lv_obj_t *parent = lv_obj_get_parent(obj);
-        if (parent) lv_obj_invalidate(parent);
-    }
+    lv_obj_t *parent = lv_obj_get_parent(obj);
+    if (parent) lv_obj_invalidate(parent);
 }
 
 
@@ -211,20 +217,27 @@ static void category_nav_clicked(lv_event_t *e)
 static lv_obj_t *build_category_nav(App *app, int x, int w, const char *label, bool right)
 {
     UiLayout *L = &app->layout;
-    int navd = ui_min(L->app_cat_h, w);
+    int navd = ui_min(L->app_cat_h, w) - 4;
+    if (navd < 20) navd = 20;
     /* Live translucent circle: category chips can slide underneath it and
      * remain visible. */
     lv_obj_t *nav = ui_rect(app->ui.root, x + (w - navd) / 2,
-                            L->app_cat_y, navd, navd, navd / 2, 0xFFFFFF);
-    /* No fill: chips scrolling underneath must remain fully visible. */
-    lv_obj_set_style_bg_opa(nav, 0, 0);
+                            L->app_cat_y + 2, navd, navd, navd / 2,
+                            PAL.surface);
+    /* Floating glass disc: keep a translucent fill and a stronger shadow so
+     * it separates from the long category bar underneath. */
+    lv_obj_set_style_bg_opa(nav, 115, 0);
     lv_obj_set_style_border_width(nav, 1, 0);
     lv_obj_set_style_border_color(nav, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(nav, 80, 0);
-    lv_obj_set_style_shadow_width(nav, 10, 0);
-    lv_obj_set_style_shadow_offset_y(nav, 3, 0);
+    lv_obj_set_style_border_opa(nav, 150, 0);
+    lv_obj_set_style_shadow_width(nav, 22, 0);
+    lv_obj_set_style_shadow_offset_y(nav, 5, 0);
     lv_obj_set_style_shadow_color(nav, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_shadow_opa(nav, 35, 0);
+    lv_obj_set_style_shadow_opa(nav, 90, 0);
+    lv_obj_set_style_shadow_spread(nav, 1, 0);
+    /* This is a hand-built floating disc, not another flat deferred-glass
+     * rectangle; keep its fill/shadow intact. */
+    lv_obj_add_flag(nav, LV_OBJ_FLAG_USER_1);
     if (right) app->ui.app_nav_right = nav;
     else app->ui.app_nav_left = nav;
     char hint[32];
@@ -306,8 +319,8 @@ static void build_category_tabs(App *app, lv_obj_t *bar)
         x += tab_w + gap;
     }
     lv_obj_update_layout(bar);
-    if (focus_tab) lv_obj_scroll_to_view(focus_tab, LV_ANIM_OFF);
-    else if (selected_tab) lv_obj_scroll_to_view(selected_tab, LV_ANIM_OFF);
+    if (focus_tab) lv_obj_scroll_to_view(focus_tab, LV_ANIM_ON);
+    else if (selected_tab) lv_obj_scroll_to_view(selected_tab, LV_ANIM_ON);
     lv_obj_invalidate(bar);
     lv_obj_invalidate(lv_screen_active());
 }
@@ -497,10 +510,25 @@ static void app_grid_scroll_settled(lv_event_t *e)
 {
     App *app = lv_event_get_user_data(e);
     if (!app) return;
-    /* The live GPU material samples every scroll frame itself; keeping the
-     * old hide/bake cycle here would only flicker the chrome. */
+    if (getenv("TAIJI_SCROLL_DEBUG")) backdrop_debug_wallpaper();
+    if (getenv("TAIJI_SCROLL_DEBUG") && app->ui.app_grid) {
+        lv_obj_t *g = app->ui.app_grid;
+        lv_obj_t *p = lv_obj_get_parent(g);
+        lv_obj_t *pp = p ? lv_obj_get_parent(p) : NULL;
+        fprintf(stderr, "[scroll] grid=%d inner=%d panel=%d screen=%d\n",
+                (int)lv_obj_get_scroll_y(g),
+                p ? (int)lv_obj_get_scroll_y(p) : -999,
+                pp ? (int)lv_obj_get_scroll_y(pp) : -999,
+                (int)lv_obj_get_scroll_y(lv_screen_active()));
+    }
+    /* The glass material is sampled in screen space, so every scroll frame
+     * must re-render the visible cards at their new coordinates.  Debouncing
+     * this made the wallpaper crop travel with the cards while the grid was
+     * moving, which read as the wallpaper scrolling. */
     if (backdrop_gpu_live_active()) {
-        backdrop_live_invalidate();
+        /* A synchronous glass pass here costs ~200 ms per scroll frame on
+         * this device, so coalesce until the scroll settles. */
+        backdrop_schedule_reposition();
         return;
     }
     lv_obj_t *panel = app->ui.app_cat_panel;
@@ -673,8 +701,9 @@ void ui_build_apps(App *app)
      * them shrink to half size on HiDPI, where the logical canvas is 2x. */
     int nav_w = ui_clamp(L->app_cat_h, 36, 72);
     int nav_gap = ui_clamp(L->app_inset + 12, 14, 22);
-    int nav_lx = L->app_inset;
-    int nav_rx = L->w - L->app_inset - nav_w;
+    int nav_inset = ui_clamp(L->app_inset / 2, 5, 12);
+    int nav_lx = L->app_inset + nav_inset;
+    int nav_rx = L->w - L->app_inset - nav_w - nav_inset;
     int bar_x = nav_lx;
     int bar_w = (nav_rx + nav_w) - nav_lx;
     int bar_h = L->app_cat_h + 8;
@@ -698,8 +727,9 @@ void ui_build_apps(App *app)
      * category was clipped underneath both. */
     /* The strip runs under both shoulder buttons so chips are not clipped at
      * the nav edges; content padding keeps them starting after the left one. */
-    int cat_x = bar_x;
-    int cat_right = bar_x + bar_w;
+    int cat_x = nav_lx + nav_w + nav_gap;
+    int cat_right = nav_rx - nav_gap;
+    if (cat_right < cat_x + 80) cat_right = cat_x + 80;
     lv_obj_t *catbar = lv_obj_create(app->ui.root);
     lv_obj_remove_style_all(catbar);
     lv_obj_set_pos(catbar, ui_scale_x(cat_x), ui_scale_y(L->app_cat_y));
@@ -707,8 +737,8 @@ void ui_build_apps(App *app)
                     ui_scale_y(L->app_cat_h));
     lv_obj_set_style_clip_corner(catbar, true, 0);
     lv_obj_set_style_pad_all(catbar, 0, 0);
-    lv_obj_set_style_pad_left(catbar, ui_scale_x(nav_w + nav_gap), 0);
-    lv_obj_set_style_pad_right(catbar, ui_scale_x(nav_w + nav_gap), 0);
+    lv_obj_set_style_pad_left(catbar, 0, 0);
+    lv_obj_set_style_pad_right(catbar, 0, 0);
     lv_obj_set_style_bg_opa(catbar, LV_OPA_TRANSP, 0);
     lv_obj_set_scroll_dir(catbar, LV_DIR_HOR);
     lv_obj_set_scrollbar_mode(catbar, LV_SCROLLBAR_MODE_OFF);
@@ -927,7 +957,7 @@ void ui_build_modal_app(App *app)
     }
     if (app->app_edit_row >= 0 && app->app_edit_row < 11 &&
         app->ui.app_edit_rows[app->app_edit_row])
-        lv_obj_scroll_to_view(app->ui.app_edit_rows[app->app_edit_row], LV_ANIM_OFF);
+        lv_obj_scroll_to_view(app->ui.app_edit_rows[app->app_edit_row], LV_ANIM_ON);
 }
 
 void ui_update_modal_app(App *app)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend.h"
+#include <unistd.h>
 
 /* GPU presenter bridge (src/main/present.cpp). */
 extern bool present_create(SDL_Window *window, int width, int height,
@@ -90,7 +91,7 @@ static void backend_output_size(Backend *b, int *w, int *h)
     SDL_GetWindowSize(b->window, &ww, &wh);
     int raw_w = ww, raw_h = wh;
     if (SDL_GetWindowFlags(b->window) & SDL_WINDOW_OPENGL)
-        SDL_GL_GetDrawableSize(b->window, &raw_w, &raw_h);
+        SDL_GetWindowSizeInPixels(b->window, &raw_w, &raw_h);
     const char *no_hidpi = getenv("TAIJI_NO_HIDPI");
 
     /* Small handheld windows keep the old 1x layout.  Without this guard a
@@ -323,7 +324,7 @@ static void open_controller(Backend *b, int index)
     g_stick_candidate = 0;
     g_stick_candidate_since = 0;
     g_kbd_dir = 0;
-    SDL_GameControllerEventState(SDL_ENABLE);
+    SDL_SetGamepadEventsEnabled(true);
     fprintf(stderr, "[taiji] controller connected: %s\n", b->controller_name);
 }
 
@@ -373,6 +374,14 @@ static InputAction map_face_button(Backend *b, int button, bool down)
 
     bool swap_ab = g_map.swap_ab;
     if (b->controller_family == 2 && g_map.swap_ps) swap_ab = !swap_ab;
+    /* SDL3's positional gamepad labels are mirrored on the Switch Pro
+     * controller: its printed A/B and X/Y are opposite the SDL positions. */
+    if (b->controller_family == 3) {
+        if (button == SDL_CONTROLLER_BUTTON_A) button = SDL_CONTROLLER_BUTTON_B;
+        else if (button == SDL_CONTROLLER_BUTTON_B) button = SDL_CONTROLLER_BUTTON_A;
+        else if (button == SDL_CONTROLLER_BUTTON_X) button = SDL_CONTROLLER_BUTTON_Y;
+        else if (button == SDL_CONTROLLER_BUTTON_Y) button = SDL_CONTROLLER_BUTTON_X;
+    }
     if (button == SDL_CONTROLLER_BUTTON_A) return swap_ab ? IN_PAD_CANCEL : IN_PAD_CONFIRM;
     if (button == SDL_CONTROLLER_BUTTON_B) return swap_ab ? IN_PAD_CONFIRM : IN_PAD_CANCEL;
     if (button == SDL_CONTROLLER_BUTTON_X) return g_map.swap_xy ? IN_Y : IN_X;
@@ -514,7 +523,7 @@ static void process_gamepad(Backend *b)
     if (button_edge(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) emit(b, IN_RB, NULL);
 
     /* Direction: keyboard first, then d-pad, then left stick. */
-    const Uint8 *ks = SDL_GetKeyboardState(NULL);
+    const bool *ks = SDL_GetKeyboardState(NULL);
     int kdir = 0;
     if (ks[SDL_SCANCODE_UP]) kdir = IN_UP;
     else if (ks[SDL_SCANCODE_DOWN]) kdir = IN_DOWN;
@@ -586,14 +595,15 @@ static void handle_key(Backend *b, SDL_Keycode key, bool down)
         case SDLK_F5: emit(b, IN_SCAN, NULL); break;
         case SDLK_VOLUMEUP: emit(b, IN_VOLUME_UP, NULL); break;
         case SDLK_VOLUMEDOWN: emit(b, IN_VOLUME_DOWN, NULL); break;
-        case SDLK_AUDIOMUTE:
-        case SDLK_MUTE: emit(b, IN_VOLUME_MUTE, NULL); break;
+        case SDLK_AUDIOMUTE: emit(b, IN_VOLUME_MUTE, NULL); break;
         case SDLK_q:
             if (SDL_GetModState() & KMOD_CTRL) emit(b, IN_QUIT, NULL);
             break;
         case SDLK_x: emit(b, IN_X, NULL); break;
         case SDLK_y: emit(b, IN_Y, NULL); break;
         case SDLK_TAB: emit(b, (SDL_GetModState() & KMOD_SHIFT) ? IN_LB : IN_RB, NULL); break;
+        case SDLK_LEFTBRACKET: emit(b, IN_LB, NULL); break;
+        case SDLK_RIGHTBRACKET: emit(b, IN_RB, NULL); break;
         case SDLK_PAGEUP: emit(b, IN_LT, NULL); break;
         case SDLK_PAGEDOWN: emit(b, IN_RT, NULL); break;
         case SDLK_F1: emit(b, IN_SELECT, NULL); break;
@@ -659,106 +669,102 @@ void backend_poll(Backend *b)
     while (SDL_PollEvent(&e)) {
         note_activity();
         switch (e.type) {
-            case SDL_QUIT:
+            case SDL_EVENT_QUIT:
                 b->running = false;
                 emit(b, IN_QUIT, NULL);
                 break;
-            case SDL_WINDOWEVENT:
-                if (getenv("TAIJI_MOUSE_DEBUG") &&
-                    (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED ||
-                     e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)) {
-                    fprintf(stderr, "[mouse] focus %s\n",
-                            e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED
-                                ? "gained" : "lost");
-                }
-                if (e.window.event == SDL_WINDOWEVENT_CLOSE) {
-                    b->running = false;
-                } else if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
-                           e.window.event == SDL_WINDOWEVENT_RESIZED) {
-                    int nw = 0, nh = 0;
-                    backend_output_size(b, &nw, &nh);
-                    if (nw > 0 && nh > 0) backend_apply_size(b, nw, nh);
-                }
+            case SDL_EVENT_WINDOW_FOCUS_GAINED:
+            case SDL_EVENT_WINDOW_FOCUS_LOST:
                 break;
-            case SDL_KEYDOWN:
-                handle_key(b, e.key.keysym.sym, true);
+            case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+                b->running = false;
                 break;
-            case SDL_TEXTINPUT:
+            case SDL_EVENT_WINDOW_RESIZED:
+            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
+                int nw = 0, nh = 0;
+                backend_output_size(b, &nw, &nh);
+                if (nw > 0 && nh > 0) backend_apply_size(b, nw, nh);
+                break;
+            }
+            case SDL_EVENT_KEY_DOWN:
+                handle_key(b, e.key.key, true);
+                break;
+            case SDL_EVENT_TEXT_INPUT:
                 if (e.text.text[0]) emit(b, IN_TEXT, e.text.text);
                 break;
-            case SDL_MOUSEMOTION:
+            case SDL_EVENT_MOUSE_MOTION:
                 if (e.motion.which == SDL_TOUCH_MOUSEID) break;
                 /* The GL path has no SDL_Renderer logical size; map window
                  * coordinates into the (possibly reduced) render target. */
-                { int mx, my; map_mouse_to_render(b, e.motion.x, e.motion.y, &mx, &my);
+                { int mx, my; map_mouse_to_render(b, (int)e.motion.x, (int)e.motion.y, &mx, &my);
                   b->mouse_x = mx; b->mouse_y = my; }
                 b->mouse_last = SDL_GetTicks();
                 b->mouse_seen = true;
                 if (getenv("TAIJI_MOUSE_DEBUG"))
-                    fprintf(stderr, "[mouse] move %d,%d\n", e.motion.x, e.motion.y);
+                    fprintf(stderr, "[mouse] move %d,%d\n", (int)e.motion.x, (int)e.motion.y);
                 break;
-            case SDL_MOUSEBUTTONDOWN:
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
                 if (e.button.which == SDL_TOUCH_MOUSEID) break;
                 if (e.button.button == SDL_BUTTON_LEFT) {
                     int mx, my;
-                    map_mouse_to_render(b, e.button.x, e.button.y, &mx, &my);
+                    map_mouse_to_render(b, (int)e.button.x, (int)e.button.y, &mx, &my);
                     b->mouse_x = mx;
                     b->mouse_y = my;
                     b->mouse_down = true;
                     b->mouse_pressed = true;
                     if (getenv("TAIJI_MOUSE_DEBUG"))
-                        fprintf(stderr, "[mouse] down %d,%d\n", e.button.x, e.button.y);
+                        fprintf(stderr, "[mouse] down %d,%d\n", (int)e.button.x, (int)e.button.y);
                 }
                 break;
-            case SDL_MOUSEBUTTONUP:
+            case SDL_EVENT_MOUSE_BUTTON_UP:
                 if (e.button.which == SDL_TOUCH_MOUSEID) break;
                 if (e.button.button == SDL_BUTTON_LEFT) {
                     int mx, my;
-                    map_mouse_to_render(b, e.button.x, e.button.y, &mx, &my);
+                    map_mouse_to_render(b, (int)e.button.x, (int)e.button.y, &mx, &my);
                     b->mouse_x = mx;
                     b->mouse_y = my;
                     b->mouse_down = false;
                     b->mouse_released = true;
                     if (getenv("TAIJI_MOUSE_DEBUG"))
-                        fprintf(stderr, "[mouse] up %d,%d\n", e.button.x, e.button.y);
+                        fprintf(stderr, "[mouse] up %d,%d\n", (int)e.button.x, (int)e.button.y);
                 }
                 break;
-            case SDL_MOUSEWHEEL:
+            case SDL_EVENT_MOUSE_WHEEL:
                 if (e.wheel.y > 0) emit(b, IN_SCROLL_UP, NULL);
                 else if (e.wheel.y < 0) emit(b, IN_SCROLL_DOWN, NULL);
                 break;
-            case SDL_FINGERDOWN:
+            case SDL_EVENT_FINGER_DOWN:
                 handle_touch(b, &e.tfinger, true, false);
                 break;
-            case SDL_FINGERMOTION:
+            case SDL_EVENT_FINGER_MOTION:
                 handle_touch(b, &e.tfinger, false, false);
                 break;
-            case SDL_FINGERUP:
+            case SDL_EVENT_FINGER_UP:
                 handle_touch(b, &e.tfinger, false, true);
                 break;
-            case SDL_CONTROLLERAXISMOTION:
-                if (e.caxis.which != b->controller_id) break;
-                if (e.caxis.axis == SDL_CONTROLLER_AXIS_LEFTX)
-                    g_axis_x = (float)e.caxis.value / 32767.0f;
-                else if (e.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY)
-                    g_axis_y = (float)e.caxis.value / 32767.0f;
-                else if (e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT)
-                    g_trig_lt = e.caxis.value;
-                else if (e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)
-                    g_trig_rt = e.caxis.value;
+            case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+                if (e.gaxis.which != b->controller_id) break;
+                if (e.gaxis.axis == SDL_CONTROLLER_AXIS_LEFTX)
+                    g_axis_x = (float)e.gaxis.value / 32767.0f;
+                else if (e.gaxis.axis == SDL_CONTROLLER_AXIS_LEFTY)
+                    g_axis_y = (float)e.gaxis.value / 32767.0f;
+                else if (e.gaxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT)
+                    g_trig_lt = e.gaxis.value;
+                else if (e.gaxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)
+                    g_trig_rt = e.gaxis.value;
                 break;
-            case SDL_CONTROLLERDEVICEADDED:
-                open_controller(b, e.cdevice.which);
+            case SDL_EVENT_GAMEPAD_ADDED:
+                open_controller(b, e.gdevice.which);
                 break;
-            case SDL_CONTROLLERDEVICEREMOVED:
-                close_controller(b, e.cdevice.which);
+            case SDL_EVENT_GAMEPAD_REMOVED:
+                close_controller(b, e.gdevice.which);
                 break;
-            case SDL_CONTROLLERBUTTONDOWN:
-            case SDL_CONTROLLERBUTTONUP: {
-                if (e.cbutton.which != b->controller_id) break;
-                int btn = e.cbutton.button;
+            case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+                if (e.gbutton.which != b->controller_id) break;
+                int btn = e.gbutton.button;
                 if (btn >= 0 && btn < NAV_BTN_COUNT)
-                    g_btn_cur[btn] = e.type == SDL_CONTROLLERBUTTONDOWN;
+                    g_btn_cur[btn] = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
                 break;
             }
             default: break;
@@ -770,8 +776,8 @@ void backend_poll(Backend *b)
 
 void backend_text_input(bool enabled)
 {
-    if (enabled) SDL_StartTextInput();
-    else SDL_StopTextInput();
+    if (enabled) SDL_StartTextInput(SDL_GetKeyboardFocus());
+    else SDL_StopTextInput(SDL_GetKeyboardFocus());
 }
 
 /* ── Init / present / shutdown ─────────────────────────────────────────────── */
@@ -811,11 +817,22 @@ bool backend_init(Backend *b, int width, int height, BackendInputCb cb, void *us
             if (v >= 0.5f && v <= 1.0f) g_render_scale = v;
         }
     }
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_AUDIO | SDL_INIT_EVENTS) != 0) {
-        fprintf(stderr, "[taiji] SDL_Init failed: %s\n", SDL_GetError());
-        return false;
+    {
+        bool sdl_ok = false;
+        for (int attempt = 0; attempt < 40; attempt++) {
+            if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER |
+                         SDL_INIT_EVENTS)) {
+                sdl_ok = true;
+                break;
+            }
+            SDL_Delay(100);
+        }
+        if (!sdl_ok) {
+            fprintf(stderr, "[taiji] SDL_Init failed: %s\n", SDL_GetError());
+            return false;
+        }
     }
-    SDL_StopTextInput();
+    SDL_StopTextInput(SDL_GetKeyboardFocus());
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
     int win_w = width, win_h = height;
     const char *win_env = getenv("TAIJI_WINDOW");
@@ -830,35 +847,31 @@ bool backend_init(Backend *b, int width, int height, BackendInputCb cb, void *us
         const char *hc = getenv("TGD_CAPTURE_HEADLESS");
         g_headless_capture = hc && *hc == '1';
     }
-    b->window = SDL_CreateWindow("太极 / Taiji",
-                                 SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                 win_w, win_h,
-                                 g_headless_capture
-                                     ? (SDL_WINDOW_HIDDEN | SDL_WINDOW_ALLOW_HIGHDPI)
-                                     : (SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
-                                        SDL_WINDOW_SHOWN |
-                                        (present_wants_vulkan() ? SDL_WINDOW_VULKAN
-                                            : present_wants_software() ? 0
-                                                                       : SDL_WINDOW_OPENGL)));
+    SDL_WindowFlags wflags = SDL_WINDOW_TRANSPARENT | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (g_headless_capture) wflags |= SDL_WINDOW_HIDDEN;
+    else {
+        wflags |= SDL_WINDOW_RESIZABLE;
+        if (present_wants_vulkan()) wflags |= SDL_WINDOW_VULKAN;
+        else if (!present_wants_software()) wflags |= SDL_WINDOW_OPENGL;
+    }
+    b->window = SDL_CreateWindow("太极 / Taiji", win_w, win_h, wflags);
     if (!b->window) {
         fprintf(stderr, "[taiji] SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();
         return false;
     }
     {
-        SDL_DisplayMode dm;
         int di = SDL_GetWindowDisplayIndex(b->window);
         g_refresh_detected = 60;
-        if (di >= 0 && SDL_GetCurrentDisplayMode(di, &dm) == 0 &&
-            dm.refresh_rate > 0)
-            g_refresh_detected = dm.refresh_rate;
+        const SDL_DisplayMode *dm = di >= 0 ? SDL_GetCurrentDisplayMode(di) : NULL;
+        if (dm && dm->refresh_rate > 0) g_refresh_detected = (int)dm->refresh_rate;
         g_refresh_effective = g_refresh_limit > 0 ? g_refresh_limit
                                                   : g_refresh_detected;
         fprintf(stderr, "[taiji] display refresh: %d Hz (limit %d)\n",
                 g_refresh_detected, g_refresh_limit);
     }
-    SDL_SetRelativeMouseMode(SDL_FALSE);
-    SDL_SetWindowGrab(b->window, SDL_FALSE);
+    SDL_SetWindowRelativeMouseMode(b->window, false);
+    SDL_SetWindowMouseGrab(b->window, false);
 
     int ui_w = width, ui_h = height;
     backend_output_size(b, &ui_w, &ui_h);
@@ -928,8 +941,12 @@ bool backend_init(Backend *b, int width, int height, BackendInputCb cb, void *us
     lv_indev_set_scroll_limit(b->pointer, 20);
 
     /* Open already connected controllers. */
-    for (int i = 0; i < SDL_NumJoysticks(); i++) {
-        if (SDL_IsGameController(i)) { open_controller(b, i); break; }
+    {
+        int njs = 0;
+        SDL_JoystickID *ids = SDL_GetJoysticks(&njs);
+        for (int i = 0; i < njs; i++)
+            if (SDL_IsGamepad(ids[i])) { open_controller(b, ids[i]); break; }
+        SDL_free(ids);
     }
     return true;
 }
@@ -1152,10 +1169,10 @@ void backend_toggle_fullscreen(Backend *b)
 {
     if (!b || !b->window) return;
     b->fullscreen = !b->fullscreen;
-    SDL_SetWindowFullscreen(b->window, b->fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    SDL_SetWindowFullscreen(b->window, b->fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
     backend_refresh_size(b);
     if (b->renderer)
-        SDL_RenderSetLogicalSize(b->renderer, b->width, b->height);
+        SDL_SetRenderLogicalPresentation(b->renderer, b->width, b->height, SDL_LOGICAL_PRESENTATION_LETTERBOX);
 }
 
 void backend_set_title(Backend *b, const char *title)
@@ -1294,14 +1311,9 @@ int backend_controller_battery(Backend *b)
     if (!b || !b->controller) return -1;
     SDL_Joystick *js = SDL_GameControllerGetJoystick(b->controller);
     if (!js) return -1;
-    SDL_JoystickPowerLevel lvl = SDL_JoystickCurrentPowerLevel(js);
-    switch (lvl) {
-        case SDL_JOYSTICK_POWER_EMPTY: return 2;
-        case SDL_JOYSTICK_POWER_LOW: return 15;
-        case SDL_JOYSTICK_POWER_MEDIUM: return 50;
-        case SDL_JOYSTICK_POWER_FULL: return 100;
-        default: return -1;
-    }
+    int pct = -1;
+    SDL_GetJoystickPowerInfo(js, &pct);
+    return pct;
 }
 
 void backend_shutdown(Backend *b)

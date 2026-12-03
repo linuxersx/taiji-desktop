@@ -6,7 +6,7 @@
  */
 #include "present.h"
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include <cmath>
 #include <cstdio>
@@ -21,7 +21,7 @@ public:
     explicit SoftwarePresenter(void *window) : window_((SDL_Window *)window)
     {
         if (!window_) { err_ = "no window"; return; }
-        renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_SOFTWARE);
+        renderer_ = SDL_CreateRenderer(window_, SDL_SOFTWARE_RENDERER);
         if (!renderer_) { err_ = SDL_GetError(); return; }
         SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
     }
@@ -92,7 +92,7 @@ public:
         SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
         SDL_RenderClear(renderer_);
         SDL_SetTextureAlphaMod(texture_, (Uint8)(fade_ * 255.0f + 0.5f));
-        SDL_RenderCopy(renderer_, texture_, nullptr, nullptr);
+        SDL_RenderTexture(renderer_, texture_, nullptr, nullptr);
         if (focus_) {
             /* Rainbow-ish cycling border to match the GPU focus frame. */
             float phase = (float)(SDL_GetTicks() % 2400) / 2400.0f;
@@ -107,7 +107,7 @@ public:
                 SDL_SetRenderDrawColor(renderer_, (Uint8)(r * 255),
                                        (Uint8)(g * 255), (Uint8)(b * 255), 255);
                 SDL_Rect rct = { fx_ + i, fy_ + i, fw_ - i * 2, fh_ - i * 2 };
-                if (rct.w > 0 && rct.h > 0) SDL_RenderDrawRect(renderer_, &rct);
+                if (rct.w > 0 && rct.h > 0) { SDL_FRect fr = {(float)rct.x, (float)rct.y, (float)rct.w, (float)rct.h}; SDL_RenderRect(renderer_, &fr); }
             }
         }
         SDL_RenderPresent(renderer_);

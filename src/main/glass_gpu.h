@@ -36,5 +36,7 @@ void glass_gpu_shutdown(void);
  * could not run; callers must then keep/restore their previous material. */
 bool glass_gpu_render(const uint32_t *src, int sw, int sh, int out_w,
                       int out_h, const GlassGpuJob *jobs, int job_count);
+/* Force the cached backdrop texture to be re-uploaded (wallpaper changed). */
+void glass_gpu_invalidate_source(void);
 
 #endif /* TAIJI_GLASS_GPU_H */

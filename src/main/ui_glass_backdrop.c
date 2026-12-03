@@ -16,6 +16,7 @@
 #include "ui_glass_backdrop.h"
 #include "glass_backend.h"
 #include "glass_gpu.h"
+#include "../present/present_glass.h"
 #include "theme.h"
 #include "util.h"
 
@@ -23,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <png.h>
 
@@ -178,6 +180,9 @@ static int g_surface_count;
 static bool g_live_mode;
 static bool g_gpu_ok = true;
 static bool g_gpu_live;
+static bool g_presenter_glass;
+static bool g_presenter_checked;
+static bool g_modal_build;
 static bool g_gpu_logged;
 static bool g_live_backdrop_next;
 static bool g_live_refreshing;
@@ -763,6 +768,16 @@ void backdrop_invalidate_bakes(void) { g_bake_gen++; }
 
 void backdrop_set_live_mode(bool on) { g_live_mode = on; }
 void backdrop_set_gpu_ok(bool on) { g_gpu_ok = on; }
+void backdrop_debug_wallpaper(void)
+{
+    if (!g_wall_img || !lv_obj_is_valid(g_wall_img)) return;
+    lv_area_t a;
+    lv_obj_get_coords(g_wall_img, &a);
+    lv_obj_t *p = lv_obj_get_parent(g_wall_img);
+    fprintf(stderr, "[wall] x=%d y=%d parent=%p parent_scroll=%d\n",
+            a.x1, a.y1, (void *)p,
+            p ? (int)lv_obj_get_scroll_y(p) : -999);
+}
 
 void backdrop_set_live_backdrop(bool on) { g_live_backdrop_next = on; }
 
@@ -849,6 +864,125 @@ static bool surface_fully_in_clip(const GlassSurface *s, const lv_area_t *rect)
            vis.x2 == rect->x2 && vis.y2 == rect->y2;
 }
 
+static bool surface_visible(GlassSurface *s)
+{
+    lv_obj_t *o = s->panel;
+    while (o) {
+        if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return false;
+        o = lv_obj_get_parent(o);
+    }
+    return true;
+}
+
+/* A panel created under a temporary draw scale can settle at a different
+ * size.  Resize its GPU buffer instead of demoting it to the baked material
+ * (baking is reserved for a compositor without the transparency protocol). */
+static void surface_resize(GlassSurface *s, int w, int h)
+{
+    if (!s || w <= 0 || h <= 0 || (w == s->w && h == s->h)) return;
+    uint32_t *nbuf = realloc(s->buf, (size_t)w * (size_t)h * 4u);
+    if (!nbuf) return;
+    s->buf = nbuf;
+    s->w = w;
+    s->h = h;
+    s->dsc.header.w = (uint32_t)w;
+    s->dsc.header.h = (uint32_t)h;
+    s->dsc.header.stride = (uint32_t)(w * 4);
+    s->dsc.data = (const uint8_t *)nbuf;
+    s->dsc.data_size = (uint32_t)((size_t)w * (size_t)h * 4u);
+    if (s->canvas && lv_obj_is_valid(s->canvas)) {
+        lv_obj_set_size(s->canvas, w, h);
+        lv_image_set_src(s->canvas, &s->dsc);
+    }
+}
+
+void backdrop_set_modal_build(bool on)
+{
+    g_modal_build = on;
+}
+
+static bool presenter_glass_active(void)
+{
+    if (!g_presenter_checked) {
+        g_presenter_checked = true;
+        /* Presenter-side glass needs a text layer that is fully cleared every
+         * frame.  LVGL's partial redraw leaves glyph ghosts in transparent
+         * panels, so keep it opt-in until the overlay path is reworked. */
+        const char *e = getenv("TAIJI_PRESENTER_GLASS");
+        g_presenter_glass = !(e && *e == '0') && present_glass_available();
+        if (g_presenter_glass)
+            fprintf(stderr, "[glass] presenter-side compositing enabled\n");
+    }
+    return g_presenter_glass;
+}
+
+bool backdrop_presenter_glass_active(void)
+{
+    return presenter_glass_active();
+}
+
+void backdrop_push_glass(void)
+{
+    if (!presenter_glass_active()) return;
+    if (g_blur && BW > 0 && BH > 0)
+        present_set_wallpaper(g_blur, BW, BH);
+
+    PresentGlass q[256];
+    int n = 0;
+    for (GlassSurface *s = g_surfaces; s && n < 256; s = s->next) {
+        if (!s->gpu || !s->panel || !lv_obj_is_valid(s->panel)) continue;
+        if (!surface_visible(s)) continue;
+        if (!s->canvas || !lv_obj_is_valid(s->canvas) ||
+            !lv_obj_has_flag(s->canvas, LV_OBJ_FLAG_HIDDEN)) continue;
+        lv_area_t a;
+        lv_obj_get_coords(s->panel, &a);
+        lv_area_t vis = a;
+        lv_obj_t *p = lv_obj_get_parent(s->panel);
+        while (p) {
+            if (!lv_obj_has_flag(p, LV_OBJ_FLAG_OVERFLOW_VISIBLE)) {
+                lv_area_t pa;
+                lv_obj_get_coords(p, &pa);
+                if (!area_intersect(&vis, &pa)) {
+                    vis.x2 = vis.x1 - 1;
+                    break;
+                }
+            }
+            p = lv_obj_get_parent(p);
+        }
+        if (vis.x2 < vis.x1 || vis.y2 < vis.y1) continue;
+        if (a.x2 <= a.x1 || a.y2 <= a.y1) continue;
+
+        PresentGlass *g = &q[n++];
+        g->x = a.x1;
+        g->y = a.y1;
+        g->w = a.x2 - a.x1 + 1;
+        g->h = a.y2 - a.y1 + 1;
+        g->radius = s->radius;
+        g->cx1 = vis.x1; g->cy1 = vis.y1;
+        g->cx2 = vis.x2; g->cy2 = vis.y2;
+        uint32_t base = (PAL.surface & 0xFFFFFFu);
+        uint32_t elev = (PAL.elevated & 0xFFFFFFu);
+        uint32_t rr = (((base >> 16) & 0xFF) + ((elev >> 16) & 0xFF)) / 2;
+        uint32_t gg = (((base >> 8) & 0xFF) + ((elev >> 8) & 0xFF)) / 2;
+        uint32_t bb = ((base & 0xFF) + (elev & 0xFF)) / 2;
+        g->tint = (rr << 16) | (gg << 8) | bb;
+        g->tint_amt = s->kind == GLASS_BAR ? 0.12f : 0.16f;
+        g->alpha = s->active ? 0.95f : 0.92f;
+        g->active = s->active ? 1 : 0;
+    }
+    /* g_surfaces is prepended (LIFO), so this array is in reverse creation
+     * order.  Glass must paint in creation order: the sidebar panel first,
+     * then its buttons, cards over the page frame, icon tiles over cards.
+     * Without this reversal the panel painted over its own buttons and every
+     * child surface looked like a faint outline. */
+    for (int i = 0, j = n - 1; i < j; i++, j--) {
+        PresentGlass t = q[i];
+        q[i] = q[j];
+        q[j] = t;
+    }
+    present_set_glass(q, n);
+}
+
 static void backdrop_live_refresh(void)
 {
     if (!g_gpu_live || g_live_refreshing || g_surface_count <= 0) return;
@@ -918,7 +1052,9 @@ static void backdrop_live_refresh(void)
     int n = 0;
     for (GlassSurface *s = g_surfaces; s; s = s->next) {
         if (!s->buf || !s->panel || !s->gpu ||
-            !lv_obj_is_valid(s->panel)) continue;
+            !lv_obj_is_valid(s->panel) || !surface_visible(s)) continue;
+        if (s->canvas && lv_obj_is_valid(s->canvas) &&
+            lv_obj_has_flag(s->canvas, LV_OBJ_FLAG_HIDDEN)) continue;
         n++;
     }
     if (n == 0) {
@@ -938,36 +1074,27 @@ static void backdrop_live_refresh(void)
     int wcount = 0;
     for (GlassSurface *s = g_surfaces; s; s = s->next) {
         if (!s->buf || !s->panel || !s->gpu ||
-            !lv_obj_is_valid(s->panel)) continue;
+            !lv_obj_is_valid(s->panel) || !surface_visible(s)) continue;
+        if (s->canvas && lv_obj_is_valid(s->canvas) &&
+            lv_obj_has_flag(s->canvas, LV_OBJ_FLAG_HIDDEN)) continue;
         lv_area_t a;
         lv_obj_get_coords(s->panel, &a);
         s->x = a.x1;
         s->y = a.y1;
         if (a.x2 - a.x1 + 1 != s->w || a.y2 - a.y1 + 1 != s->h) {
-            /* Modal/control-centre panels can be laid out under a temporary
-             * draw scale after the surface was created.  The GPU job cannot
-             * cover that rect, so fall back to the baked material instead of
-             * leaving the opaque safety fill (the dark-blue rectangles). */
-            s->gpu = false;
-            bake_surface(s);
-            continue;
+            surface_resize(s, a.x2 - a.x1 + 1, a.y2 - a.y1 + 1);
+            if (a.x2 - a.x1 + 1 != s->w || a.y2 - a.y1 + 1 != s->h)
+                continue;
         }
-        /* A partly clipped surface keeps its previous material: clipping the
-         * shader crop would smear the lens across the wrong edge, and the
-         * stale crop shows up as a ghost row when it scrolls out. */
-        if (!surface_fully_in_clip(s, &a)) {
-            /* Clipped modal/control-centre surfaces would otherwise keep the
-             * opaque safety fill (dark navy).  Bake once and let LVGL clip. */
-            s->gpu = false;
-            bake_surface(s);
+        /* Never demote a surface to the CPU bake just because its clip
+         * container cuts it.  The bake stores the wallpaper crop relative to
+         * the card, so as soon as the card scrolls, that crop travels with it
+         * and the background looks like it is scrolling too.  Render the
+         * full card rect in screen space and let LVGL clip the canvas. */
+        (void)surface_fully_in_clip;
+        if (s->x + s->w <= 0 || s->y + s->h <= 0 ||
+            s->x >= out_w || s->y >= out_h)
             continue;
-        }
-        if (s->x < 0 || s->y < 0 || s->x + s->w > out_w ||
-            s->y + s->h > out_h) {
-            s->gpu = false;
-            bake_surface(s);
-            continue;
-        }
         GlassGpuJob *j = s->from_wallpaper ? &wjobs[wcount++] : &jobs[count++];
         j->x = s->x;
         j->y = s->y;
@@ -1035,6 +1162,108 @@ void backdrop_live_flush(void)
     backdrop_live_refresh();
 }
 
+/* Scrolling moves glass widgets across a fixed wallpaper.  Re-render their
+ * materials at the new screen rects; otherwise the wallpaper crop travels
+ * with the card and the background appears to scroll. */
+void backdrop_reposition_all(void)
+{
+    if (!g_blur) return;
+    int ng = 0, nb = 0;
+    for (GlassSurface *s = g_surfaces; s; s = s->next) {
+        if (s->gpu) ng++; else nb++;
+        if (!s->panel || !lv_obj_is_valid(s->panel) ||
+            !surface_visible(s)) continue;
+        lv_area_t a;
+        lv_obj_get_coords(s->panel, &a);
+        s->x = a.x1;
+        s->y = a.y1;
+        if (s->gpu) {
+            g_live_dirty = true;
+        } else if (s->live && s->buf) {
+            bake_surface(s);
+            if (s->canvas && lv_obj_is_valid(s->canvas))
+                lv_obj_invalidate(s->canvas);
+        }
+    }
+    if (getenv("TAIJI_SCROLL_DEBUG"))
+        fprintf(stderr, "[repos] gpu=%d baked=%d\n", ng, nb);
+    if (g_gpu_live) backdrop_live_flush();
+}
+
+static bool g_preview_on;
+static int g_pre_x, g_pre_y, g_pre_w, g_pre_h;
+
+static bool rect_hits_preview(int x, int y, int w, int h)
+{
+    if (!g_preview_on || w <= 0 || h <= 0) return false;
+    return x < g_pre_x + g_pre_w && x + w > g_pre_x &&
+           y < g_pre_y + g_pre_h && y + h > g_pre_y;
+}
+
+void backdrop_preview_region(int x, int y, int w, int h)
+{
+    /* Kept for the preview layer, but deliberately not touching glass
+     * canvases: hiding them and then rebuilding the page left the GPU job
+     * list pointing at freed canvases.  The cached preview is already opaque,
+     * so painting it in the app surface is enough. */
+    g_preview_on = w > 0 && h > 0;
+    g_pre_x = x; g_pre_y = y; g_pre_w = w; g_pre_h = h;
+    (void)rect_hits_preview;
+}
+
+static lv_timer_t *g_reposition_timer;
+
+static void reposition_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    g_reposition_timer = NULL;
+    lv_timer_delete(t);
+    backdrop_reposition_all();
+}
+
+void backdrop_schedule_reposition(void)
+{
+    if (!g_gpu_live) return;
+    if (!g_reposition_timer) {
+        g_reposition_timer = lv_timer_create(reposition_timer_cb, 120, NULL);
+    } else {
+        lv_timer_reset(g_reposition_timer);
+    }
+    if (g_reposition_timer) lv_timer_set_repeat_count(g_reposition_timer, 1);
+}
+
+/* Called once per frame.  Any glass panel whose screen coordinates changed
+ * gets its wallpaper crop re-sampled immediately, whatever moved it: a page
+ * scroll, a list animation, a page transition or a parent scroll container.
+ * Without this, the material stayed glued to the card and the wallpaper
+ * appeared to scroll with the content. */
+void backdrop_live_track_motion(void)
+{
+    if (!g_gpu_live || g_live_refreshing) return;
+    bool moved = false;
+    for (GlassSurface *s = g_surfaces; s; s = s->next) {
+        if (!s->gpu || !s->buf || !s->panel ||
+            !lv_obj_is_valid(s->panel) || !surface_visible(s)) continue;
+        lv_area_t a;
+        lv_obj_get_coords(s->panel, &a);
+        if (a.x1 != s->x || a.y1 != s->y) { moved = true; break; }
+    }
+    if (!moved) return;
+    g_live_dirty = true;
+    backdrop_live_flush();
+}
+
+void backdrop_live_reposition(void)
+{
+    if (!g_gpu_live) return;
+    /* The scroll event can run before LVGL has committed the new child
+     * coordinates; resolve layout first so the GPU job rects reflect the
+     * scrolled position (otherwise the wallpaper crop stays on the card). */
+    if (lv_screen_active()) lv_obj_update_layout(lv_screen_active());
+    g_live_dirty = true;
+    backdrop_live_flush();
+}
+
 void backdrop_live_invalidate(void)
 {
     if (!live_backend_enable()) return;
@@ -1045,7 +1274,7 @@ void backdrop_live_invalidate(void)
     g_live_pending = true;
     g_live_due_ms = (int64_t)lv_tick_get() + 140;
     if (g_live_timer == NULL) {
-        g_live_timer = lv_timer_create(live_timer_cb, 60, NULL);
+        g_live_timer = lv_timer_create(live_timer_cb, 16, NULL);
     }
 }
 
@@ -1489,6 +1718,17 @@ int backdrop_luma_at(int x, int y, int w, int h, bool sharp)
     return n > 0 ? (int)(sum / n) : 128;
 }
 
+void backdrop_wallpaper_rgb(int x, int y, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    const uint32_t *src = g_sharp;
+    uint32_t c = 0;
+    if (src && x >= 0 && y >= 0 && x < BW && y < BH)
+        c = src[(size_t)y * BW + x];
+    if (r) *r = (uint8_t)((c >> 16) & 0xFF);
+    if (g) *g = (uint8_t)((c >> 8) & 0xFF);
+    if (b) *b = (uint8_t)(c & 0xFF);
+}
+
 /* ───────────────────────── build / refresh / API ───────────────────────── */
 
 void backdrop_build(int w, int h)
@@ -1575,6 +1815,7 @@ void backdrop_build(int w, int h)
             (wg1.tv_nsec - wg0.tv_nsec) / 1e6);
     wallpaper_blur_small();
     wallpaper_upsample();
+    glass_gpu_invalidate_source();
     dump_blur();
 
     memset(&g_sharp_dsc, 0, sizeof(g_sharp_dsc));
@@ -1628,6 +1869,7 @@ void backdrop_refresh(void)
     wallpaper_blur_small();
     clock_gettime(CLOCK_MONOTONIC, &b);
     wallpaper_upsample();
+    glass_gpu_invalidate_source();
     clock_gettime(CLOCK_MONOTONIC, &c);
     dump_blur();
 
@@ -1673,8 +1915,26 @@ void backdrop_next_wallpaper(void)
 
 int backdrop_wallpaper_kind(void) { return g_kind; }
 
+bool backdrop_compositor_wallpaper(void)
+{
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (!rt || !*rt) return false;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/taiji/wallpaper_live", rt);
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
 void backdrop_draw(lv_obj_t *root)
 {
+    /* The compositor owns the desktop wallpaper when its live layer is
+     * advertised.  Keep the sharp buffer for glass sampling, but do not draw
+     * an opaque copy here: the SDL window must stay transparent so scrolling
+     * page content moves over a fixed background. */
+    if (backdrop_compositor_wallpaper()) {
+        g_wall_img = NULL;
+        return;
+    }
     if (!g_sharp) return;
     lv_obj_t *img = lv_image_create(root);
     lv_image_set_src(img, &g_sharp_dsc);
@@ -1683,6 +1943,19 @@ void backdrop_draw(lv_obj_t *root)
     lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(img, LV_OBJ_FLAG_SCROLLABLE);
     g_wall_img = img;
+}
+
+lv_obj_t *backdrop_snapshot_wallpaper(lv_obj_t *root)
+{
+    if (!root || !g_sharp) return NULL;
+    lv_obj_t *img = lv_image_create(root);
+    lv_image_set_src(img, &g_sharp_dsc);
+    lv_obj_set_pos(img, 0, 0);
+    lv_obj_set_size(img, BW, BH);
+    lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(img, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_move_background(img);
+    return img;
 }
 
 /* ───────────────────────── glass object creation ───────────────────────── */
@@ -1724,7 +1997,11 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
         if (x > max_x) x = max_x;
         if (y > max_y) y = max_y;
     }
-    if (glass_backend_active() == GLASS_BACKEND_SOLID) {
+    if (glass_backend_active() == GLASS_BACKEND_SOLID ||
+        (glass_backend_active() == GLASS_BACKEND_BAKED &&
+         (!g_blur || !g_sharp))) {
+        /* No compositor transparency, and no wallpaper data to bake either:
+         * the documented last tier is the translucent solid material. */
         return create_solid_surface(p, x, y, w, h, radius, tint, liquid,
                                     active);
     }
@@ -1758,15 +2035,32 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
      * wallpaper source is stable, matches the search bar and action bar, and
      * removes the scroll-time blinking entirely. */
     (void)g_live_backdrop_next;
-    s->from_wallpaper = glass_backend_active() == GLASS_BACKEND_GPU_LIQUID;
+    /* Every glass surface samples the static wallpaper.  A baked fallback
+     * that sampled the page snapshot would move its crop with the scrolled
+     * card, making the background appear to scroll. */
+    s->from_wallpaper = true;
     s->buf = malloc((size_t)w * (size_t)h * 4u);
-    if (!s->buf) { free(s); return NULL; }
+    if (!s->buf) {
+        free(s);
+        return create_solid_surface(p, x, y, w, h, radius, tint, liquid,
+                                    active);
+    }
     /* Opaque safety fill: if the backdrop is unavailable or a bake is skipped
      * the card must never be left transparent/garbage, otherwise the previous
      * page (or uninitialised heap) shows through the glass. */
     {
+        /* Start from a wallpaper-tinted frosted colour, not the dark surface
+         * navy.  The GPU pass replaces this within a frame or two; until then
+         * the panel reads as muted glass instead of a black rectangle. */
         uint32_t base = PAL.surface & 0x00FFFFFFu;
-        uint32_t fill = 0xFF000000u | base;
+        uint8_t wr = 128, wg = 128, wb = 128;
+        backdrop_wallpaper_rgb(x + w / 2, y + h / 2, &wr, &wg, &wb);
+        uint32_t br = (base >> 16) & 0xFF, bg = (base >> 8) & 0xFF,
+                 bb = base & 0xFF;
+        uint32_t rr = (br * 5 + wr * 4) / 9;
+        uint32_t rg = (bg * 5 + wg * 4) / 9;
+        uint32_t rb = (bb * 5 + wb * 4) / 9;
+        uint32_t fill = 0xFF000000u | (rr << 16) | (rg << 8) | rb;
         size_t n = (size_t)w * (size_t)h;
         for (size_t i = 0; i < n; i++) s->buf[i] = fill;
     }
@@ -1793,6 +2087,14 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     lv_obj_set_style_radius(s->canvas, s->radius, 0);
     lv_obj_clear_flag(s->canvas, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(s->canvas, LV_OBJ_FLAG_SCROLLABLE);
+    if (presenter_glass_active() && !g_modal_build) {
+        lv_obj_add_flag(s->canvas, LV_OBJ_FLAG_HIDDEN);
+        /* LVGL must still paint the panel rect so old text is erased.  A
+         * 1/255 alpha fill is invisible over the presenter glass but forces
+         * the redraw to clear the area. */
+        lv_obj_set_style_bg_color(p, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(p, 1, 0);
+    }
     /* Every glass surface floats: a wider, softer shadow with a little more
      * downward offset reads as depth above the page instead of a painted
      * rectangle. */
@@ -1824,6 +2126,9 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     if (s->gpu) {
         g_live_dirty = true;
         backdrop_live_invalidate();
+        /* A brand-new panel must get its material immediately; the 140 ms
+         * settle delay is only meant for focus/scroll moves. */
+        g_live_due_ms = (int64_t)lv_tick_get();
     }
     return s;
 }

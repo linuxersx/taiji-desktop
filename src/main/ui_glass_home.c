@@ -13,6 +13,7 @@
 #include "util.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -1080,6 +1081,270 @@ int ui_glass_home_side_count(void)
 /* Move the menu focus frame immediately without rebuilding the page.  The
  * controller preview used to call app_goto_screen() on every UP/DOWN, which
  * rebuilt the whole page before the highlight moved; that read as lag. */
+/* Cached page previews.  Moving the main-menu highlight shows a cached
+ * content snapshot instead of rebuilding the whole page; the real page is
+ * built only when the user confirms. */
+typedef struct {
+    uint32_t *px;
+    lv_image_dsc_t dsc;
+    int x, y, w, h;
+} PagePreview;
+static PagePreview g_previews[16];
+static lv_obj_t *g_preview_overlay;
+
+static void preview_path(int idx, char *out, size_t n)
+{
+    const char *home = getenv("HOME");
+    if (!home || !*home) home = "/tmp";
+    snprintf(out, n, "%s/.cache/taiji/previews/%d.raw", home, idx);
+}
+
+static void preview_save(int idx, const PagePreview *p)
+{
+    char path[512], dir[512];
+    snprintf(dir, sizeof(dir), "%s/.cache/taiji/previews",
+             getenv("HOME") && *getenv("HOME") ? getenv("HOME") : "/tmp");
+    mkdir(dir, 0755);
+    preview_path(idx, path, sizeof(path));
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    uint32_t hdr[5] = {0x31504a54u, (uint32_t)p->w, (uint32_t)p->h,
+                       (uint32_t)p->x, (uint32_t)p->y};
+    fwrite(hdr, sizeof(hdr), 1, f);
+    fwrite(p->px, (size_t)p->w * p->h * 4u, 1, f);
+    fclose(f);
+}
+
+static bool preview_load(int idx)
+{
+    char path[512];
+    preview_path(idx, path, sizeof(path));
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    uint32_t hdr[5];
+    if (fread(hdr, sizeof(hdr), 1, f) != 1 || hdr[0] != 0x31504a54u ||
+        hdr[1] < 40 || hdr[2] < 40 || hdr[1] > 4096 || hdr[2] > 4096) {
+        fclose(f);
+        return false;
+    }
+    PagePreview *p = &g_previews[idx];
+    size_t bytes = (size_t)hdr[1] * hdr[2] * 4u;
+    uint32_t *px = malloc(bytes);
+    if (!px || fread(px, bytes, 1, f) != 1) {
+        free(px);
+        fclose(f);
+        return false;
+    }
+    fclose(f);
+    free(p->px);
+    p->px = px;
+    p->w = (int)hdr[1]; p->h = (int)hdr[2];
+    p->x = (int)hdr[3]; p->y = (int)hdr[4];
+    memset(&p->dsc, 0, sizeof(p->dsc));
+    p->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    p->dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+    p->dsc.header.w = (uint32_t)p->w;
+    p->dsc.header.h = (uint32_t)p->h;
+    p->dsc.header.stride = (uint32_t)(p->w * 4);
+    p->dsc.data = (const uint8_t *)px;
+    p->dsc.data_size = (uint32_t)bytes;
+    return true;
+}
+
+static int side_screen_for(int index)
+{
+    switch (index) {
+        case 0: return SCREEN_HOME;
+        case 1: return SCREEN_APPS;
+        case 2: return SCREEN_FAVORITES;
+        case 3: return SCREEN_GALLERY;
+        case 4: return SCREEN_STORE;
+        case 5: return SCREEN_FILES;
+        case 6: return SCREEN_SETTINGS;
+        default: return -1;
+    }
+}
+
+/* Pre-generate the menu previews in the background, one page at a time and
+ * only when the user has been idle.  The temporary build and the restore to
+ * Home happen inside a single timer callback, before LVGL renders a frame, so
+ * the intermediate page is never shown.  Previews are also written to disk
+ * and loaded on the next start, making later switches instant. */
+static lv_timer_t *g_prefetch_timer;
+static uint32_t g_activity_tick;
+static bool g_prefetch_loaded;
+
+void ui_glass_home_note_activity(void)
+{
+    g_activity_tick = lv_tick_get();
+}
+
+static void preview_load_all(void)
+{
+    for (int i = 1; i < SIDE_COUNT; i++) {
+        int idx = side_screen_for(i);
+        if (idx >= 0 && idx < 16 && !g_previews[idx].px) preview_load(idx);
+    }
+}
+
+static void prefetch_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    App *app = g_app;
+    if (!app || app->oobe || app->modal != MODAL_NONE) return;
+    if (app->screen != SCREEN_HOME || app->desk_on_side) return;
+    if (lv_tick_get() - g_activity_tick < 1500) return;
+
+    if (!g_prefetch_loaded) {
+        preview_load_all();
+        g_prefetch_loaded = true;
+    }
+    for (int i = 1; i < SIDE_COUNT; i++) {
+        int idx = side_screen_for(i);
+        if (idx < 0 || idx >= 16 || g_previews[idx].px) continue;
+        Screen saved_screen = app->screen;
+        bool saved_side = app->desk_on_side;
+        int saved_desk_side = app->desk_side;
+        bool saved_desk_home = app->desk_home;
+        int saved_home_focus = app->home_focus;
+        bool saved_menu_focus = app->menu_bar_focus;
+        app->screen = (Screen)idx;
+        app->desk_on_side = false;
+        app_rebuild(app);
+        app->screen = saved_screen;
+        app->desk_on_side = saved_side;
+        app->desk_side = saved_desk_side;
+        app->desk_home = saved_desk_home;
+        app->home_focus = saved_home_focus;
+        app->menu_bar_focus = saved_menu_focus;
+        app_rebuild(app);
+        g_activity_tick = lv_tick_get();
+        return;
+    }
+}
+
+/* A full rebuild deletes every screen-level child, including the preview
+ * overlay.  Forget the pointer before anything else can sample it; keeping a
+ * freed pointer and calling lv_obj_is_valid() on it later can segfault. */
+void ui_glass_home_preview_reset(void)
+{
+    g_preview_overlay = NULL;
+    backdrop_preview_region(0, 0, 0, 0);
+}
+
+bool ui_glass_home_preview_needed(int screen)
+{
+    return screen >= 0 && screen < 16 && !g_previews[screen].px;
+}
+
+int ui_glass_home_side_screen(int index)
+{
+    return side_screen_for(index);
+}
+
+void ui_glass_home_preview_hide(void)
+{
+    if (g_preview_overlay && lv_obj_is_valid(g_preview_overlay))
+        lv_obj_add_flag(g_preview_overlay, LV_OBJ_FLAG_HIDDEN);
+    backdrop_preview_region(0, 0, 0, 0);
+}
+
+void ui_glass_home_preview_capture(App *app)
+{
+    if (!app || app->modal != MODAL_NONE || !app->ui.root) return;
+    ui_glass_home_preview_hide();
+    int idx = (int)app->screen;
+    if (idx < 0 || idx >= 16) return;
+    int top = L.side_top > 0 ? L.side_top : L.grid_y;
+    int x = ui_scale_x(L.main_x);
+    int y = ui_scale_y(top);
+    int w = ui_scale_x(L.main_w);
+    int bottom = L.bar_y > 0 ? L.bar_y : H - L.pad;
+    int h = ui_scale_y(bottom - top);
+    if (w < 40 || h < 40) return;
+    lv_draw_buf_t *db = lv_snapshot_take(lv_screen_active(),
+                                         LV_COLOR_FORMAT_ARGB8888);
+    if (!db) return;
+    int sw = (int)db->header.w, sh = (int)db->header.h;
+    int stride = (int)db->header.stride;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > sw) w = sw - x;
+    if (y + h > sh) h = sh - y;
+    if (w < 40 || h < 40) { lv_draw_buf_destroy(db); return; }
+    size_t bytes = (size_t)w * (size_t)h * 4u;
+    uint32_t *px = malloc(bytes);
+    if (!px) { lv_draw_buf_destroy(db); return; }
+    const uint8_t *src = db->data;
+    for (int row = 0; row < h; row++) {
+        memcpy(px + (size_t)row * w,
+               src + (size_t)(y + row) * stride + (size_t)x * 4u,
+               (size_t)w * 4u);
+    }
+    lv_draw_buf_destroy(db);
+    /* The transparent window leaves the page background at alpha 0 so the
+     * compositor wallpaper shows through.  A preview is shown over Home, so
+     * flatten it against the same wallpaper first; otherwise Home's cards
+     * ghost through the gaps of the page being previewed. */
+    for (int row = 0; row < h; row++) {
+        for (int col = 0; col < w; col++) {
+            uint32_t *p = &px[(size_t)row * w + col];
+            uint8_t a = (uint8_t)(*p >> 24);
+            if (a == 255) continue;
+            uint8_t wr, wg, wb;
+            backdrop_wallpaper_rgb(x + col, y + row, &wr, &wg, &wb);
+            uint32_t sr = (*p >> 16) & 0xFF, sg = (*p >> 8) & 0xFF,
+                     sb = *p & 0xFF;
+            sr = (sr * a + wr * (255u - a)) / 255u;
+            sg = (sg * a + wg * (255u - a)) / 255u;
+            sb = (sb * a + wb * (255u - a)) / 255u;
+            *p = 0xFF000000u | (sr << 16) | (sg << 8) | sb;
+        }
+    }
+    PagePreview *p = &g_previews[idx];
+    free(p->px);
+    p->px = px;
+    p->x = x; p->y = y; p->w = w; p->h = h;
+    memset(&p->dsc, 0, sizeof(p->dsc));
+    p->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    p->dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+    p->dsc.header.w = (uint32_t)w;
+    p->dsc.header.h = (uint32_t)h;
+    p->dsc.header.stride = (uint32_t)(w * 4);
+    p->dsc.data = (const uint8_t *)px;
+    p->dsc.data_size = (uint32_t)bytes;
+    preview_save(idx, p);
+}
+
+static void ui_glass_home_preview_show(int index)
+{
+    if (!g_app || !g_app->ui.root) return;
+    int idx = side_screen_for(index);
+    if (idx >= 0 && idx < 16 && !g_previews[idx].px)
+        preview_load(idx);
+    if (idx < 0 || idx >= 16 || !g_previews[idx].px) {
+        ui_glass_home_preview_hide();
+        return;
+    }
+    PagePreview *p = &g_previews[idx];
+    if (!g_preview_overlay || !lv_obj_is_valid(g_preview_overlay)) {
+        /* Parent to the screen, not the page root: the page root's glass
+         * cards are raised by the GPU chrome, so an overlay inside it can be
+         * drawn under them.  A screen-level child stays on top. */
+        g_preview_overlay = lv_image_create(lv_screen_active());
+        lv_obj_remove_style_all(g_preview_overlay);
+        lv_obj_add_flag(g_preview_overlay, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        lv_obj_clear_flag(g_preview_overlay, LV_OBJ_FLAG_CLICKABLE |
+                                              LV_OBJ_FLAG_SCROLLABLE);
+    }
+    lv_image_set_src(g_preview_overlay, &p->dsc);
+    lv_obj_set_pos(g_preview_overlay, p->x, p->y);
+    lv_obj_set_size(g_preview_overlay, p->w, p->h);
+    lv_obj_clear_flag(g_preview_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(g_preview_overlay);
+    backdrop_preview_region(p->x, p->y, p->w, p->h);
+}
+
 void ui_glass_home_side_focus(int index)
 {
     if (!g_app || index < 0 || index >= g_app->ui.desk_side_count) return;
@@ -1093,6 +1358,7 @@ void ui_glass_home_side_focus(int index)
 void ui_glass_home_activate_side(App *app, int index)
 {
     if (!app || index < 0 || index >= SIDE_COUNT) return;
+    ui_glass_home_preview_hide();
     app->desk_side = index;
     app->desk_on_side = true;
     /* Every entry opens the in-app page.  The legacy desktop launcher would
@@ -1891,8 +2157,12 @@ lv_obj_t *ui_page_frame(App *app, const char *title)
 
     ROOT = app->ui.root;
     lv_obj_clean(ROOT);
-    lv_obj_set_style_bg_opa(ROOT, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(ROOT, lv_color_hex(PAL.bg), 0);
+    if (backdrop_compositor_wallpaper()) {
+        lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
+    } else {
+        lv_obj_set_style_bg_opa(ROOT, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(ROOT, lv_color_hex(PAL.bg), 0);
+    }
     if (W != g_bg_w || H != g_bg_h || PAL.bg != g_last_bg || PAL.bg_bottom != g_last_bgb) {
         backdrop_build(W, H);
         g_bg_w = W; g_bg_h = H;
@@ -1964,8 +2234,12 @@ void ui_build_glass_home(App *app)
      * previous build reach the focus frame. */
     g_side_focus_obj = NULL;
     if (app->desk_side < 0 || app->desk_side >= SIDE_COUNT) app->desk_side = 0;
-    lv_obj_set_style_bg_opa(ROOT, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(ROOT, lv_color_hex(PAL.bg), 0);
+    if (backdrop_compositor_wallpaper()) {
+        lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
+    } else {
+        lv_obj_set_style_bg_opa(ROOT, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(ROOT, lv_color_hex(PAL.bg), 0);
+    }
 
     if (W != g_bg_w || H != g_bg_h || PAL.bg != g_last_bg || PAL.bg_bottom != g_last_bgb) {
         backdrop_build(W, H);
@@ -2038,6 +2312,33 @@ void ui_build_glass_home(App *app)
 void ui_glass_home_refresh(void)
 {
     if (g_app) app_rebuild(g_app);
+}
+
+/* Re-enter an already-built Home view after another page overwrote the
+ * home-local layout/global pointers.  No widgets are created or deleted. */
+void ui_glass_home_resume(App *app)
+{
+    if (!app || !app->ui.root) return;
+    g_app = app;
+    W = app->backend.width > 0 ? app->backend.width : app->layout.w;
+    H = app->backend.height > 0 ? app->backend.height : app->layout.h;
+    {
+        float zoom = (float)app_effective_ui_scale(app) / 150.0f;
+        if (zoom < 0.60f) zoom = 0.60f;
+        if (zoom > 2.0f) zoom = 2.0f;
+        FS = clamp_f(fmaxf((float)H / 1080.0f, 0.60f), 0.60f, 2.6f) * zoom;
+    }
+    ROOT = app->ui.root;
+    g_frame_title = NULL;
+    compute_layout();
+    resolve_components();
+    compute_cards();
+    g_side_focus_obj = NULL;
+    if (app->desk_side >= 0 && app->desk_side < app->ui.desk_side_count)
+        g_side_focus_obj = app->ui.desk_side[app->desk_side];
+    if (g_side_focus_obj && !lv_obj_is_valid(g_side_focus_obj))
+        g_side_focus_obj = NULL;
+    g_preview_overlay = NULL;
 }
 
 /* Minimal gallery page: the screenshot index arrives in stage 2. */

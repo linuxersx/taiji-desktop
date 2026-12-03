@@ -14,8 +14,8 @@ Presenter* gpu_create_presenter_vk(void*, std::string*) { return nullptr; }
 }  // namespace gpu
 #else
 
-#include <SDL.h>
-#include <SDL_vulkan.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
 #include <vulkan/vulkan.h>
 
 #include <algorithm>

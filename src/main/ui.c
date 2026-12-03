@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app.h"
+#include <unistd.h>
 #include "layout.h"
 
 bool g_embedded_page = false;
@@ -388,6 +389,14 @@ uint32_t ui_focus_accent(int index)
  * per-segment geometry that LVGL cannot express with a single border; this is
  * the stable approximation used until the presenter-level version lands. */
 static struct App *g_ui_app;
+/* While a scroll animation runs, upload the whole overlay so newly exposed
+ * rows can never show a stale texture region. */
+static uint32_t g_scroll_present_until;
+bool ui_scroll_present_active(void)
+{
+    return g_scroll_present_until &&
+           (int32_t)(lv_tick_get() - g_scroll_present_until) < 0;
+}
 /* The element that currently owns the focus frame.  Reported to the presenter
  * every frame so scrolling/resizing never leaves a stale ring. */
 static lv_obj_t *g_focus_obj;
@@ -573,8 +582,14 @@ void ui_scroll_into_view(lv_obj_t *obj, bool allow_anim)
     if (oa.x1 >= pa.x1 && oa.x2 <= pa.x2 &&
         oa.y1 >= pa.y1 && oa.y2 <= pa.y2)
         return;
-    lv_obj_scroll_to_view(obj,
-        (allow_anim && !g_ui_building) ? LV_ANIM_ON : LV_ANIM_OFF);
+    (void)allow_anim;
+    /* Long focus-driven lists must not animate: each animation frame
+     * re-uploads the whole list viewport, which flashes on this compositor.
+     * Step directly to the target row.  Page-level transitions still animate. */
+    /* Upload the complete overlay for a short window after the step, so a
+     * partial damage rect can never show one stale row for a frame. */
+    g_scroll_present_until = lv_tick_get() + 120;
+    lv_obj_scroll_to_view(obj, LV_ANIM_OFF);
 }
 
 void ui_init(Ui *ui)
@@ -807,14 +822,25 @@ void ui_screen_background(App *app, const char *cover_path, uint32_t accent)
 {
     UiLayout *L = &app->layout;
     lv_obj_t *root = app->ui.root;
-    if (g_embedded_page) {
+
+    /* With a compositor wallpaper layer the app must not paint an opaque
+     * desktop of its own.  This also covers embedded pages: their slot stays
+     * transparent so the glass content panel and the live wallpaper show
+     * through. */
+    if (backdrop_compositor_wallpaper()) {
         lv_obj_set_style_bg_opa(root, LV_OPA_TRANSP, 0);
+        app->ui.bg_img = NULL;
         return;
     }
-    lv_obj_set_style_bg_color(root, lv_color_hex(PAL.bg), 0);
-    lv_obj_set_style_bg_grad_color(root, lv_color_hex(PAL.bg_bottom), 0);
-    lv_obj_set_style_bg_grad_dir(root, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+
+    if (g_embedded_page) {
+        lv_obj_set_style_bg_color(root, lv_color_hex(PAL.bg), 0);
+        lv_obj_set_style_bg_grad_color(root, lv_color_hex(PAL.bg_bottom), 0);
+        lv_obj_set_style_bg_grad_dir(root, LV_GRAD_DIR_VER, 0);
+        lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+        return;
+    }
+    lv_obj_set_style_bg_opa(root, LV_OPA_TRANSP, 0);
 
     if (!app->config.low_power) {
         int orb = ui_min(L->w, L->h);
@@ -931,7 +957,7 @@ static void nav_anim_exec(void *var, int32_t v)
     nav_fit_width(a->nav_scroll);
     if (a->nav_scroll) lv_obj_update_layout(a->nav_scroll);
     if (v >= 1000 && a->to_w > a->from_w && a->item)
-        lv_obj_scroll_to_view(a->item, LV_ANIM_OFF);
+        lv_obj_scroll_to_view(a->item, LV_ANIM_ON);
 }
 
 static void nav_anim_deleted(lv_anim_t *anim)
@@ -1829,7 +1855,9 @@ static void ui_draw_bottom_bar(App *app)
     }
     if (w < 200 || h < 20) return;
 
-    lv_obj_t *bar = backdrop_glass(lv_screen_active(), x, y, w, h, h / 2, 40,
+    /* Parent to the page root, not the screen: a bottom bar left on the
+     * screen survived page switches and drew its text over the next page. */
+    lv_obj_t *bar = backdrop_glass(app->ui.root, x, y, w, h, h / 2, 40,
                                    GLASS_BAR);
     if (!bar) return;
     app->ui.footer = bar;
@@ -1854,6 +1882,103 @@ static void ui_draw_bottom_bar(App *app)
 
 static Screen g_last_built_screen = (Screen)-1;
 
+/* ── persistent page views ────────────────────────────────────────────────
+ * Each top-level screen is built once and kept alive as a hidden child of the
+ * screen object.  Navigating back only swaps visibility and restores the
+ * widget/state block, so no rebuild and no glass re-bake is needed.  Any
+ * non-navigation rebuild (a state change) throws the cached views away, so a
+ * page can never show stale data. */
+#define PAGE_CACHE_SLOTS 16
+
+typedef struct {
+    bool valid;
+    lv_obj_t *root;
+    Ui ui;
+    lv_obj_t *clock, *controller, *wifi, *bt, *batt, *battpct, *vol,
+             *volpct, *toast, *focus;
+} PageCache;
+static PageCache g_page_cache[PAGE_CACHE_SLOTS];
+static lv_obj_t *g_cur_root;
+
+static void page_cache_save(App *app)
+{
+    int s = (int)app->screen;
+    if (s < 0 || s >= PAGE_CACHE_SLOTS || !app->ui.root) return;
+    PageCache *p = &g_page_cache[s];
+    p->valid = true;
+    p->root = app->ui.root;
+    p->ui = app->ui;
+    p->clock = g_clock_label;
+    p->controller = g_controller_icon;
+    p->wifi = g_wifi_label;
+    p->bt = g_bt_label;
+    p->batt = g_battery_label;
+    p->battpct = g_battery_percent;
+    p->vol = g_volume_label;
+    p->volpct = g_volume_percent;
+    p->toast = g_toast_obj;
+    p->focus = g_focus_obj;
+}
+
+static void page_cache_restore(App *app, PageCache *p)
+{
+    app->ui = p->ui;
+    g_clock_label = p->clock;
+    g_controller_icon = p->controller;
+    g_wifi_label = p->wifi;
+    g_bt_label = p->bt;
+    g_battery_label = p->batt;
+    g_battery_percent = p->battpct;
+    g_volume_label = p->vol;
+    g_volume_percent = p->volpct;
+    g_toast_obj = p->toast;
+    g_focus_obj = p->focus;
+    lv_obj_clear_flag(p->root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(p->root);
+    g_cur_root = p->root;
+    if (app->screen == SCREEN_HOME) ui_glass_home_resume(app);
+}
+
+bool ui_page_cached(int screen)
+{
+    return screen >= 0 && screen < PAGE_CACHE_SLOTS &&
+           g_page_cache[screen].valid && g_page_cache[screen].root &&
+           lv_obj_is_valid(g_page_cache[screen].root);
+}
+
+static void page_cache_drop_all(void);
+
+static void page_cache_drop_screen(int s)
+{
+    if (s < 0 || s >= PAGE_CACHE_SLOTS) return;
+    PageCache *p = &g_page_cache[s];
+    if (p->valid && p->root && lv_obj_is_valid(p->root)) {
+        if (g_cur_root == p->root) {
+            g_focus_obj = NULL;
+            g_cur_root = NULL;
+        }
+        lv_obj_delete(p->root);
+    }
+    memset(p, 0, sizeof(*p));
+}
+
+void ui_invalidate_all(void)
+{
+    page_cache_drop_all();
+}
+
+static void page_cache_drop_all(void)
+{
+    g_focus_obj = NULL;
+    for (int i = 0; i < PAGE_CACHE_SLOTS; i++) {
+        PageCache *p = &g_page_cache[i];
+        if (p->valid && p->root && lv_obj_is_valid(p->root))
+            lv_obj_delete(p->root);
+        memset(p, 0, sizeof(*p));
+    }
+    g_cur_root = NULL;
+}
+
 /* Called on every exit from ui_build().  A page change must repaint and
  * re-upload the whole surface: the new page's glass cards are translucent at
  * their antialiased edges, so any stale pixels left by the previous page would
@@ -1871,6 +1996,17 @@ static void ui_finish_build(App *app)
     if (getenv("TAIJI_PROFILE_BUILD"))
         fprintf(stderr, "[perf] finish glass=%lldms flush=%lldms\n",
                 (long long)(t1 - t0), (long long)(t2 - t1));
+    /* Presenter glass has no per-card canvas covering old pixels, so clear
+     * the software framebuffer once after each page build.  Doing it per
+     * frame would be wasteful; page builds are the only place stale pixels
+     * from the previous page/prebuild can survive. */
+    if (app && backdrop_presenter_glass_active() && app->backend.framebuffer &&
+        app->backend.width > 0 && app->backend.height > 0) {
+        size_t bytes = (size_t)app->backend.width *
+                       (size_t)app->backend.height * 4u;
+        memset(app->backend.framebuffer, 0, bytes);
+        if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
+    }
     g_ui_building = false;
     if (!app) return;
     if (app->screen != g_last_built_screen) {
@@ -1889,6 +2025,47 @@ void ui_build(App *app)
         app->oobe_tz_scroll = lv_obj_get_scroll_y(app->ui.oobe_tz_list);
     if (app->oobe && app->ui.oobe_content)
         app->oobe_content_scroll = lv_obj_get_scroll_y(app->ui.oobe_content);
+
+    bool toast_live = app->toast_text[0] &&
+                      app->toast_until > lv_tick_get();
+    bool reuse = app->ui_reuse && !app->oobe &&
+                 app->modal == MODAL_NONE && !toast_live;
+    app->ui_reuse = false;
+    if (reuse) {
+        int s = (int)app->screen;
+        if (s >= 0 && s < PAGE_CACHE_SLOTS && g_page_cache[s].valid) {
+            /* Exactly one page root may be visible.  Tracking a single
+             * g_cur_root was not enough: a preview/build path could leave a
+             * second root visible and its text then bled over the new page. */
+            for (int i = 0; i < PAGE_CACHE_SLOTS; i++) {
+                if (i == s || !g_page_cache[i].valid) continue;
+                lv_obj_t *r = g_page_cache[i].root;
+                if (r && lv_obj_is_valid(r))
+                    lv_obj_add_flag(r, LV_OBJ_FLAG_HIDDEN);
+            }
+            page_cache_restore(app, &g_page_cache[s]);
+            g_ui_building = false;
+            /* Restoring a cached page does not rebuild it, so pixels left by
+             * the page/prebuild it replaced can survive in transparent areas.
+             * Clear the software buffer and repaint once. */
+            if (backdrop_presenter_glass_active() && app->backend.framebuffer &&
+                app->backend.width > 0 && app->backend.height > 0) {
+                size_t bytes = (size_t)app->backend.width *
+                               (size_t)app->backend.height * 4u;
+                memset(app->backend.framebuffer, 0, bytes);
+            }
+            if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
+            backend_request_full_redraw(&app->backend);
+            /* The cached page's glass canvases were already rendered when it
+             * was built.  Running a synchronous live-glass pass here blocked
+             * input for every focus step, which is what made the frame trail
+             * the selection. */
+            if (app->toast_text[0] && app->toast_until > lv_tick_get())
+                ui_toast(app, app->toast_text);
+            return;
+        }
+    }
+
     g_ui_building = true;
     int64_t p0 = lv_tick_get();
     if (app->ui.modal) {
@@ -1905,7 +2082,21 @@ void ui_build(App *app)
     g_focus_obj = NULL;
     g_bar.set = false;
     lv_obj_t *scr = lv_screen_active();
-    lv_obj_clean(scr);
+    if (!reuse) {
+        /* A state change rebuilds this page.  Other pages stay cached; global
+         * changes (theme, resolution, library) call ui_invalidate_all(). */
+        page_cache_drop_screen((int)app->screen);
+    } else {
+        /* Navigating to a page that was never built: hide every cached root,
+         * then build the new one as the only visible page. */
+        for (int i = 0; i < PAGE_CACHE_SLOTS; i++) {
+            if (!g_page_cache[i].valid) continue;
+            lv_obj_t *r = g_page_cache[i].root;
+            if (r && lv_obj_is_valid(r))
+                lv_obj_add_flag(r, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    ui_glass_home_preview_reset();
     g_sx = 1.0f;
     g_sy = 1.0f;
     app->ui = (Ui){0};
@@ -2027,6 +2218,8 @@ void ui_build(App *app)
     if (app->toast_text[0] && app->toast_until > lv_tick_get()) {
         ui_toast(app, app->toast_text);
     }
+    g_cur_root = app->ui.root;
+    if (app->modal == MODAL_NONE) page_cache_save(app);
     ui_finish_build(app);
 }
 
@@ -2303,7 +2496,7 @@ void ui_update_nav_focus(App *app)
         }
     }
     if (target >= 0 && target < app->ui.nav_count && app->ui.nav_items[target])
-        lv_obj_scroll_to_view(app->ui.nav_items[target], LV_ANIM_OFF);
+        lv_obj_scroll_to_view(app->ui.nav_items[target], LV_ANIM_ON);
 }
 
 void ui_update_app_badge(App *app)
@@ -2419,6 +2612,7 @@ static bool focus_obj_visible_in_clip(lv_obj_t *o)
 
 void ui_tick(App *app)
 {
+    backdrop_push_glass();
     {
         static uint32_t last_status;
         if (lv_tick_get() - last_status > 1000) {
@@ -2649,6 +2843,11 @@ static bool modal_has_text(lv_obj_t *o)
 
 void ui_build_modal(App *app)
 {
+    /* Mark the whole modal construction, including the outer panel created
+     * below, so its glass keeps a real canvas.  Presenter glass samples the
+     * wallpaper, not the page behind, so a presenter-drawn modal panel would
+     * let the page content show through/over it. */
+    backdrop_set_modal_build(true);
     /* A modal owns the screen: remember which page widget had the ring so it
      * can be restored when the dialog is dismissed. */
     if (app->ui.modal == NULL) g_modal_return_focus = g_focus_obj;
@@ -2713,6 +2912,7 @@ void ui_build_modal(App *app)
         app->ui.modal = NULL;
         app->ui.modal_panel = NULL;
         app->modal = MODAL_NONE;
+        backdrop_set_modal_build(false);
         return;
     }
     g_sx = 1.0f;
@@ -2726,6 +2926,7 @@ void ui_build_modal(App *app)
     ui_glassify_pending();
     backdrop_live_flush();
     if (app->modal != MODAL_CONTROL) ui_fade_in_modal(app);
+    backdrop_set_modal_build(false);
 }
 
 void ui_refresh_modal(App *app)
@@ -2742,13 +2943,23 @@ void ui_refresh_modal(App *app)
         lv_anim_del(app->ui.modal_anim_target, NULL);
         app->ui.modal_anim_target = NULL;
     }
+    /* Drop the presenter ring before the old rows are freed.  Otherwise the
+     * ring keeps drawing the deleted row's rect for a frame, which looks like
+     * a blue selection flash during a modal scroll. */
+    ui_focus_clear();
     lv_obj_t *old = app->ui.modal_panel;
     app->ui.modal_panel = NULL;
     app->ui.modal_scroll = NULL;
     lv_obj_del(old);
     g_sx = 1.0f;
     g_sy = 1.0f;
+    /* Scrolling a modal rebuilds its panel through this path, outside
+     * ui_build_modal().  Mark it as a modal build too, or the recreated
+     * surfaces fall back to presenter glass and the page behind shows over
+     * the dialog. */
+    backdrop_set_modal_build(true);
     ui_build_modal_body(app);
+    backdrop_set_modal_build(false);
     g_sx = 1.0f;
     g_sy = 1.0f;
     modal_fonts_end();

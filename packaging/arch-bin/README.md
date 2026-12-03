@@ -26,7 +26,7 @@ cannot be reused.
 ## Runtime ABI
 
 The current payload is built against Debian bookworm glibc 2.36
-(maximum symbol version GLIBC_2.34) and SDL2 `libSDL2-2.0.so.0`.
+(maximum symbol version GLIBC_2.34) and SDL3 `libSDL3.so.0`.
 Arch Linux ARM rolling is expected to satisfy this, but verify on the target.
 
 ## Installed layout
@@ -38,8 +38,8 @@ The same layout as the source package:
 /usr/libexec/taiji/
 /usr/share/taiji/
 /usr/share/sddm/themes/taiji/
-/usr/share/wayland-sessions/taiji-wayland.desktop
-/usr/share/xsessions/taiji-x11.desktop
+/usr/share/wayland-sessions/taiji-compositor.desktop
+/usr/bin/taiji-compositor
 /etc/sddm.conf.d/taiji.conf
 /usr/lib/systemd/user/taiji-hotkeyd.service
 /usr/lib/udev/rules.d/99-taiji-input.rules

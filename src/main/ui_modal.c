@@ -8,7 +8,14 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
+
+static lv_obj_t *g_ch_rows[64];
+static lv_obj_t *g_ch_dots[64];
+static int g_ch_first;
+static int g_ch_built;
+static int g_ch_total;
 
 typedef struct {
     App *app;
@@ -671,6 +678,11 @@ void ui_build_modal_choice(App *app)
     }
     int first = scroll ? 0 : start_index;
     int last = scroll ? n : start_index + visible;
+    g_ch_first = first;
+    g_ch_built = last - first;
+    if (g_ch_built > 64) g_ch_built = 64;
+    g_ch_total = n;
+    for (int k = 0; k < 64; k++) { g_ch_rows[k] = NULL; g_ch_dots[k] = NULL; }
     lv_obj_t *focus_row = NULL;
     for (int i = first; i < last && i < n; i++) {
         bool sel = i == app->choice_focus;
@@ -743,10 +755,8 @@ void ui_build_modal_choice(App *app)
         if (i == current && app->choice_purpose != CHOICE_OPEN_WITH) {
             ui_label_center(row, LV_SYMBOL_OK, FONT_SM, PAL.success,
                             498, 14, 24, 20);
-        } else if (sel && app->choice_purpose != CHOICE_OPEN_WITH) {
-            lv_obj_t *dot = ui_rect(row, 500, 14, 20, 20, 10, PAL.accent);
-            lv_obj_set_style_bg_opa(dot, 230, 0);
         }
+        if (i - first >= 0 && i - first < 64) g_ch_rows[i - first] = row;
         ModalCtx *ctx = xmalloc(sizeof(*ctx));
         ctx->app = app;
         ctx->index = i;
@@ -758,7 +768,7 @@ void ui_build_modal_choice(App *app)
     }
     if (scroll && focus_row) {
         lv_obj_update_layout(scroll);
-        lv_obj_scroll_to_view(focus_row, LV_ANIM_OFF);
+        lv_obj_scroll_to_view(focus_row, LV_ANIM_ON);
     }
     if (focus_row) ui_focus_rainbow_animate(focus_row);
     const char *hint;
@@ -897,9 +907,9 @@ void ui_build_modal_menu(App *app)
         int view_h = lv_obj_get_height(list);
         int sy = (int)lv_obj_get_scroll_y(list);
         if (row_y < sy)
-            lv_obj_scroll_to_y(list, row_y, LV_ANIM_OFF);
+            lv_obj_scroll_to_y(list, row_y, LV_ANIM_ON);
         else if (row_y + row_h > sy + view_h)
-            lv_obj_scroll_to_y(list, row_y + row_h - view_h, LV_ANIM_OFF);
+            lv_obj_scroll_to_y(list, row_y + row_h - view_h, LV_ANIM_ON);
         ui_focus_rainbow_animate(focus_row);
     }
     char hint[128];
@@ -967,7 +977,7 @@ void ui_build_modal_roots(App *app)
         }
         if (roots_focus_row) {
             lv_obj_update_layout(list);
-            lv_obj_scroll_to_view(roots_focus_row, LV_ANIM_OFF);
+            lv_obj_scroll_to_view(roots_focus_row, LV_ANIM_ON);
             ui_focus_rainbow_animate(roots_focus_row);
         }
     }
@@ -1440,4 +1450,32 @@ void ui_oobe_date_focus_update(App *app)
                 lv_color_hex(sel ? PAL.text : PAL.text2), 0);
         if (sel) ui_focus_rainbow_animate(box);
     }
+}
+
+
+/* Move the choice focus without rebuilding the dialog.  Handles the normal
+ * (non-scrolling) list; long core lists still fall back to a rebuild. */
+void ui_choice_focus_update(App *app)
+{
+    if (!app) return;
+    int idx = app->choice_focus;
+    if (app->choice_purpose == CHOICE_CORE ||
+        idx < g_ch_first || idx >= g_ch_first + g_ch_built) {
+        ui_refresh_modal(app);
+        return;
+    }
+    lv_obj_t *focus = NULL;
+    for (int k = 0; k < g_ch_built; k++) {
+        lv_obj_t *row = g_ch_rows[k];
+        if (!row || !lv_obj_is_valid(row)) continue;
+        bool sel = (g_ch_first + k) == idx;
+        modal_glass_fill(row, sel, false);
+        if (g_ch_dots[k]) {
+            if (sel) lv_obj_clear_flag(g_ch_dots[k], LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_add_flag(g_ch_dots[k], LV_OBJ_FLAG_HIDDEN);
+        }
+        if (sel) { ui_set_focus_ring(row, true, PAL.accent); focus = row; }
+        else ui_set_focus_ring(row, false, PAL.accent);
+    }
+    if (focus) ui_scroll_into_view(focus, false);
 }

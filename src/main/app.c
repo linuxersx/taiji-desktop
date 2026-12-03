@@ -125,8 +125,14 @@ static void app_capture_self_preview(void)
     }
 }
 
+static uint32_t g_last_input_ms;
+
 static void on_backend_input(void *userdata, InputAction action, const char *text)
 {
+    if (action != IN_NONE) {
+        g_last_input_ms = lv_tick_get();
+        ui_glass_home_note_activity();
+    }
     app_input((App *)userdata, action, text);
 }
 
@@ -472,6 +478,7 @@ static void app_apply_theme_style(App *app)
 {
     app->active_theme = app_theme_preset(app);
     theme_set_preset(app->active_theme);
+    ui_invalidate_all();
     if (app->config.layout_name[0])
         theme_apply_layout(app->config.layout_name);
 }
@@ -556,6 +563,7 @@ static bool g_side_preview_active;
 
 void app_goto_screen(App *app, Screen screen)
 {
+    app->side_nav = false;
     if (app->modal != MODAL_NONE) {
         app->modal = MODAL_NONE;
         ui_set_input_active(false);
@@ -622,6 +630,9 @@ void app_goto_screen(App *app, Screen screen)
         app->settings_row = 0;
         app->settings_page = 0;
     }
+    /* This rebuild is a navigation, not a data change: the target page's
+     * cached view can be shown as-is. */
+    app->ui_reuse = true;
     app_rebuild(app);
 }
 
@@ -1206,7 +1217,7 @@ static void app_set_ui_suspended_ex(App *app, bool suspended, bool rebuild)
             SDL_RestoreWindow(app->backend.window);
             SDL_RaiseWindow(app->backend.window);
         }
-        SDL_ShowCursor(SDL_ENABLE);
+        SDL_ShowCursor();
         backend_refresh_size(&app->backend);
         app->backend.resized = false;
         if (rebuild) app_rebuild(app);
@@ -4425,6 +4436,7 @@ static void app_desktop_scan_poll(App *app)
         return;
     }
     app_filter_apps(app);
+    ui_invalidate_all();
     if (app->screen == SCREEN_APPS && app->modal == MODAL_NONE) {
         if (app->app_focus >= app->app_filter_count)
             app->app_focus = app->app_filter_count > 0 ?
@@ -4464,6 +4476,7 @@ static void app_scan_poll(App *app)
         ui_close_modal_visual(app);
     }
     clamp_after_scan(app);
+    ui_invalidate_all();
     app_rebuild(app);
     char msg[256];
     snprintf(msg, sizeof(msg), "%s / %d 个平台 / %d 个游戏",
@@ -4994,6 +5007,58 @@ static void control_volume_pane_input(App *app, InputAction action)
     }
 }
 
+static lv_timer_t *g_control_refresh_timer;
+static App *g_control_refresh_app;
+
+static void control_refresh_timer_cb(lv_timer_t *t)
+{
+    g_control_refresh_timer = NULL;
+    lv_timer_delete(t);
+    App *app = g_control_refresh_app;
+    g_control_refresh_app = NULL;
+    if (app && app->modal == MODAL_CONTROL) ui_refresh_control_modal(app);
+}
+
+/* Coalesce a burst of row moves into one panel rebuild.  Holding UP/DOWN no
+ * longer queues one full control-centre rebuild per repeat tick. */
+static void control_refresh_soon(App *app)
+{
+    g_control_refresh_app = app;
+    if (!g_control_refresh_timer)
+        g_control_refresh_timer =
+            lv_timer_create(control_refresh_timer_cb, 80, NULL);
+    else
+        lv_timer_reset(g_control_refresh_timer);
+    if (g_control_refresh_timer)
+        lv_timer_set_repeat_count(g_control_refresh_timer, 1);
+}
+
+static lv_timer_t *g_modal_refresh_timer;
+static App *g_modal_refresh_app;
+
+static void modal_refresh_timer_cb(lv_timer_t *t)
+{
+    g_modal_refresh_timer = NULL;
+    lv_timer_delete(t);
+    App *app = g_modal_refresh_app;
+    g_modal_refresh_app = NULL;
+    if (app && app->modal != MODAL_NONE) ui_refresh_modal(app);
+}
+
+/* A choice list rebuilds its whole panel; coalesce a held direction burst
+ * into one rebuild when it stops instead of one per key repeat. */
+static void modal_refresh_soon(App *app)
+{
+    g_modal_refresh_app = app;
+    if (!g_modal_refresh_timer)
+        g_modal_refresh_timer =
+            lv_timer_create(modal_refresh_timer_cb, 90, NULL);
+    else
+        lv_timer_reset(g_modal_refresh_timer);
+    if (g_modal_refresh_timer)
+        lv_timer_set_repeat_count(g_modal_refresh_timer, 1);
+}
+
 static void modal_input(App *app, InputAction action, const char *text)
 {
     if (action == IN_FULLSCREEN) { backend_toggle_fullscreen(&app->backend); return; }
@@ -5356,7 +5421,8 @@ static void modal_input(App *app, InputAction action, const char *text)
                         app->control_focus++;
                     }
                 }
-                ui_refresh_control_modal(app);
+                if (app->control_col == 0) control_refresh_soon(app);
+                else ui_refresh_control_modal(app);
             }
             else if (action == IN_CONFIRM || action == IN_A) app_control_activate(app);
             else if (action == IN_X) {
@@ -5454,8 +5520,8 @@ static void modal_input(App *app, InputAction action, const char *text)
             }
             return;
         }
-        if (action == IN_UP) { app->choice_focus = (app->choice_focus - 1 + n) % n; ui_refresh_modal(app); }
-        else if (action == IN_DOWN) { app->choice_focus = (app->choice_focus + 1) % n; ui_refresh_modal(app); }
+        if (action == IN_UP) { app->choice_focus = (app->choice_focus - 1 + n) % n; ui_choice_focus_update(app); }
+        else if (action == IN_DOWN) { app->choice_focus = (app->choice_focus + 1) % n; ui_choice_focus_update(app); }
         else if (action == IN_CONFIRM) app_do_choice(app, app->choice_focus, values[app->choice_focus]);
         else if (action == IN_CANCEL) {
             if (app->choice_purpose == CHOICE_CORE && app->core_picker_all)
@@ -5517,9 +5583,9 @@ static void modal_input(App *app, InputAction action, const char *text)
     }
     if (app->modal == MODAL_HELP) {
         if (action == IN_UP && app->ui.modal_scroll)
-            lv_obj_scroll_by(app->ui.modal_scroll, 0, 40, LV_ANIM_OFF);
+            lv_obj_scroll_by(app->ui.modal_scroll, 0, 40, LV_ANIM_ON);
         else if (action == IN_DOWN && app->ui.modal_scroll)
-            lv_obj_scroll_by(app->ui.modal_scroll, 0, -40, LV_ANIM_OFF);
+            lv_obj_scroll_by(app->ui.modal_scroll, 0, -40, LV_ANIM_ON);
         else if (action == IN_CANCEL || action == IN_CONFIRM)
             app_close_modal(app);
         return;
@@ -5745,6 +5811,67 @@ static void side_preview_schedule(App *app, int idx)
         lv_timer_set_repeat_count(g_side_preview_timer, 1);
 }
 
+/* Live preview: moving the main-menu highlight shows the target page itself.
+ * Cached pages swap instantly; a page not seen yet is built once. */
+static void preview_side_page(App *app, int index)
+{
+    int sides = ui_glass_home_side_count();
+    if (!app || sides <= 0) return;
+    index = (index % sides + sides) % sides;
+    int target = ui_glass_home_side_screen(index);
+    if (target < 0) return;
+    if (target == (int)app->screen) {
+        app->desk_side = index;
+        app->desk_on_side = true;
+        app->menu_bar_focus = true;
+        app->side_nav = true;
+        ui_glass_home_side_focus(index);
+        return;
+    }
+    g_side_preview_active = true;
+    app_goto_screen(app, (Screen)target);
+    g_side_preview_active = false;
+    /* app_goto_screen resets per-page focus; keep the menu in preview mode so
+     * the next UP/DOWN continues walking the menu instead of the content. */
+    app->desk_side = index;
+    app->desk_on_side = true;
+    app->menu_bar_focus = true;
+    app->side_nav = true;
+    ui_glass_home_side_focus(index);
+    g_last_input_ms = lv_tick_get();
+}
+
+/* Warm the page cache while the desktop is idle, one page per tick.  The
+ * temporary build and the return to Home both run inside this callback, so no
+ * frame shows the intermediate page and the first hover is instant. */
+static void prebuild_cb(lv_timer_t *t)
+{
+    App *app = lv_timer_get_user_data(t);
+    if (!app || app->oobe || app->modal != MODAL_NONE) return;
+    if (app->screen != SCREEN_HOME || app->desk_on_side || app->menu_bar_focus)
+        return;
+    if (lv_tick_get() - g_last_input_ms < 1600) return;
+    int sides = ui_glass_home_side_count();
+    for (int i = 1; i < sides; i++) {
+        int target = ui_glass_home_side_screen(i);
+        if (target < 0 || ui_page_cached(target)) continue;
+        int saved_side = app->desk_side;
+        int saved_focus = app->home_focus;
+        bool saved_home = app->desk_home;
+        g_side_preview_active = true;
+        app_goto_screen(app, (Screen)target);
+        app_goto_screen(app, SCREEN_HOME);
+        g_side_preview_active = false;
+        app->desk_side = saved_side;
+        app->home_focus = saved_focus;
+        app->desk_home = saved_home;
+        app->desk_on_side = false;
+        app->menu_bar_focus = false;
+        g_last_input_ms = lv_tick_get();
+        return;
+    }
+}
+
 static void input_home(App *app, InputAction action)
 {
     UiLayout *L = &app->layout;
@@ -5780,13 +5907,9 @@ static void input_home(App *app, InputAction action)
 
     if (app->desk_on_side) {
         if (action == IN_UP || action == IN_DOWN) {
-            app->desk_side = (app->desk_side + (action == IN_UP ? sides - 1 : 1)) % sides;
+            int next = (app->desk_side + (action == IN_UP ? sides - 1 : 1)) % sides;
+            preview_side_page(app, next);
             audio_play(SND_NAV);
-            /* Highlight moves now; the page preview follows after the user
-             * stops tapping instead of blocking every step on a full rebuild. */
-            ui_glass_home_side_focus(app->desk_side);
-            side_preview_schedule(app, app->desk_side);
-            app->menu_bar_focus = true;
             return;
         }
         if (action == IN_RIGHT) {
@@ -6112,16 +6235,12 @@ static void input_apps(App *app, InputAction action)
             app->app_focus_want = up;
             ui_update_apps(app);
             if (app->ui.app_cards[up]) ui_scroll_into_view(app->ui.app_cards[up], false);
-            lv_refr_now(NULL);
-            backend_present(&app->backend);
             audio_play(SND_NAV);
             return;
         }
         if (app->app_focus < cols) {
-            app->app_on_categories = true;
-            app->app_cat_focus = apps_category_index(app->app_cat);
-            app_rebuild(app);
-            audio_play(SND_NAV);
+            /* The focus frame stays in the app grid; categories are switched
+             * with LB/RB or touch, not by moving the ring onto the chip bar. */
             return;
         }
         app->app_focus -= cols;
@@ -6145,8 +6264,6 @@ static void input_apps(App *app, InputAction action)
             app->app_focus_want = down;
             ui_update_apps(app);
             if (app->ui.app_cards[down]) ui_scroll_into_view(app->ui.app_cards[down], false);
-            lv_refr_now(NULL);
-            backend_present(&app->backend);
             audio_play(SND_NAV);
             return;
         }
@@ -6169,6 +6286,9 @@ static void input_apps(App *app, InputAction action)
         return;
     } else if (action == IN_CANCEL || action == IN_B) {
         audio_play(SND_BACK);
+        /* Back from the app library returns to the desktop instead of doing
+         * nothing, so the page is not a navigation dead end. */
+        app_goto_screen(app, SCREEN_HOME);
         return;
     } else if (action == IN_START) {
         app->modal = MODAL_MENU;
@@ -6748,29 +6868,37 @@ void app_input(App *app, InputAction action, const char *text)
         audio_play(SND_NAV);
         return;
     }
+    /* While previewing pages, UP/DOWN always walks the main menu even if a
+     * page build or content handler cleared menu_bar_focus. */
+    if (app->side_nav && app->modal == MODAL_NONE &&
+        app->screen != SCREEN_HOME &&
+        (action == IN_UP || action == IN_DOWN)) {
+        int sides = ui_glass_home_side_count();
+        int next = (app->desk_side + (action == IN_UP ? sides - 1 : 1)) % sides;
+        preview_side_page(app, next);
+        audio_play(SND_NAV);
+        return;
+    }
     /* Main-menu focus: any page can hand the focus back to the left menu with
      * LEFT at the content's left edge, then UP/DOWN walks the menu. */
     if (app->menu_bar_focus && app->screen != SCREEN_HOME) {
         if (action == IN_UP || action == IN_DOWN) {
             int sides = ui_glass_home_side_count();
-            app->desk_side = (app->desk_side + (action == IN_UP ? sides - 1 : 1)) % sides;
-            app->desk_on_side = true;
+            int next = (app->desk_side + (action == IN_UP ? sides - 1 : 1)) % sides;
+            preview_side_page(app, next);
             audio_play(SND_NAV);
-            ui_glass_home_side_focus(app->desk_side);
-            side_preview_schedule(app, app->desk_side);
-            /* Stay in the menu while previewing: UP/DOWN keeps switching
-             * pages, RIGHT or A enters the page content. */
-            app->menu_bar_focus = true;
             return;
         }
         if (action == IN_RIGHT) {
             side_preview_cancel();
+            app->side_nav = false;
             app->menu_bar_focus = false;
             audio_play(SND_NAV);
             app_enter_content(app);
             return;
         } else if (action == IN_CONFIRM || action == IN_A) {
             side_preview_cancel();
+            app->side_nav = false;
             app->menu_bar_focus = false;
             audio_play(SND_ENTER);
             /* Selecting a page from the main menu enters its second level
@@ -6781,6 +6909,7 @@ void app_input(App *app, InputAction action, const char *text)
             return;
         } else if (action == IN_CANCEL || action == IN_B) {
             side_preview_cancel();
+            app->side_nav = false;
             app->menu_bar_focus = false;
             audio_play(SND_BACK);
             return;
@@ -6879,6 +7008,7 @@ static void app_test_tokens(App *app, const char *tokens)
                 app_open_choice(app, CHOICE_TIMEZONE, "选择时区");
             else if (strcmp(tok, "settings") == 0) app_goto_screen(app, SCREEN_SETTINGS);
             else if (strcmp(tok, "favorites") == 0) app_goto_screen(app, SCREEN_FAVORITES);
+            else if (strcmp(tok, "home") == 0) app_goto_screen(app, SCREEN_HOME);
         }
         free(copy);
     }
@@ -6991,8 +7121,8 @@ static void scroll_probe_tick(lv_timer_t *t)
         int bot = lv_obj_get_scroll_bottom(o);
         /* Alternate by a few px so every tick emits LV_EVENT_SCROLL and the
          * auto-hiding hint stays on screen for grim. */
-        if (bot > 0) lv_obj_scroll_by(o, 0, -(bot > 8 ? 8 : bot), LV_ANIM_OFF);
-        else lv_obj_scroll_by(o, 0, 8, LV_ANIM_OFF);
+        if (bot > 0) lv_obj_scroll_by(o, 0, -(bot > 8 ? 8 : bot), LV_ANIM_ON);
+        else lv_obj_scroll_by(o, 0, 8, LV_ANIM_ON);
         if (ticks < 3)
             fprintf(stderr, "[scrollprobe] tick=%d y=%d range=%d\n", ticks,
                     lv_obj_get_scroll_top(o),
@@ -7046,7 +7176,7 @@ void app_run(App *app)
     const char *kiosk_env = getenv("TAIJI_KIOSK");
     const char *fs_env = getenv("TAIJI_FULLSCREEN");
     if ((kiosk_env && *kiosk_env == '1') || (fs_env && *fs_env == '1')) {
-        SDL_SetWindowFullscreen(app->backend.window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+        SDL_SetWindowFullscreen(app->backend.window, SDL_WINDOW_FULLSCREEN);
         app->backend.fullscreen = true;
         if (kiosk_env && *kiosk_env == '1') {
             SDL_SetWindowBordered(app->backend.window, SDL_FALSE);
@@ -7067,7 +7197,7 @@ void app_run(App *app)
             }
         }
     }
-    SDL_ShowCursor(SDL_ENABLE);
+    SDL_ShowCursor();
     backend_refresh_size(&app->backend);
     app->backend.resized = false;
 
@@ -7160,6 +7290,8 @@ void app_run(App *app)
     }
     if (getenv("TGD_TEST_CYCLE"))
         lv_timer_create(tgd_cycle_cb, 3000, app);
+    if (!getenv("TAIJI_NO_PREBUILD"))
+        lv_timer_create(prebuild_cb, 700, app);
     if (app->exit_code == 0) app->backend.running = true;
     const char *shot_path = getenv("TAIJI_SCREENSHOT");
     uint32_t shot_start = lv_tick_get();
@@ -7523,7 +7655,10 @@ void app_run(App *app)
              * at 1280x720 and then back at 1920x1080 made it visibly shrink
              * toward the top-left during launch.  Defer the rebuild until
              * the UI is resumed. */
-            if (!app->ui_suspended) app_rebuild(app);
+            if (!app->ui_suspended) {
+                ui_invalidate_all();
+                app_rebuild(app);
+            }
         }
 
         if (app->modal == MODAL_MAPPING) {
@@ -7580,18 +7715,18 @@ void app_run(App *app)
             int wx = cx, wy = cy;
             SDL_Event ev;
             SDL_zero(ev);
-            ev.type = SDL_MOUSEMOTION;
-            ev.motion.x = wx; ev.motion.y = wy;
+            ev.type = SDL_EVENT_MOUSE_MOTION;
+            ev.motion.x = (float)wx; ev.motion.y = (float)wy;
             SDL_PushEvent(&ev);
             SDL_zero(ev);
-            ev.type = SDL_MOUSEBUTTONDOWN;
-            ev.button.x = wx; ev.button.y = wy; ev.button.button = SDL_BUTTON_LEFT;
-            ev.button.state = SDL_PRESSED; ev.button.clicks = 1;
+            ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+            ev.button.x = (float)wx; ev.button.y = (float)wy; ev.button.button = SDL_BUTTON_LEFT;
+            ev.button.clicks = 1;
             SDL_PushEvent(&ev);
             SDL_zero(ev);
-            ev.type = SDL_MOUSEBUTTONUP;
-            ev.button.x = wx; ev.button.y = wy; ev.button.button = SDL_BUTTON_LEFT;
-            ev.button.state = SDL_RELEASED; ev.button.clicks = 1;
+            ev.type = SDL_EVENT_MOUSE_BUTTON_UP;
+            ev.button.x = (float)wx; ev.button.y = (float)wy; ev.button.button = SDL_BUTTON_LEFT;
+            ev.button.clicks = 1;
             SDL_PushEvent(&ev);
             status_click_done = true;
         }
@@ -7614,18 +7749,18 @@ void app_run(App *app)
             int wx = cx, wy = cy;
             SDL_Event ev;
             SDL_zero(ev);
-            ev.type = SDL_MOUSEMOTION;
-            ev.motion.x = wx; ev.motion.y = wy;
+            ev.type = SDL_EVENT_MOUSE_MOTION;
+            ev.motion.x = (float)wx; ev.motion.y = (float)wy;
             SDL_PushEvent(&ev);
             SDL_zero(ev);
-            ev.type = SDL_MOUSEBUTTONDOWN;
-            ev.button.x = wx; ev.button.y = wy; ev.button.button = SDL_BUTTON_LEFT;
-            ev.button.state = SDL_PRESSED; ev.button.clicks = 1;
+            ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+            ev.button.x = (float)wx; ev.button.y = (float)wy; ev.button.button = SDL_BUTTON_LEFT;
+            ev.button.clicks = 1;
             SDL_PushEvent(&ev);
             SDL_zero(ev);
-            ev.type = SDL_MOUSEBUTTONUP;
-            ev.button.x = wx; ev.button.y = wy; ev.button.button = SDL_BUTTON_LEFT;
-            ev.button.state = SDL_RELEASED; ev.button.clicks = 1;
+            ev.type = SDL_EVENT_MOUSE_BUTTON_UP;
+            ev.button.x = (float)wx; ev.button.y = (float)wy; ev.button.button = SDL_BUTTON_LEFT;
+            ev.button.clicks = 1;
             SDL_PushEvent(&ev);
             volume_click_done = true;
         }
@@ -7685,6 +7820,9 @@ void app_run(App *app)
             if (!app->ui_suspended) {
             lv_refr_now(NULL);
             ui_tick(app);
+            /* Presenter glass removes the per-card canvases, so LVGL clears
+             * transparent panels in place.  Upload the whole framebuffer to
+             * make sure those cleared areas replace the previous texture. */
             backend_present(&app->backend);
             if (getenv("TAIJI_OVERVIEW_DEBUG") && ui_overview_paging_active()) {
                 /* Temporary paging frame trace (TAIJI_OVERVIEW_DEBUG only). */

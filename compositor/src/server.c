@@ -423,6 +423,7 @@ bool taiji_server_init(struct taiji_server *server,
 	if (background != NULL) {
 		wlr_scene_node_set_position(&background->node, 0, 0);
 	}
+	taiji_wallpaper_init(server);
 
 	taiji_xdg_shell_init(server);
 	server->layer_shell = wlr_layer_shell_v1_create(server->wl_display, 4);
