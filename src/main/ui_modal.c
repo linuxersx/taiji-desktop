@@ -42,24 +42,9 @@ static void modal_glass_fill(lv_obj_t *o, bool focused, bool pill)
     if (!o) return;
     int r = pill ? lv_obj_get_height(o) / 2
                  : ui_scale_x(modal_glass_radius());
-    lv_obj_t *parent = lv_obj_get_parent(o);
-    if (parent) {
-        lv_area_t a, pa;
-        lv_obj_get_coords(o, &a);
-        lv_obj_get_coords(parent, &pa);
-        int x = a.x1 - pa.x1, y = a.y1 - pa.y1;
-        int w = a.x2 - a.x1 + 1, h = a.y2 - a.y1 + 1;
-        if (w > 4 && h > 4) {
-            lv_obj_t *g = backdrop_liquid(parent, x, y, w, h, r, false);
-            if (g) {
-                lv_obj_clear_flag(g, LV_OBJ_FLAG_CLICKABLE);
-                lv_obj_move_to_index(g, lv_obj_get_index(o));
-            }
-        }
-    }
-    /* The row itself is transparent; the liquid glass sibling provides the
-     * body, so modal rows/buttons match the page material. */
-    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
+    /* Shared liquid-glass component: the sibling provides the body, while
+     * the row keeps only its text and (for focus) the presenter frame. */
+    ui_glass_attach(o, r, false);
     lv_obj_set_style_border_width(o, 0, 0);
     lv_obj_set_style_shadow_width(o, 0, 0);
     lv_obj_set_style_shadow_opa(o, 0, 0);
@@ -150,6 +135,7 @@ void ui_build_modal_search(App *app)
     lv_obj_set_style_border_opa(box, 120, 0);
     lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(box, ime_box_clicked, LV_EVENT_CLICKED, app);
+    ui_glass_attach(box, 16, false);
     char shown[300];
     if (app->search_buf[0]) modal_input_tail(shown, sizeof(shown), app->search_buf, 60);
     else snprintf(shown, sizeof(shown), "输入游戏名称...");
@@ -347,6 +333,7 @@ void ui_build_modal_text(App *app)
     lv_obj_set_style_border_opa(box, 120, 0);
     lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(box, ime_box_clicked, LV_EVENT_CLICKED, app);
+    ui_glass_attach(box, 16, false);
     char body[2100], shown[2100];
     if (app->text_purpose == TEXT_SMB_PASS) {
         size_t n = strlen(app->input_buf);
@@ -753,6 +740,7 @@ void ui_build_modal_choice(App *app)
                 lv_obj_set_style_border_color(def, lv_color_hex(PAL.border_focus), 0);
                 lv_obj_set_style_border_opa(def, 90, 0);
                 lv_obj_add_flag(def, LV_OBJ_FLAG_CLICKABLE);
+                ui_glass_attach(def, 13, false);
                 ui_label_center(def, "设为默认", FONT_XS, PAL.text2,
                                 0, 5, 76, 16);
                 ModalCtx *dctx = xmalloc(sizeof(*dctx));

@@ -89,4 +89,7 @@ lv_obj_t *backdrop_glass(lv_obj_t *parent, int x, int y, int w, int h,
 lv_obj_t *backdrop_liquid(lv_obj_t *parent, int x, int y, int w, int h,
                           int radius, bool active);
 
+/* Give an existing container the shared liquid-glass body. */
+void ui_glass_attach(lv_obj_t *o, int radius, bool active);
+
 #endif

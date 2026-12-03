@@ -203,6 +203,7 @@ static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
         selected ? PAL.accent : PAL.border), 0);
     lv_obj_set_style_border_opa(row, selected ? 150 : 55, 0);
     control_card_glow(app, row, expanded, cs * 0.8f);
+    ui_glass_attach(row, 12, false);
     lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
     RadioClickCtx *rowctx = xmalloc(sizeof(*rowctx));
     rowctx->app = app;
@@ -317,6 +318,7 @@ static void control_volume_pane(App *app, lv_obj_t *panel, int x, int y,
         lv_obj_set_style_border_width(grp, 1, 0);
         lv_obj_set_style_border_color(grp, lv_color_hex(PAL.border), 0);
         lv_obj_set_style_border_opa(grp, 52, 0);
+        ui_glass_attach(grp, 12, false);
     }
     if (in_h > 0) {
         lv_obj_t *grp = ui_rect(list, 0, in_top, w, in_h, 12, PAL.card);
@@ -324,6 +326,7 @@ static void control_volume_pane(App *app, lv_obj_t *panel, int x, int y,
         lv_obj_set_style_border_width(grp, 1, 0);
         lv_obj_set_style_border_color(grp, lv_color_hex(PAL.border), 0);
         lv_obj_set_style_border_opa(grp, 52, 0);
+        ui_glass_attach(grp, 12, false);
     }
     int cy = pad;
     lv_obj_t *focus_row = NULL;
@@ -342,6 +345,7 @@ static void control_volume_pane(App *app, lv_obj_t *panel, int x, int y,
         lv_obj_set_style_border_color(row,
             lv_color_hex(focused ? PAL.accent : PAL.border), 0);
         lv_obj_set_style_border_opa(row, focused ? 150 : 55, 0);
+        ui_glass_attach(row, 10, false);
         if (focused) {
             ui_set_focus_ring(row, true, PAL.accent);
             focus_row = row;
@@ -912,6 +916,7 @@ static void control_option_row(App *app, lv_obj_t *panel, int x, int y,
         selected ? PAL.accent : PAL.border), 0);
     lv_obj_set_style_border_opa(r, selected ? 150 : 55, 0);
     control_card_glow(app, r, false, cs * 0.8f);
+    ui_glass_attach(r, 12, false);
     lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
     SectionClickCtx *ctx = xmalloc(sizeof(*ctx));
     ctx->app = app;
@@ -1023,6 +1028,7 @@ static void draw_power_module(App *app, lv_obj_t *card, int y, int cw,
         lv_obj_set_style_border_color(btn,
             lv_color_hex(current ? PAL.accent : PAL.border), 0);
         lv_obj_set_style_border_opa(btn, current ? 235 : 160, 0);
+        ui_glass_attach(btn, pill_h / 2, false);
         lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
         if (active && app->control_col == 1 && app->control_focus == i)
             ui_set_focus_ring(btn, true, PAL.accent2);
@@ -1249,6 +1255,7 @@ void ui_build_modal_control(App *app)
         int card_h = content_h - card_y - 10;
         lv_obj_t *card = ui_rect(panel, inner, card_y, cw, card_h, 16, PAL.card);
         lv_obj_set_style_bg_opa(card, 90, 0);
+        ui_glass_attach(card, 16, false);
         if (app->control_view == STATUS_BATTERY) {
             lv_obj_set_style_pad_all(card, 0, 0);
             lv_obj_set_scroll_dir(card, LV_DIR_VER);
@@ -1652,6 +1659,7 @@ void ui_build_modal_control(App *app)
         lv_obj_set_style_border_color(fan_mode, lv_color_hex(
             app->fan.manual ? PAL.accent : PAL.border), 0);
         lv_obj_set_style_border_opa(fan_mode, 150, 0);
+        ui_glass_attach(fan_mode, 11, false);
         lv_obj_add_flag(fan_mode, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(fan_mode, fan_toggle_clicked, LV_EVENT_CLICKED, app);
         ui_label_center(fan_mode, app->fan.manual ? "手动" : "自动",
@@ -1741,6 +1749,7 @@ void ui_build_modal_control(App *app)
             }
             lv_obj_t *rst = ui_rect(card, 14, py, (right_w - 36) / 2, 22, 11, PAL.elevated);
             lv_obj_set_style_bg_opa(rst, 70, 0);
+            ui_glass_attach(rst, 11, false);
             lv_obj_add_flag(rst, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(rst, tune_restore_clicked, LV_EVENT_CLICKED, app);
             if (app->control_col == 1 && app->power_row == 4 &&
@@ -1753,6 +1762,7 @@ void ui_build_modal_control(App *app)
             lv_obj_t *freqp = ui_rect(card, 14 + (right_w - 36) / 2 + 8, py,
                                       (right_w - 36) / 2, 22, 11, PAL.elevated);
             lv_obj_set_style_bg_opa(freqp, 70, 0);
+            ui_glass_attach(freqp, 11, false);
             lv_obj_add_flag(freqp, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(freqp, freq_persist_clicked, LV_EVENT_CLICKED, app);
             if (app->control_col == 1 && app->power_row == 4 &&
@@ -1878,6 +1888,7 @@ void ui_build_modal_control(App *app)
                     lv_color_hex(n->active ? PAL.accent : PAL.border), 0);
                 lv_obj_set_style_border_opa(row, n->active ? 130 : 50, 0);
                 control_card_glow(app, row, n->active, cs * 0.65f);
+                ui_glass_attach(row, 9, false);
                 lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
                 if (app->control_col == 1 && app->control_focus == i) {
                     ui_set_focus_ring(row, true, PAL.accent);
@@ -1927,6 +1938,7 @@ void ui_build_modal_control(App *app)
                     lv_color_hex(d->connected ? PAL.accent : PAL.border), 0);
                 lv_obj_set_style_border_opa(row, d->connected ? 130 : 50, 0);
                 control_card_glow(app, row, d->connected, cs * 0.65f);
+                ui_glass_attach(row, 9, false);
                 lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
                 if (app->control_col == 1 && app->control_focus == i) {
                     ui_set_focus_ring(row, true, PAL.accent);
