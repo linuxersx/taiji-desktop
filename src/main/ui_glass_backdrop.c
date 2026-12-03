@@ -136,10 +136,10 @@ static void snapshot_capture_full(void)
     if (tmp) {
         /* Frost the frozen page enough that text underneath becomes soft
          * colour, not a legible ghost copy inside the dialog material. */
-        blur_h(tmp, px, dw, dh, 5);
-        blur_v(px, tmp, dw, dh, 5);
         blur_h(tmp, px, dw, dh, 3);
         blur_v(px, tmp, dw, dh, 3);
+        blur_h(tmp, px, dw, dh, 2);
+        blur_v(px, tmp, dw, dh, 2);
         free(tmp);
     }
     free(g_snap_px);
