@@ -1212,13 +1212,16 @@ void ui_build_modal_control(App *app)
     int ppy = ui_scale_y(py);
     int ppw = ui_scale_x(pw);
     int pph = ui_scale_y(ph);
-    int prad = ui_scale_y(ui_clamp((int)(22.0f * cs), 14, 40));
+    int prad = ui_scale_y(ui_clamp((int)(30.0f * cs), 18, 46));
     /* Low tint keeps the panel a translucent liquid-glass sheet.  The old
      * 205/255 tint mixed 80 % of the very dark theme surface into it, which
      * made the control centre look like an opaque black card. */
+    /* Match the bottom action bar: GLASS_BAR carries the bar's stronger
+     * body, top sheen and directional rim instead of the flatter panel
+     * material. */
     lv_obj_t *panel = backdrop_glass(app->ui.modal, ppx, ppy, ppw, pph,
-                                     prad, PAL.is_light ? 135 : 112,
-                                     GLASS_PANEL);
+                                     prad, PAL.is_light ? 60 : 40,
+                                     GLASS_BAR);
     lv_obj_set_style_bg_opa(panel, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(panel, 0, 0);
     lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
