@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <unistd.h>
 /*
  * Dynamic frosted-glass backdrop.
  *
@@ -180,6 +181,7 @@ static int g_surface_count;
 static bool g_live_mode;
 static bool g_gpu_ok = true;
 static bool g_gpu_live;
+static bool g_built_compositor_wallpaper;
 static bool g_presenter_glass;
 static bool g_presenter_checked;
 static bool g_modal_build;
@@ -1731,8 +1733,14 @@ void backdrop_wallpaper_rgb(int x, int y, uint8_t *r, uint8_t *g, uint8_t *b)
 
 /* ───────────────────────── build / refresh / API ───────────────────────── */
 
+bool backdrop_wallpaper_state_changed(void)
+{
+    return backdrop_compositor_wallpaper() != g_built_compositor_wallpaper;
+}
+
 void backdrop_build(int w, int h)
 {
+    g_built_compositor_wallpaper = backdrop_compositor_wallpaper();
     backdrop_invalidate_bakes();
     backdrop_destroy();
     if (w <= 0 || h <= 0) return;

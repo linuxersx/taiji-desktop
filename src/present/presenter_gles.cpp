@@ -15,6 +15,7 @@ Presenter* gpu_create_presenter_gles(void*, std::string*) { return nullptr; }
 #else
 
 #include <SDL3/SDL.h>
+#include <unistd.h>
 #include <GLES3/gl3.h>
 
 #include <algorithm>
@@ -274,6 +275,10 @@ public:
     void set_overlay_region(const uint32_t* argb, int w, int h, int stride,
                             int x, int y, int rw, int rh) override
     {
+        /* Glass UVs are normalized by the UI framebuffer size.  A fullscreen
+         * window may never emit a resize event, so keep these in sync here. */
+        w_ = w;
+        h_ = h;
         if (!argb || w <= 0 || h <= 0) return;
         if (stride <= 0) stride = w;
         bool fresh = false;

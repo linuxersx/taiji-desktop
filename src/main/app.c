@@ -7648,6 +7648,21 @@ void app_run(App *app)
             gpu_poll(&app->gpu);
             ui_update_status(app);
         }
+        {
+            /* The compositor writes its wallpaper marker a moment after the
+             * session starts.  If the UI booted before that, it built the
+             * opaque fallback; rebuild once the capability appears. */
+            static uint32_t last_wp_check;
+            static int wp_state = -1;
+            if (lv_tick_get() - last_wp_check > 500) {
+                last_wp_check = lv_tick_get();
+                if (backdrop_wallpaper_state_changed() &&
+                    app->modal == MODAL_NONE &&
+                    !app->ui_suspended && !app->oobe) {
+                    app_rebuild(app);
+                }
+            }
+        }
         if (app->backend.resized) {
             app->backend.resized = false;
             /* While a game app is in front, the compositor changes the

@@ -158,7 +158,23 @@ void taiji_wallpaper_init(struct taiji_server *server) {
 	update_marker(false);
 
 	const char *path = getenv("TGD_WALLPAPER_FILE");
+	char fallback[512];
+	if (path == NULL || *path == '\0') {
+		snprintf(fallback, sizeof(fallback),
+		         "/usr/share/taiji/assets/wallpapers/deep-space.png");
+		if (access(fallback, R_OK) == 0) path = fallback;
+	}
 	if (path == NULL || *path == '\0') return;
+	{
+		const char *rt2 = getenv("XDG_RUNTIME_DIR");
+		if (rt2 && *rt2) {
+			char pd[512], pp[512];
+			snprintf(pd, sizeof(pd), "%s/taiji", rt2);
+			snprintf(pp, sizeof(pp), "%s/wallpaper_path", pd);
+			FILE *pf = fopen(pp, "w");
+			if (pf) { fprintf(pf, "%s", path); fclose(pf); }
+		}
+	}
 	g_buffer = load_png(path);
 	if (g_buffer == NULL) return;
 

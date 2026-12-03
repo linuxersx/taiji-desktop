@@ -27,6 +27,7 @@ void backdrop_live_invalidate(void);
 void backdrop_live_track_motion(void);
 void backdrop_push_glass(void);
 bool backdrop_presenter_glass_active(void);
+bool backdrop_wallpaper_state_changed(void);
 void backdrop_set_modal_build(bool on);
 void backdrop_live_flush(void);
 void backdrop_live_reposition(void);
