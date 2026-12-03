@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app.h"
+#include "ui_glass_backdrop.h"
 #include "smb_share.h"
 #include "catalog.h"
 #include "i18n.h"
@@ -41,12 +42,25 @@ static void modal_glass_fill(lv_obj_t *o, bool focused, bool pill)
     if (!o) return;
     int r = pill ? lv_obj_get_height(o) / 2
                  : ui_scale_x(modal_glass_radius());
-    lv_obj_set_style_radius(o, r, 0);
-    lv_obj_set_style_bg_color(o, lv_color_hex(PAL.surface), 0);
-    lv_obj_set_style_bg_opa(o, PAL.is_light ? 150 : 80, 0);
-    lv_obj_set_style_border_width(o, 1, 0);
-    lv_obj_set_style_border_color(o, lv_color_hex(PAL.border), 0);
-    lv_obj_set_style_border_opa(o, PAL.is_light ? 170 : 110, 0);
+    lv_obj_t *parent = lv_obj_get_parent(o);
+    if (parent) {
+        lv_area_t a, pa;
+        lv_obj_get_coords(o, &a);
+        lv_obj_get_coords(parent, &pa);
+        int x = a.x1 - pa.x1, y = a.y1 - pa.y1;
+        int w = a.x2 - a.x1 + 1, h = a.y2 - a.y1 + 1;
+        if (w > 4 && h > 4) {
+            lv_obj_t *g = backdrop_liquid(parent, x, y, w, h, r, false);
+            if (g) {
+                lv_obj_clear_flag(g, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_move_to_index(g, lv_obj_get_index(o));
+            }
+        }
+    }
+    /* The row itself is transparent; the liquid glass sibling provides the
+     * body, so modal rows/buttons match the page material. */
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(o, 0, 0);
     lv_obj_set_style_shadow_width(o, 0, 0);
     lv_obj_set_style_shadow_opa(o, 0, 0);
     lv_obj_set_style_shadow_spread(o, 0, 0);

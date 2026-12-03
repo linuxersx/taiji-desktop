@@ -2853,15 +2853,9 @@ void ui_build_modal(App *app)
     if (app->ui.modal == NULL) g_modal_return_focus = g_focus_obj;
     g_focus_obj = NULL;
     if (app->ui.modal == NULL) {
-        if (glass_backend_active() == GLASS_BACKEND_GPU_LIQUID) {
-            /* Chrome live glass owns the page snapshot.  Modal/control-centre
-             * panels are baked material and must sample the wallpaper, not the
-             * page text underneath: drop the live snapshot before the panel is
-             * created (the next live tick recaptures it). */
-            ui_glass_snapshot_clear();
-        } else {
-            ui_glass_snapshot_begin();
-        }
+        /* Modal glass samples the page behind it so the dialog reads as a
+         * translucent sheet over the app, not over a bare wallpaper. */
+        ui_glass_snapshot_begin();
     }
     ui_close_modal_visual(app);
     UiLayout *L = &app->layout;

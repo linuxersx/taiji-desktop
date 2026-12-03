@@ -100,20 +100,46 @@ static void snapshot_capture_full(void)
         for (int x = 0; x < dw; ++x) {
             uint32_t a = s0[x * 2], b = s0[x * 2 + 1];
             uint32_t c = s1[x * 2], d = s1[x * 2 + 1];
-            uint32_t r = ((a >> 16 & 0xFF) + (b >> 16 & 0xFF) +
-                          (c >> 16 & 0xFF) + (d >> 16 & 0xFF)) / 4;
-            uint32_t g = ((a >> 8 & 0xFF) + (b >> 8 & 0xFF) +
-                          (c >> 8 & 0xFF) + (d >> 8 & 0xFF)) / 4;
-            uint32_t bl = ((a & 0xFF) + (b & 0xFF) +
+            /* The app surface is transparent, so the snapshot has no
+             * wallpaper: transparent pixels would bake to black and make
+             * modal glass a dark slab.  Composite the snapshot over the
+             * blurred wallpaper (premultiplied) so the frozen page reads as
+             * real frosted glass. */
+            uint32_t sr = ((a >> 16 & 0xFF) + (b >> 16 & 0xFF) +
+                           (c >> 16 & 0xFF) + (d >> 16 & 0xFF)) / 4;
+            uint32_t sg = ((a >> 8 & 0xFF) + (b >> 8 & 0xFF) +
+                           (c >> 8 & 0xFF) + (d >> 8 & 0xFF)) / 4;
+            uint32_t sb = ((a & 0xFF) + (b & 0xFF) +
                            (c & 0xFF) + (d & 0xFF)) / 4;
+            uint32_t sa = ((a >> 24) + (b >> 24) +
+                           (c >> 24) + (d >> 24)) / 4;
+            uint32_t wr = 32, wg = 40, wb = 60;
+            if (g_blur && BW > 0 && BH > 0) {
+                int wx = x * 2, wy = y * 2;
+                if (wx >= BW) wx = BW - 1;
+                if (wy >= BH) wy = BH - 1;
+                uint32_t w = g_blur[(size_t)wy * BW + wx];
+                wr = (w >> 16) & 0xFF; wg = (w >> 8) & 0xFF; wb = w & 0xFF;
+            }
+            uint32_t ia = 255u - sa;
+            uint32_t r = sr + (wr * ia) / 255u;
+            uint32_t g = sg + (wg * ia) / 255u;
+            uint32_t bl = sb + (wb * ia) / 255u;
+            if (r > 255) r = 255;
+            if (g > 255) g = 255;
+            if (bl > 255) bl = 255;
             out[x] = 0xFF000000u | (r << 16) | (g << 8) | bl;
         }
     }
     lv_draw_buf_destroy(db);
     uint32_t *tmp = malloc((size_t)dw * (size_t)dh * 4u);
     if (tmp) {
-        blur_h(tmp, px, dw, dh, 1);
-        blur_v(px, tmp, dw, dh, 1);
+        /* Frost the frozen page enough that text underneath becomes soft
+         * colour, not a legible ghost copy inside the dialog material. */
+        blur_h(tmp, px, dw, dh, 5);
+        blur_v(px, tmp, dw, dh, 5);
+        blur_h(tmp, px, dw, dh, 3);
+        blur_v(px, tmp, dw, dh, 3);
         free(tmp);
     }
     free(g_snap_px);
@@ -1750,7 +1776,28 @@ void backdrop_build(int w, int h)
 
     const char *kp = getenv("TGD_WALLPAPER");
     g_kind = kp && *kp ? atoi(kp) : 0;
+    char comp_wall[512];
+    comp_wall[0] = 0;
     const char *fp = getenv("TGD_WALLPAPER_FILE");
+    if (!fp || !*fp) {
+        /* Follow the compositor's actual wallpaper so app glass and the
+         * desktop background always sample the same image. */
+        const char *rt = getenv("XDG_RUNTIME_DIR");
+        if (rt && *rt) {
+            char mp[600];
+            snprintf(mp, sizeof(mp), "%s/taiji/wallpaper_path", rt);
+            FILE *mf = fopen(mp, "r");
+            if (mf) {
+                if (fgets(comp_wall, sizeof(comp_wall), mf)) {
+                    size_t n = strlen(comp_wall);
+                    while (n && (comp_wall[n - 1] == '\n' || comp_wall[n - 1] == '\r'))
+                        comp_wall[--n] = 0;
+                }
+                fclose(mf);
+            }
+        }
+        if (comp_wall[0]) fp = comp_wall;
+    }
     g_file[0] = 0;
     if (fp && *fp) {
         snprintf(g_file, sizeof(g_file), "%s", fp);
@@ -2036,7 +2083,10 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     /* Every glass surface is GPU liquid now, not just chrome.  They all
      * sample the static wallpaper (never the live page), so cards/panels can
      * skip the per-pixel CPU bake and still keep text on top crisp. */
-    s->gpu = gpu_live;
+    /* Modal/dialog glass bakes its own frosted canvas from the page
+     * snapshot; letting the presenter draw it samples only the wallpaper and
+     * leaves the page text sharp underneath the sheet. */
+    s->gpu = gpu_live && !g_modal_build;
     /* Always sample the wallpaper for the live chrome as well.  Sampling the
      * live page snapshot made the category strip pick up app icons and text
      * underneath it, and every refresh had to hide/restore the chrome.  The
@@ -2046,7 +2096,7 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     /* Every glass surface samples the static wallpaper.  A baked fallback
      * that sampled the page snapshot would move its crop with the scrolled
      * card, making the background appear to scroll. */
-    s->from_wallpaper = true;
+    s->from_wallpaper = !g_modal_build;
     s->buf = malloc((size_t)w * (size_t)h * 4u);
     if (!s->buf) {
         free(s);

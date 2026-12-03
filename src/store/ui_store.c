@@ -1776,6 +1776,32 @@ static void store_ensure_focus_visible(App *app)
     if (app->store_view_row < 0) app->store_view_row = 0;
 }
 
+/* Move the store focus without rebuilding the whole page: refresh only the
+ * row window and animate the viewport to the new row. */
+static void store_refresh_focus(App *app)
+{
+    if (!app || app->store_on_sidebar || !g_store_viewport ||
+        !g_store_rows_layer || app->store_settings || app->store_detail ||
+        g_store_row_step <= 0) {
+        app_rebuild(app);
+        return;
+    }
+    int rows = (g_store_total_cards + g_store_cols - 1) / g_store_cols;
+    if (rows < 1) rows = 1;
+    int first = app->store_view_row - STORE_SCROLL_BUFFER;
+    int last = app->store_view_row + g_store_visible_rows + STORE_SCROLL_BUFFER;
+    if (first < 0) first = 0;
+    if (last >= rows) last = rows - 1;
+    store_build_rows(first, last);
+    int target = 0;
+    if (!(g_store_hero_block > 0 && app->store_focus == 0))
+        target = g_store_hero_block + app->store_view_row * g_store_row_step;
+    g_store_programmatic_scroll = true;
+    lv_obj_scroll_to_y(g_store_viewport, target, LV_ANIM_ON);
+    g_store_scroll_y = target;
+    g_store_programmatic_scroll = false;
+}
+
 void input_store(App *app, InputAction action, const char *text)
 {
     if (app->store_task_running) {
@@ -1959,7 +1985,7 @@ void input_store(App *app, InputAction action, const char *text)
                  (app->store_focus - first) % cols < cols - 1))
                 app->store_focus++;
         }
-        app_rebuild(app);
+        store_refresh_focus(app);
         return;
     }
     if (action == IN_UP || action == IN_DOWN || action == IN_SCROLL_UP ||
@@ -1988,7 +2014,7 @@ void input_store(App *app, InputAction action, const char *text)
             }
             store_ensure_focus_visible(app);
         }
-        app_rebuild(app);
+        store_refresh_focus(app);
         return;
     }
     if (action == IN_CONFIRM || action == IN_A) {
