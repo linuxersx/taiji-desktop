@@ -33,6 +33,7 @@
 bool glass_gpu_init(void) { return false; }
 bool glass_gpu_ready(void) { return false; }
 void glass_gpu_shutdown(void) {}
+void glass_gpu_invalidate_source(void) {}
 bool glass_gpu_render(const uint32_t *src, int sw, int sh, int out_w,
                       int out_h, const GlassGpuJob *jobs, int job_count)
 {

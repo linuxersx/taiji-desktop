@@ -141,6 +141,16 @@ static void snapshot_capture_full(void)
         blur_h(tmp, px, dw, dh, 2);
         blur_v(px, tmp, dw, dh, 2);
         free(tmp);
+        /* Dialogs sit over a dimmed backdrop: without this the page text
+         * behind the sheet competes with the dialog text. */
+        for (size_t i = 0; i < (size_t)dw * (size_t)dh; ++i) {
+            uint32_t p = px[i];
+            uint32_t r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
+            r = r * 68u / 100u;
+            g = g * 68u / 100u;
+            b = b * 68u / 100u;
+            px[i] = 0xFF000000u | (r << 16) | (g << 8) | b;
+        }
     }
     free(g_snap_px);
     g_snap_px = px;
@@ -1472,6 +1482,12 @@ static void bake_surface(GlassSurface *s)
         mag = 1.04f;
         A = 6.0f;
         R = (float)h * 0.55f;
+    } else if (s->kind == GLASS_CARD) {
+        /* Raised card: a shallow bevel lens that does not fisheye the whole
+         * surface like a pill. */
+        mag = 1.03f;
+        A = 5.0f;
+        R = (float)h * 0.38f;
     } else {
         /* Cards/panels: no lens displacement.  They already sit on the
          * blurred wallpaper; skipping the normal/lens path removes four SDF
@@ -1595,7 +1611,11 @@ static void bake_surface(GlassSurface *s)
              * rim carries the only bright edge. */
             {
                 float vy = (float)y2 / (float)(h2 > 1 ? h2 - 1 : 1);
-                float vg = 1.00f - 0.04f * vy;
+                /* Cards get a stronger top-lit / bottom-shaded falloff so
+                 * the bevel reads even on a flat backdrop. */
+                float vg = s->kind == GLASS_CARD
+                               ? 1.05f - 0.14f * vy
+                               : 1.00f - 0.04f * vy;
                 cr *= vg;
                 cg *= vg;
                 cb *= vg;
@@ -1635,7 +1655,9 @@ static void bake_surface(GlassSurface *s)
 
             if (dc < 1.0f) {
                 float a = theme_style()->glass.inner_shadow * (1.0f - dc);
+                if (s->kind == GLASS_CARD) a *= 1.7f;
                 if (a < 0.02f) a = 0.02f;
+                if (a > 0.55f) a = 0.55f;
                 cr = lerpf(cr, 0.0f, a);
                 cg = lerpf(cg, 0.0f, a);
                 cb = lerpf(cb, 0.0f, a);
@@ -1651,6 +1673,7 @@ static void bake_surface(GlassSurface *s)
                  * thin bright line, sides medium. */
                 float ra = rl * (0.95f * topw + 0.55f * sidew +
                                  0.82f * botw);
+                if (s->kind == GLASS_CARD) ra *= 1.25f;
                 if (ra > 1.0f) ra = 1.0f;
                 if (active) ra += 0.03f;
                 if (ra > 0.94f) ra = 0.94f;
@@ -1666,7 +1689,8 @@ static void bake_surface(GlassSurface *s)
                 if (gw > 10.0f) gw = 10.0f;
                 float t = (dc - 1.2f) / gw;
                 if (t < 1.0f) {
-                    float a = 0.06f * topw * (1.0f - t) * (1.0f - t);
+                    float a = (s->kind == GLASS_CARD ? 0.12f : 0.06f) *
+                              topw * (1.0f - t) * (1.0f - t);
                     cr = lerpf(cr, 247.0f, a);
                     cg = lerpf(cg, 249.0f, a);
                     cb = lerpf(cb, 252.0f, a);
@@ -1674,7 +1698,8 @@ static void bake_surface(GlassSurface *s)
             }
             /* Bottom lip: only a darkening, never a rim. */
             if (dc > 1.0f && dc < 5.0f && botw > 0.0f) {
-                float a = 0.02f * botw * (1.0f - (dc - 1.0f) / 4.0f);
+                float lip = s->kind == GLASS_CARD ? 0.07f : 0.02f;
+                float a = lip * botw * (1.0f - (dc - 1.0f) / 4.0f);
                 cr = lerpf(cr, 0.0f, a);
                 cg = lerpf(cg, 0.0f, a);
                 cb = lerpf(cb, 0.0f, a);
@@ -1872,6 +1897,7 @@ void backdrop_build(int w, int h)
     wallpaper_blur_small();
     wallpaper_upsample();
     glass_gpu_invalidate_source();
+    present_invalidate_wallpaper();
     dump_blur();
 
     memset(&g_sharp_dsc, 0, sizeof(g_sharp_dsc));
@@ -1918,6 +1944,7 @@ void backdrop_destroy(void)
 void backdrop_refresh(void)
 {
     if (!g_blur || !g_small) return;
+    backdrop_invalidate_bakes();
     struct timespec t0, t1, a, b, c;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     wallpaper_generate();
@@ -1926,6 +1953,7 @@ void backdrop_refresh(void)
     clock_gettime(CLOCK_MONOTONIC, &b);
     wallpaper_upsample();
     glass_gpu_invalidate_source();
+    present_invalidate_wallpaper();
     clock_gettime(CLOCK_MONOTONIC, &c);
     dump_blur();
 
@@ -2146,7 +2174,11 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     lv_obj_set_style_radius(s->canvas, s->radius, 0);
     lv_obj_clear_flag(s->canvas, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(s->canvas, LV_OBJ_FLAG_SCROLLABLE);
-    if (presenter_glass_active() && !g_modal_build) {
+    /* A scrollable glass container (e.g. a capped dialog panel) must keep its
+     * material fixed; otherwise the baked canvas scrolls away with content. */
+    if (lv_obj_has_flag(p, LV_OBJ_FLAG_SCROLLABLE))
+        lv_obj_add_flag(s->canvas, LV_OBJ_FLAG_FLOATING);
+    if (s->gpu && presenter_glass_active() && !g_modal_build) {
         lv_obj_add_flag(s->canvas, LV_OBJ_FLAG_HIDDEN);
         /* LVGL must still paint the panel rect so old text is erased.  A
          * 1/255 alpha fill is invisible over the presenter glass but forces

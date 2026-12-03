@@ -11,6 +11,7 @@ bool ui_embedded_compact(void) { return g_embed_compact; }
 #include "theme.h"
 #include "glass_backend.h"
 #include "ui_glass_backdrop.h"
+#include "external_osk.h"
 #include "ui_glass_art.h"
 #include "ui_glass_components.h"
 #include "util.h"
@@ -2764,6 +2765,9 @@ static void modal_overlay_clicked(lv_event_t *e)
 
 void ui_close_modal_visual(App *app)
 {
+    /* Make sure every dismissal path (including rebuilds) retracts the
+     * external keyboard; leaving it on top of the next screen was a bug. */
+    external_osk_hide(app);
     if (app->ui.modal_anim_target) {
         lv_anim_del(app->ui.modal_anim_target, NULL);
         app->ui.modal_anim_target = NULL;
@@ -2868,7 +2872,10 @@ void ui_build_modal(App *app)
     /* No full-screen dim behind dialogs: the glass panel carries the
      * separation, and dimming the desktop looked muddy.  The overlay stays
      * clickable/transparent so tapping outside still closes the dialog. */
-    lv_obj_set_style_bg_opa(overlay, LV_OPA_TRANSP, 0);
+    /* Dim the page around the sheet so the dialog reads as the foreground
+     * layer; the glass itself is baked from a dimmed snapshot as well. */
+    lv_obj_set_style_bg_color(overlay, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(overlay, 70, 0);
     lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(overlay, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(overlay, modal_overlay_clicked, LV_EVENT_CLICKED, app);
@@ -2953,6 +2960,9 @@ void ui_refresh_modal(App *app)
      * the dialog. */
     backdrop_set_modal_build(true);
     ui_build_modal_body(app);
+    /* Flush deferred glassification while the modal flag is still set, or
+     * the rows would be created later as ordinary wallpaper glass. */
+    ui_glassify_pending();
     backdrop_set_modal_build(false);
     g_sx = 1.0f;
     g_sy = 1.0f;
