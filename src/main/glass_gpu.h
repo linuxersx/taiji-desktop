@@ -21,6 +21,7 @@ typedef struct {
     bool liquid;         /* pill/dock material */
     bool active;         /* accent-tinted selected state */
     bool is_bar;         /* long horizontal bar (less rim lens) */
+    bool card;           /* raised card: deeper bevel / rim / inner shade */
     uint32_t *dst;       /* w*h ARGB8888 output */
 } GlassGpuJob;
 

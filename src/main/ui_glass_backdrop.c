@@ -1145,6 +1145,7 @@ static void backdrop_live_refresh(void)
         j->liquid = s->liquid;
         j->active = s->active;
         j->is_bar = s->kind == GLASS_BAR;
+        j->card = s->kind == GLASS_CARD;
         j->dst = s->buf;
     }
 

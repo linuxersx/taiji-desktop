@@ -70,6 +70,7 @@ static const char *glass_fs =
     "uniform float u_tint_amt;\n"
     "uniform vec3 u_slab_color;\n"
     "uniform float u_slab_amt;\n"
+    "uniform float u_card;\n"
     "float sdRound(vec2 p, vec2 b, float r) {\n"
     "  vec2 q = abs(p) - b + r;\n"
     "  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;\n"
@@ -127,7 +128,7 @@ static const char *glass_fs =
     "  float l2 = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
     "  col = mix(vec3(l2), col, 1.00);\n"
     "  /* Dark translucent slab with a slight top-to-bottom falloff. */\n"
-    "  col *= mix(0.96, 1.00, v_uv.y);\n"
+    "  col *= mix(mix(0.96, 0.90, u_card), mix(1.00, 1.05, u_card), v_uv.y);\n"
     "  col = clamp(col, 0.0, 1.0);\n"
     "  /* Drive the rim from explicit screen-space Y (v_uv.y == 1 at the\n"
     "   * top) instead of the normal sign, so the top edge cannot pick up\n"
@@ -138,17 +139,19 @@ static const char *glass_fs =
     "  /* ~1px rim band in logical pixels, supersampled by the job pass. */\n"
     "  float rim = 1.0 - smoothstep(0.0, 0.95, abs(depth - 0.8));\n"
     "  /* No base term: bottom gets no bright rim at all. */\n"
-    "  float ra = 0.62 * (0.95 * topw + 0.55 * sidew + 0.82 * botw) * rim;\n"
+    "  float rim_amt = mix(0.62, 0.98, u_card);\n"
+    "  float ra = rim_amt * (0.95 * topw + 0.55 * sidew + 0.82 * botw) * rim;\n"
     "  ra = min(ra, 0.94);\n"
     "  col = mix(col, vec3(0.969, 0.976, 0.988), ra);\n"
     "  /* Very small top refraction falloff; no broad glow. */\n"
     "  float gw = max(u_bezel * 0.55, 2.0);\n"
     "  float it = clamp((depth - 0.9) / gw, 0.0, 1.0);\n"
-    "  float inner = 0.025 * topw * (1.0 - it) * (1.0 - it);\n"
+    "  float inner = mix(0.025, 0.085, u_card) * topw * (1.0 - it) * (1.0 - it);\n"
     "  col = mix(col, vec3(0.969, 0.976, 0.988), inner);\n"
     "  /* Darker bottom lip; never a bright line. */\n"
-    "  col *= 1.0 - 0.02 * botw * (1.0 - smoothstep(0.0, 4.0, depth));\n"
-    "  col *= 1.0 - 0.05 * (1.0 - smoothstep(0.0, 1.0, depth));\n"
+    "  float lip = mix(0.02, 0.075, u_card);\n"
+    "  col *= 1.0 - lip * botw * (1.0 - smoothstep(0.0, 4.0, depth));\n"
+    "  col *= 1.0 - mix(0.05, 0.16, u_card) * (1.0 - smoothstep(0.0, 1.0, depth));\n"
     "  /* Very slight neutral dispersion at the rim. */\n"
     "  float ab = (1.0 - smoothstep(0.0, u_bezel * 0.65, depth)) *\n"
     "             1.0 / u_out_size.y;\n"
@@ -173,7 +176,7 @@ struct glass_gpu_ctx {
     bool borrowed;
     GLint l_src_size, l_src_origin, l_src_span, l_out_size, l_radius;
     GLint l_bezel, l_lens, l_frost, l_tint, l_tint_amt;
-    GLint l_slab_color, l_slab_amt;
+    GLint l_slab_color, l_slab_amt, l_card;
 };
 
 static struct glass_gpu_ctx g_gpu;
@@ -333,6 +336,7 @@ bool glass_gpu_init(void)
     g_gpu.l_tint_amt = glGetUniformLocation(g_gpu.prog, "u_tint_amt");
     g_gpu.l_slab_color = glGetUniformLocation(g_gpu.prog, "u_slab_color");
     g_gpu.l_slab_amt = glGetUniformLocation(g_gpu.prog, "u_slab_amt");
+    g_gpu.l_card = glGetUniformLocation(g_gpu.prog, "u_card");
     glGenTextures(1, &g_gpu.src_tex);
     glGenTextures(1, &g_gpu.out_tex);
     glGenFramebuffers(1, &g_gpu.fbo);
@@ -408,6 +412,10 @@ static void material_for(const GlassGpuJob *j, float *bezel, float *lens,
         *bezel = clampf(h * 0.20f, 8.0f, 48.0f);
         *lens = clampf(h * 0.10f, 3.0f, 18.0f);
         *frost = clampf(h * 0.035f, 1.0f, 8.0f);
+    } else if (j->card) {
+        *bezel = clampf(h * 0.22f, 8.0f, 44.0f);
+        *lens = clampf(h * 0.14f, 5.0f, 24.0f);
+        *frost = clampf(h * 0.030f, 1.0f, 7.0f);
     } else if (pill) {
         *bezel = clampf(h * 0.18f, 6.0f, 40.0f);
         *lens = clampf(h * 0.18f, 4.0f, 30.0f);
@@ -583,6 +591,7 @@ bool glass_gpu_render(const uint32_t *src, int sw, int sh, int out_w,
                     (float)((sc >> 8) & 0xFF) / 255.0f,
                     (float)(sc & 0xFF) / 255.0f);
         glUniform1f(g_gpu.l_slab_amt, j->slab_amt);
+        glUniform1f(g_gpu.l_card, j->card ? 1.0f : 0.0f);
         uint32_t c = j->tint_color & 0xFFFFFFu;
         glUniform3f(g_gpu.l_tint, (float)((c >> 16) & 0xFF) / 255.0f,
                     (float)((c >> 8) & 0xFF) / 255.0f,

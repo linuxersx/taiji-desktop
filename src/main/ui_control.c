@@ -13,19 +13,6 @@
 
 static const char *battery_health_text(const char *raw);
 
-/* Lift an inner card off the control-centre sheet: bar-style body plus a
- * real drop shadow so the rows read as separate layers instead of a flat
- * block on the panel. */
-static void control_glass_depth(lv_obj_t *g)
-{
-    if (!g) return;
-    lv_obj_set_style_shadow_width(g, 18, 0);
-    lv_obj_set_style_shadow_color(g, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_shadow_opa(g, 155, 0);
-    lv_obj_set_style_shadow_offset_y(g, 5, 0);
-    lv_obj_set_style_shadow_spread(g, 0, 0);
-}
-
 static int control_text_height(const char *text, lv_font_t *font, int width)
 {
     if (!text) text = "";
@@ -216,12 +203,9 @@ static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
         selected ? PAL.accent : PAL.border), 0);
     lv_obj_set_style_border_opa(row, selected ? 150 : 55, 0);
     control_card_glow(app, row, expanded, cs * 0.8f);
-    control_glass_depth(ui_glass_attach_kind(row, 14, false, GLASS_BAR));
-    /* A little body on top of the glass gives the cards a clear step above
-     * the sheet; without it they merged into the panel. */
-    lv_obj_set_style_bg_color(row, lv_color_hex(PAL.surface), 0);
-    lv_obj_set_style_bg_opa(row, expanded ? 40 : (selected ? 52 : 30), 0);
-    lv_obj_set_style_border_opa(row, selected ? 170 : 70, 0);
+    /* Raised card material: deeper bevel, stronger top rim and inner bottom
+     * shade carry the depth.  No outer drop shadow. */
+    ui_glass_attach_kind(row, 14, false, GLASS_CARD);
     lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
     RadioClickCtx *rowctx = xmalloc(sizeof(*rowctx));
     rowctx->app = app;
@@ -934,10 +918,7 @@ static void control_option_row(App *app, lv_obj_t *panel, int x, int y,
         selected ? PAL.accent : PAL.border), 0);
     lv_obj_set_style_border_opa(r, selected ? 150 : 55, 0);
     control_card_glow(app, r, false, cs * 0.8f);
-    control_glass_depth(ui_glass_attach_kind(r, 14, false, GLASS_BAR));
-    lv_obj_set_style_bg_color(r, lv_color_hex(PAL.surface), 0);
-    lv_obj_set_style_bg_opa(r, selected ? 52 : 30, 0);
-    lv_obj_set_style_border_opa(r, selected ? 170 : 70, 0);
+    ui_glass_attach_kind(r, 14, false, GLASS_CARD);
     lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
     SectionClickCtx *ctx = xmalloc(sizeof(*ctx));
     ctx->app = app;

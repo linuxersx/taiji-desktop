@@ -10,7 +10,8 @@ enum {
     GLASS_BAR,       /* action bar */
     GLASS_PILL,      /* search pill (over the wallpaper) */
     GLASS_PILL_BAR,  /* play pill (over the action bar) */
-    GLASS_ITEM       /* legacy */
+    GLASS_ITEM,      /* legacy */
+    GLASS_CARD       /* raised inner card: stronger bevel and rim shading */
 };
 
 /* Builds the soft icy-sky wallpaper and its blurred copy at this size. */
