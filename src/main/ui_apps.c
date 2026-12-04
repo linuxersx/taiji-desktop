@@ -285,29 +285,9 @@ static void build_category_tabs(App *app, lv_obj_t *bar)
         if (tab_w < min_w) tab_w = min_w;
         /* Secondary menu options: one glass bar underneath, flat text on
          * top.  No per-chip glass boxes. */
-        lv_obj_t *tab = ui_rect(bar, x, 0, tab_w, L->app_cat_h,
-                                L->app_cat_h / 2, 0xFFFFFF);
-        lv_obj_set_style_bg_opa(tab, 0, 0);
-        lv_obj_add_flag(tab, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *tab = ui_comp_tab(bar, x, 0, tab_w, L->app_cat_h,
+                                    label, cat_font, selected);
         if (focused) ui_set_focus_ring(tab, true, PAL.accent);
-        int cat_lh = ui_text_height(cat_font);
-        lv_obj_t *tabl = ui_label_center(tab, label, cat_font,
-                        selected ? PAL.accent2 : PAL.text2,
-                        0, (L->app_cat_h - cat_lh) / 2 + 2,
-                        tab_w, cat_lh);
-        if (selected) {
-            int uw = ui_scale_x(ui_min(tab_w / 2, 64));
-            lv_obj_t *under = lv_obj_create(tab);
-            lv_obj_remove_style_all(under);
-            lv_obj_set_size(under, uw, ui_scale_y(3));
-            lv_obj_align(under, LV_ALIGN_BOTTOM_MID, 0, -ui_scale_y(4));
-            lv_obj_set_style_radius(under, ui_scale_y(2), 0);
-            lv_obj_set_style_bg_color(under, lv_color_hex(PAL.accent2), 0);
-            lv_obj_set_style_bg_opa(under, 230, 0);
-            lv_obj_remove_flag(under, LV_OBJ_FLAG_CLICKABLE);
-        }
-        lv_label_set_long_mode(tabl, LV_LABEL_LONG_DOT);
-        lv_obj_set_style_text_align(tabl, LV_TEXT_ALIGN_CENTER, 0);
         AppCatCtx *ctx = xmalloc(sizeof(*ctx));
         ctx->app = app;
         ctx->cat = i;

@@ -106,6 +106,53 @@ void ui_comp_page(struct App *app, const char *title,
     ui_embed_page(app, panel, build);
 }
 
+lv_obj_t *ui_comp_setting_row(lv_obj_t *parent, int x, int y, int w, int h,
+                              const char *title, const lv_font_t *title_font,
+                              const char *value, const lv_font_t *value_font,
+                              bool value_accent)
+{
+    lv_obj_t *r = ui_rect(parent, x, y, w, h, ui_clamp(h / 4, 8, 14),
+                          0xFFFFFF);
+    lv_obj_set_style_bg_opa(r, 0, 0);
+    lv_obj_set_style_border_width(r, 0, 0);
+    lv_obj_set_style_shadow_width(r, 0, 0);
+    lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+    int value_w = w * 48 / 100;
+    int title_w = w - value_w - 24;
+    lv_obj_t *tl = ui_label(r, title, (lv_font_t *)title_font, PAL.text, 12,
+                            (h - lv_font_get_line_height(title_font)) / 2,
+                            title_w, lv_font_get_line_height(title_font) + 2);
+    lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
+    lv_obj_t *v = ui_label(r, value ? value : "",
+                           (lv_font_t *)value_font,
+                           value_accent ? PAL.accent2 : PAL.text2,
+                           w - value_w - 4,
+                           (h - lv_font_get_line_height(value_font)) / 2,
+                           value_w, lv_font_get_line_height(value_font) + 2);
+    lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
+    return r;
+}
+
+lv_obj_t *ui_comp_tab(lv_obj_t *parent, int x, int y, int w, int h,
+                      const char *text, const lv_font_t *font, bool selected)
+{
+    lv_obj_t *tab = ui_rect(parent, x, y, w, h, h / 2, 0xFFFFFF);
+    lv_obj_set_style_bg_opa(tab, 0, 0);
+    lv_obj_set_style_border_width(tab, 0, 0);
+    lv_obj_set_style_shadow_width(tab, 0, 0);
+    lv_obj_add_flag(tab, LV_OBJ_FLAG_CLICKABLE);
+    int line_h = lv_font_get_line_height(font);
+    (void)ui_label_center(tab, text, (lv_font_t *)font,
+                          selected ? PAL.accent2 : PAL.text2,
+                          0, (h - line_h) / 2 + 2, w, line_h);
+    if (selected) {
+        int uw = w / 2 < 64 ? w / 2 : 64;
+        ui_rect(tab, (w - uw) / 2, h - 3, uw, 2, 1, PAL.accent2);
+    }
+    return tab;
+}
+
 void ui_report_focus_widget(lv_obj_t *widget)
 {
     ui_focus_rainbow_animate(widget);

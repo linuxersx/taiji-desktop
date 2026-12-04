@@ -52,3 +52,27 @@ same 160 ms ease-out timing as the control overlay.
    to it as they are touched.
 5. Ring colour/flow timing belongs to the presenter / overlay ring, not to the
    kit — the kit only builds the widgets.
+
+## App-side glass components
+
+The desktop pages use the older-but-shared glass layer in
+`src/main/ui_glass_components.{h,c}`; it is part of the same rule set:
+
+| Component | Use |
+| --- | --- |
+| `ui_comp_card` | page cards / sheets |
+| `ui_comp_row` | settings and list rows |
+| `ui_comp_pill` | filters / tabs |
+| `ui_comp_icon_button` | round icon actions |
+| `ui_comp_primary` | accent primary action |
+| `ui_comp_section` | section heading with hairline |
+| `ui_comp_page` | framed page + shared footer |
+| `ui_comp_setting_row` | settings row (title + right value) |
+| `ui_comp_tab` | category tab with selected underline |
+| `ui_comp_bar_content` | bottom action bar contents |
+| `backdrop_liquid` / `glass` | liquid material bodies used by sidebar/chips/bar |
+
+Settings rows and app category tabs now use `ui_comp_setting_row` /
+`ui_comp_tab`; the home sidebar and bottom bar already use `backdrop_liquid`
+and `ui_comp_bar_content`. Add new page components here rather than styling a
+single screen.

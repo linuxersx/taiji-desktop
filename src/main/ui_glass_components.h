@@ -43,6 +43,18 @@ void ui_comp_section(lv_obj_t *parent, const char *text, int x, int y, int w);
 void ui_comp_page(struct App *app, const char *title,
                   void (*build)(struct App *app));
 
+/* Settings row: transparent clickable row with a left title and a
+ * right-aligned value (48 % of the width).  Returns the row object. */
+lv_obj_t *ui_comp_setting_row(lv_obj_t *parent, int x, int y, int w, int h,
+                              const char *title, const lv_font_t *title_font,
+                              const char *value, const lv_font_t *value_font,
+                              bool value_accent);
+
+/* Category tab: transparent clickable strip with a centred label and an
+ * accent underline when selected.  Returns the tab object. */
+lv_obj_t *ui_comp_tab(lv_obj_t *parent, int x, int y, int w, int h,
+                      const char *text, const lv_font_t *font, bool selected);
+
 /* Report the widget that owns the flowing focus frame. */
 void ui_report_focus_widget(lv_obj_t *widget);
 

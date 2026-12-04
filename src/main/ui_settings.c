@@ -515,38 +515,22 @@ void ui_build_settings(App *app)
             char title[256] = {0}, value[512] = {0};
             int kind = 0;
             app_settings_row_info(app, row, title, sizeof(title), value, sizeof(value), &kind);
-            bool sel = !app->settings_on_rail && app->settings_row == row;
             int ry = row * rh;
             /* Rows are rounded rectangles, not pills: the focus ring must
              * follow the element shape instead of its height. */
             int rr = ui_clamp(10, 8, 14);
             /* Third-level options are flat text on the content panel's
              * single glass sheet, like the secondary rail. */
-            lv_obj_t *r = ui_rect(list, 0, ry, rw, rh - 4, rr, PAL.surface);
-            lv_obj_set_style_bg_opa(r, 0, 0);
-            lv_obj_set_style_border_width(r, 0, 0);
-            lv_obj_set_style_shadow_width(r, 0, 0);
-            lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
-            int value_w = rw * 48 / 100;
-            int title_w = rw - value_w - 24;
+            (void)rr;
             lv_font_t *title_font = L->w < 600 ? FONT_MD :
                                     (L->w >= 700 ? FONT_LG : FONT_MD);
-            int title_line = ui_unscale_y(lv_font_get_line_height(title_font));
-            int title_h = title_line + 2;
-            lv_obj_t *tl = ui_label(r, title, title_font, PAL.text, 12,
-                                    (rh - title_h) / 2, title_w, title_h);
-            lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
             const char *tail = kind == 1 ? ">" : "";
             char right[600];
             if (value[0]) snprintf(right, sizeof(right), "%s  %s", tr(value), tail);
             else snprintf(right, sizeof(right), "%s", tail);
-            int value_line = ui_unscale_y(lv_font_get_line_height(FONT_SM));
-            int value_h = value_line + 2;
-            lv_obj_t *v = ui_label(r, right, FONT_SM,
-                                   kind == 3 ? (PAL.is_light ? PAL.accent : PAL.accent2) : PAL.text2,
-                                   rw - value_w - 4, (rh - value_h) / 2, value_w, value_h);
-            lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
-            lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
+            lv_obj_t *r = ui_comp_setting_row(list, 0, ry, rw, rh - 4,
+                                              title, title_font, right, FONT_SM,
+                                              kind == 3);
             SetClickCtx *ctx = xmalloc(sizeof(*ctx));
             ctx->app = app;
             ctx->index = row;
