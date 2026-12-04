@@ -34,6 +34,8 @@ static uint32_t *g_blur;   /* full-res blurred (glass) */
 static uint32_t *g_snap_px; /* frozen frame for modal glass (half-res) */
 static int g_snap_w, g_snap_h;
 static bool g_snap_active;
+static bool g_snap_use_page;
+static bool g_modal_use_page;
 void backdrop_invalidate_bakes(void);
 static void blur_h(uint32_t *dst, const uint32_t *src, int w, int h, int r);
 static void blur_v(uint32_t *dst, const uint32_t *src, int w, int h, int r);
@@ -73,6 +75,16 @@ void ui_glass_snapshot_clear(void)
     g_snap_px = NULL;
     g_snap_w = g_snap_h = 0;
     g_snap_active = false;
+    g_snap_use_page = false;
+    present_clear_page();
+}
+
+/* Select whether the next modal glass samples the captured page (content
+ * pages) or just the wallpaper (home/overview). */
+void backdrop_modal_page_texture(bool use_page)
+{
+    g_snap_use_page = use_page;
+    g_modal_use_page = use_page;
 }
 
 /* Capture the current screen at half resolution.  Unlike the old one-shot
@@ -157,6 +169,7 @@ static void snapshot_capture_full(void)
     g_snap_w = dw;
     g_snap_h = dh;
     g_snap_active = true;
+
 }
 
 void ui_glass_snapshot_begin(void)
@@ -206,6 +219,8 @@ struct GlassSurface {
     bool active;
     bool live;
     bool gpu;
+    bool modal;
+    bool use_page;
     bool from_wallpaper;
     bool snap_was_hidden;
     int mean_luma;
@@ -1008,6 +1023,8 @@ void backdrop_push_glass(void)
         g->tint_amt = s->kind == GLASS_BAR ? 0.12f : 0.16f;
         g->alpha = s->active ? 0.95f : 0.92f;
         g->active = s->active ? 1 : 0;
+        g->modal = s->modal ? 1 : 0;
+        g->use_page = s->use_page ? 1 : 0;
     }
     /* g_surfaces is prepended (LIFO), so this array is in reverse creation
      * order.  Glass must paint in creation order: the sidebar panel first,
@@ -2118,7 +2135,7 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     /* Modal/dialog glass bakes its own frosted canvas from the page
      * snapshot; letting the presenter draw it samples only the wallpaper and
      * leaves the page text sharp underneath the sheet. */
-    s->gpu = gpu_live && !g_modal_build;
+    s->gpu = gpu_live;
     /* Always sample the wallpaper for the live chrome as well.  Sampling the
      * live page snapshot made the category strip pick up app icons and text
      * underneath it, and every refresh had to hide/restore the chrome.  The
@@ -2129,6 +2146,8 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
      * that sampled the page snapshot would move its crop with the scrolled
      * card, making the background appear to scroll. */
     s->from_wallpaper = !g_modal_build;
+    s->modal = g_modal_build;
+    s->use_page = g_modal_build && g_modal_use_page;
     s->buf = malloc((size_t)w * (size_t)h * 4u);
     if (!s->buf) {
         free(s);
@@ -2181,7 +2200,7 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
      * material fixed; otherwise the baked canvas scrolls away with content. */
     if (lv_obj_has_flag(p, LV_OBJ_FLAG_SCROLLABLE))
         lv_obj_add_flag(s->canvas, LV_OBJ_FLAG_FLOATING);
-    if (s->gpu && presenter_glass_active() && !g_modal_build) {
+    if (s->gpu && presenter_glass_active()) {
         lv_obj_add_flag(s->canvas, LV_OBJ_FLAG_HIDDEN);
         /* LVGL must still paint the panel rect so old text is erased.  A
          * 1/255 alpha fill is invisible over the presenter glass but forces

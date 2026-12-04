@@ -30,6 +30,8 @@ void backdrop_push_glass(void);
 bool backdrop_presenter_glass_active(void);
 bool backdrop_wallpaper_state_changed(void);
 void backdrop_set_modal_build(bool on);
+/* Whether the next dialog glass samples the captured page or the wallpaper. */
+void backdrop_modal_page_texture(bool use_page);
 void backdrop_live_flush(void);
 void backdrop_live_reposition(void);
 void backdrop_reposition_all(void);

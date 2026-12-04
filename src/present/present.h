@@ -68,6 +68,9 @@ public:
         (void)px; (void)w; (void)h;
     }
     virtual void invalidate_wallpaper() {}
+    virtual void set_page(const uint32_t* argb, int w, int h) { (void)argb; (void)w; (void)h; }
+    virtual void clear_page() {}
+    virtual void request_page_capture() {}
     virtual void set_glass(const PresentGlass* items, int count)
     {
         (void)items; (void)count;

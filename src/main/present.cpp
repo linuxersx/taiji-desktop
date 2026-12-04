@@ -123,6 +123,21 @@ extern "C" void present_invalidate_wallpaper(void)
     if (g_presenter) g_presenter->invalidate_wallpaper();
 }
 
+extern "C" void present_set_page(const uint32_t *argb, int w, int h)
+{
+    if (g_presenter) g_presenter->set_page(argb, w, h);
+}
+
+extern "C" void present_clear_page(void)
+{
+    if (g_presenter) g_presenter->clear_page();
+}
+
+extern "C" void present_request_page_capture(void)
+{
+    if (g_presenter) g_presenter->request_page_capture();
+}
+
 extern "C" void present_set_glass(const PresentGlass *items, int count)
 {
     if (g_presenter) g_presenter->set_glass(items, count);

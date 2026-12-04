@@ -21,6 +21,7 @@ Presenter* gpu_create_presenter_gles(void*, std::string*) { return nullptr; }
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 
 namespace gpu {
 namespace {
@@ -112,6 +113,8 @@ const char* kGlassFS = R"GLSL(
 precision highp float;
 in vec2 v_uv;
 uniform sampler2D u_wall;
+uniform sampler2D u_page;
+uniform float u_modal;
 uniform vec2 u_screen;
 uniform vec4 u_rect;
 uniform float u_radius;
@@ -139,7 +142,26 @@ void main()
     /* u_rect is top-left origin; the viewport is bottom-left. */
     vec2 sp = vec2(u_rect.x + q.x, u_rect.y + (u_rect.w - q.y));
     vec2 uv = clamp(sp / u_screen, vec2(0.001), vec2(0.999));
-    vec3 col = texture(u_wall, uv).bgr;
+    vec3 wall = texture(u_wall, uv).bgr;
+    vec3 col = wall;
+    if (u_modal > 0.5) {
+        /* Captured page backdrop: frost the page content in the shader and
+         * dim it so dialog text stays readable.  Transparent glass holes in
+         * the page texture fall back to the wallpaper. */
+        vec4 pg = texture(u_page, uv);
+        vec2 d = 2.5 / u_screen;
+        vec3 pb = texture(u_page, uv).rgb;
+        pb += texture(u_page, uv + vec2(d.x, 0.0)).rgb;
+        pb += texture(u_page, uv - vec2(d.x, 0.0)).rgb;
+        pb += texture(u_page, uv + vec2(0.0, d.y)).rgb;
+        pb += texture(u_page, uv - vec2(0.0, d.y)).rgb;
+        pb += texture(u_page, uv + d).rgb;
+        pb += texture(u_page, uv - d).rgb;
+        pb += texture(u_page, uv + vec2(d.x, -d.y)).rgb;
+        pb += texture(u_page, uv + vec2(-d.x, d.y)).rgb;
+        pb /= 9.0;
+        col = mix(wall, pb * 0.56, pg.a);
+    }
     /* Neutral frosted lift so tiles/pills never read as a black hole over
      * darker wallpaper areas. */
     /* Small tiles sit on the darkest part of the wallpaper; lift them more
@@ -280,6 +302,17 @@ public:
         w_ = w;
         h_ = h;
         if (!argb || w <= 0 || h <= 0) return;
+        if (capture_page_next_) {
+            if (tex_ && tex_w_ > 0 && tex_h_ > 0) {
+                if (page_tex_) glDeleteTextures(1, &page_tex_);
+                page_tex_ = tex_;
+                page_w_ = tex_w_;
+                page_h_ = tex_h_;
+                tex_ = 0;
+                tex_w_ = tex_h_ = 0;
+            }
+            capture_page_next_ = false;
+        }
         if (stride <= 0) stride = w;
         bool fresh = false;
         if (!tex_ || tex_w_ != w || tex_h_ != h) {
@@ -320,6 +353,32 @@ public:
     void set_fade(float f) override { fade_ = std::max(0.0f, std::min(1.0f, f)); }
 
     bool glass_supported() const override { return glass_ok_; }
+
+    void request_page_capture() override { capture_page_next_ = true; }
+
+    void set_page(const uint32_t* argb, int w, int h) override
+    {
+        free(page_px_);
+        page_px_ = nullptr;
+        page_w_ = page_h_ = 0;
+        if (!argb || w <= 0 || h <= 0) return;
+        size_t bytes = (size_t)w * (size_t)h * 4u;
+        page_px_ = (uint32_t*)malloc(bytes);
+        if (!page_px_) return;
+        memcpy(page_px_, argb, bytes);
+        page_w_ = w;
+        page_h_ = h;
+        page_dirty_ = true;
+    }
+
+    void clear_page() override
+    {
+        free(page_px_);
+        page_px_ = nullptr;
+        if (page_tex_) { glDeleteTextures(1, &page_tex_); page_tex_ = 0; }
+        page_w_ = page_h_ = 0;
+        page_dirty_ = false;
+    }
 
     void set_wallpaper(const uint32_t* px, int w, int h) override
     {
@@ -364,12 +423,45 @@ public:
         if (dw <= 0 || dh <= 0) { dw = w_; dh = h_; }
         glViewport(0, 0, dw, dh);
         glDisable(GL_DEPTH_TEST);
+        glDisable(GL_SCISSOR_TEST);
         glEnable(GL_BLEND);
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         /* Alpha 0 matters for SDL_WINDOW_TRANSPARENT: the compositor owns
          * the desktop and blends this surface over its wallpaper layer. */
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
+        if (page_dirty_ && page_px_ && page_w_ > 0 && page_h_ > 0) {
+            if (page_tex_ == 0) {
+                glGenTextures(1, &page_tex_);
+                glBindTexture(GL_TEXTURE_2D, page_tex_);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+            }
+            glBindTexture(GL_TEXTURE_2D, page_tex_);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, page_w_, page_h_, 0,
+                         GL_RGBA, GL_UNSIGNED_BYTE, page_px_);
+            page_dirty_ = false;
+        }
+        if (page_tex_ && page_w_ > 0 && prog_) {
+            /* The page behind a dialog, drawn without its live widgets so the
+             * dialog glass can sample it without page text bleeding over. */
+            glUseProgram(prog_);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, page_tex_);
+            glUniform1i(glGetUniformLocation(prog_, "u_overlay"), 0);
+            glUniform1f(glGetUniformLocation(prog_, "u_fade"), 1.0f);
+            glUniform2f(glGetUniformLocation(prog_, "u_size"),
+                        (float)dw, (float)dh);
+            glUniform1f(glGetUniformLocation(prog_, "u_focus_on"), 0.0f);
+            glBindVertexArray(vao_);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glBindVertexArray(0);
+        }
         if (glass_ok_ && glass_n_ > 0 && wall_px_ && wall_w_ > 0 &&
             wall_h_ > 0 && w_ > 0 && h_ > 0) {
             if (wall_tex_ == 0) {
@@ -391,6 +483,10 @@ public:
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, wall_tex_);
             glUniform1i(glGetUniformLocation(glass_prog_, "u_wall"), 0);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, (page_tex_ && page_w_ > 0) ? page_tex_ : wall_tex_);
+            glUniform1i(glGetUniformLocation(glass_prog_, "u_page"), 1);
+            glActiveTexture(GL_TEXTURE0);
             glUniform2f(glGetUniformLocation(glass_prog_, "u_screen"),
                         (float)w_, (float)h_);
             glEnable(GL_BLEND);
@@ -434,6 +530,8 @@ public:
                             g->alpha);
                 glUniform1f(glGetUniformLocation(glass_prog_, "u_active"),
                             g->active ? 1.0f : 0.0f);
+                glUniform1f(glGetUniformLocation(glass_prog_, "u_modal"),
+                            (g->use_page && page_tex_ && page_w_ > 0) ? 1.0f : 0.0f);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
             }
             glDisable(GL_SCISSOR_TEST);
@@ -498,6 +596,8 @@ private:
     {
         if (tex_) { glDeleteTextures(1, &tex_); tex_ = 0; }
         if (wall_tex_) { glDeleteTextures(1, &wall_tex_); wall_tex_ = 0; }
+        if (page_tex_) { glDeleteTextures(1, &page_tex_); page_tex_ = 0; }
+        free(page_px_); page_px_ = nullptr; page_w_ = page_h_ = 0; page_dirty_ = false;
         if (glass_prog_) { glDeleteProgram(glass_prog_); glass_prog_ = 0; }
         if (vao_) { glDeleteVertexArrays(1, &vao_); vao_ = 0; }
         if (prog_) { glDeleteProgram(prog_); prog_ = 0; }
@@ -512,6 +612,11 @@ private:
     bool has_overlay_ = false;
     float fade_ = 1.0f;
     GLuint glass_prog_ = 0;
+    GLuint page_tex_ = 0;
+    uint32_t* page_px_ = nullptr;
+    int page_w_ = 0, page_h_ = 0;
+    bool page_dirty_ = false;
+    bool capture_page_next_ = false;
     bool glass_ok_ = false;
     GLuint wall_tex_ = 0;
     const uint32_t* wall_px_ = nullptr;

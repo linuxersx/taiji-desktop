@@ -2984,7 +2984,8 @@ void app_open_choice(App *app, ChoicePurpose purpose, const char *title)
 void app_close_modal(App *app)
 {
     if (app->modal == MODAL_NONE || app->modal_closing) return;
-    ui_glass_snapshot_clear();
+    /* Keep the page snapshot alive through the fade; it is released when the
+     * modal fully closes. */
     external_osk_hide(app);
     app->menu_info = false;
     if (app->screen == SCREEN_APPS) {

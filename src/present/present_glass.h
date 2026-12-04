@@ -17,6 +17,8 @@ typedef struct {
     float tint_amt;      /* 0..1 */
     float alpha;         /* overall coverage multiplier */
     int active;          /* accent-tinted selected state */
+    int modal;           /* dialog surface (background may be a page capture) */
+    int use_page;        /* sample the page capture instead of the wallpaper */
 } PresentGlass;
 
 #ifdef __cplusplus
@@ -28,6 +30,12 @@ bool present_glass_available(void);
 /* Upload (once) / invalidate the wallpaper texture used by the glass quads. */
 void present_set_wallpaper(const uint32_t *px, int w, int h);
 void present_invalidate_wallpaper(void);
+/* One captured page frame used as the modal glass backdrop. */
+void present_set_page(const uint32_t *argb, int w, int h);
+void present_clear_page(void);
+/* Hand the last presented UI frame to the page-capture texture before the
+ * next overlay upload (used as the dialog backdrop). */
+void present_request_page_capture(void);
 /* Submit the visible glass rectangles for the next present_frame(). */
 void present_set_glass(const PresentGlass *items, int count);
 

@@ -12,6 +12,9 @@ bool ui_embedded_compact(void) { return g_embed_compact; }
 #include "glass_backend.h"
 #include "ui_glass_backdrop.h"
 #include "external_osk.h"
+#include "../present/present_glass.h"
+
+static void ui_modal_page_reset(void);
 #include "ui_glass_art.h"
 #include "ui_glass_components.h"
 #include "util.h"
@@ -2101,6 +2104,7 @@ void ui_build(App *app)
     g_sx = 1.0f;
     g_sy = 1.0f;
     app->ui = (Ui){0};
+    ui_modal_page_reset();
     g_clock_label = NULL;
     g_controller_icon = NULL;
     g_controller_connected = false;
@@ -2316,6 +2320,42 @@ typedef struct {
     int modal;
 } FadeCtx;
 
+#define MODAL_HIDDEN_MAX 256
+static lv_obj_t *g_modal_hidden[MODAL_HIDDEN_MAX];
+static int g_modal_hidden_n;
+
+/* While a dialog is open the app page is hidden so the presenter can draw the
+ * dialog glass against the wallpaper in real time.  Otherwise the page text
+ * sits on top of the glass and causes the old ghosting. */
+static void ui_modal_page_hide(App *app)
+{
+    if (!app || !app->ui.root || g_modal_hidden_n > 0) return;
+    uint32_t n = lv_obj_get_child_count(app->ui.root);
+    for (uint32_t i = 0; i < n; i++) {
+        lv_obj_t *c = lv_obj_get_child(app->ui.root, (int32_t)i);
+        if (!c || c == app->ui.modal) continue;
+        if (lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) continue;
+        lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
+        if (g_modal_hidden_n < MODAL_HIDDEN_MAX)
+            g_modal_hidden[g_modal_hidden_n++] = c;
+    }
+}
+
+static void ui_modal_page_show(void)
+{
+    for (int i = 0; i < g_modal_hidden_n; i++) {
+        lv_obj_t *c = g_modal_hidden[i];
+        if (c && lv_obj_is_valid(c))
+            lv_obj_remove_flag(c, LV_OBJ_FLAG_HIDDEN);
+    }
+    g_modal_hidden_n = 0;
+}
+
+static void ui_modal_page_reset(void)
+{
+    g_modal_hidden_n = 0;
+}
+
 static void fade_out_done(lv_anim_t *a)
 {
     FadeCtx *ctx = lv_anim_get_user_data(a);
@@ -2352,6 +2392,8 @@ static void fade_out_done(lv_anim_t *a)
     app->control_closing = false;
     app->modal_closing = false;
     if (app->modal == ctx->modal) app->modal = MODAL_NONE;
+    ui_modal_page_show();
+    ui_glass_snapshot_clear();
     if (g_modal_return_focus) {
         if (lv_obj_is_valid(g_modal_return_focus))
             ui_focus_rainbow_animate(g_modal_return_focus);
@@ -2401,6 +2443,8 @@ void ui_fade_out_modal(App *app)
         app->modal_closing = false;
         app->control_closing = false;
         ui_close_modal_visual(app);
+        ui_modal_page_show();
+        ui_glass_snapshot_clear();
         if (g_modal_return_focus) {
             if (lv_obj_is_valid(g_modal_return_focus))
                 ui_focus_rainbow_animate(g_modal_return_focus);
@@ -2869,9 +2913,15 @@ void ui_build_modal(App *app)
     if (app->ui.modal == NULL) g_modal_return_focus = g_focus_obj;
     g_focus_obj = NULL;
     if (app->ui.modal == NULL) {
-        /* Modal glass samples the page behind it so the dialog reads as a
-         * translucent sheet over the app, not over a bare wallpaper. */
+        /* Capture first (GPU page backdrop + bake fallback), then hide the
+         * page so the presenter can draw the dialog glass in real time
+         * without page text bleeding through. */
+        backdrop_modal_page_texture(app->screen != SCREEN_HOME &&
+                                    app->screen != SCREEN_OVERVIEW);
+        /* Keep the last presented page frame as the GPU page backdrop. */
+        present_request_page_capture();
         ui_glass_snapshot_begin();
+        ui_modal_page_hide(app);
     }
     ui_close_modal_visual(app);
     UiLayout *L = &app->layout;
@@ -2884,10 +2934,9 @@ void ui_build_modal(App *app)
     /* No full-screen dim behind dialogs: the glass panel carries the
      * separation, and dimming the desktop looked muddy.  The overlay stays
      * clickable/transparent so tapping outside still closes the dialog. */
-    /* Dim the page around the sheet so the dialog reads as the foreground
-     * layer; the glass itself is baked from a dimmed snapshot as well. */
-    lv_obj_set_style_bg_color(overlay, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(overlay, 70, 0);
+    /* Keep the overlay transparent: the dialog glass is drawn by the
+     * presenter underneath and the page is hidden while the dialog is up. */
+    lv_obj_set_style_bg_opa(overlay, LV_OPA_TRANSP, 0);
     lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(overlay, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(overlay, modal_overlay_clicked, LV_EVENT_CLICKED, app);
