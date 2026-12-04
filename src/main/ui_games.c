@@ -297,13 +297,8 @@ static void build_header(App *app, const char *collection_id, int count)
 {
     UiLayout *L = &app->layout;
     int bh = ui_clamp(L->header_h * 55 / 100, 30, 40);
-    lv_obj_t *back = ui_rect(app->ui.root, L->pad, L->content_y, bh, bh, bh / 2, PAL.surface);
-    lv_obj_set_style_bg_opa(back, 170, 0);
-    lv_obj_set_style_border_width(back, 1, 0);
-    lv_obj_set_style_border_color(back, lv_color_hex(PAL.border), 0);
-    lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
-    ui_label_center(back, LV_SYMBOL_LEFT, FONT_MD, PAL.text, 0, (bh - 18) / 2, bh, 20);
-    lv_obj_add_event_cb(back, back_clicked, LV_EVENT_CLICKED, app);
+    lv_obj_t *back = ui_comp_icon_button(app->ui.root, L->pad, L->content_y,
+                                         bh, LV_SYMBOL_LEFT, back_clicked, app);
 
     bool very_compact = L->w < 420;
     Platform *p = library_find_platform(&app->library, collection_id);
@@ -359,11 +354,9 @@ static void build_header(App *app, const char *collection_id, int count)
     for (int i = 0; i < 3; i++) {
         if (very_compact && i != 2) continue;
         int chip_x = very_compact ? chips_x : chips_x + i * (cw + cgap);
-        lv_obj_t *chip = ui_rect(app->ui.root, chip_x, chips_y,
-                                 cw, chips_h, chips_h / 2, PAL.surface);
+        lv_obj_t *chip = ui_comp_pill(app->ui.root, chip_x, chips_y,
+                                      cw, chips_h);
         lv_obj_set_style_bg_opa(chip, 150, 0);
-        lv_obj_set_style_border_width(chip, 1, 0);
-        lv_obj_set_style_border_color(chip, lv_color_hex(PAL.border), 0);
         lv_obj_add_flag(chip, LV_OBJ_FLAG_CLICKABLE);
         char label[64];
         if (i == 0) snprintf(label, sizeof(label), "%s", g_filter_names[app->filter_mode % 4]);
@@ -487,13 +480,7 @@ static void build_fav_apps(App *app, int x, int y, int w, int h)
         AppEntry *e = &app->apps.apps[i];
         if (!app_favorite_contains(app, e->id)) continue;
         int ry = row * (rh + 4);
-        lv_obj_t *r = ui_rect(list, 0, ry, w, rh,
-                              10, PAL.surface);
-        lv_obj_set_style_bg_opa(r, PAL.is_light ? 165 : 90, 0);
-        lv_obj_set_style_border_width(r, 1, 0);
-        lv_obj_set_style_border_color(r, lv_color_hex(PAL.border), 0);
-        lv_obj_set_style_border_opa(r, PAL.is_light ? 175 : 105, 0);
-        lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *r = ui_comp_row(list, 0, ry, w, rh, 10);
         if (row + 1 < favs) hairline(list, 16, ry + rh + 1, w - 32);
         int isz = rh - 12;
         if (e->icon[0] && file_exists(e->icon)) {

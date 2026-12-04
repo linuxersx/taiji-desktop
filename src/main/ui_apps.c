@@ -579,7 +579,7 @@ void ui_build_apps(App *app)
         int ph = ui_min(L->app_grid_h, 300);
         int px = (L->w - pw) / 2;
         int py = L->app_grid_y + (L->app_grid_h - ph) / 2;
-        lv_obj_t *panel = ui_rect(app->ui.root, px, py, pw, ph, 24, PAL.surface);
+        lv_obj_t *panel = ui_comp_card(app->ui.root, px, py, pw, ph, 24);
         lv_obj_set_style_bg_opa(panel, 220, 0);
         const char *title = app->apps.count == 0 ? "还没有应用" : "这个分类还没有应用";
         bool show_sub = ph >= 150;
@@ -606,11 +606,9 @@ void ui_build_apps(App *app)
         int by = ph - bh - 10;
         if (by < sub_y + sub_h + 8) by = sub_y + sub_h + 8;
         if (by + bh > ph - 6) by = ph - bh - 6;
-        lv_obj_t *btn = ui_rect(panel, (pw - bw) / 2, by, bw, bh, bh / 2, PAL.accent);
-        lv_obj_set_style_bg_opa(btn, 230, 0);
-        lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-        ui_label_center(btn, app->apps.count == 0 ? "添加应用" : "显示全部",
-                        FONT_MD, 0xFFFFFFFF, 0, (bh - 20) / 2, bw, 24);
+        lv_obj_t *btn = ui_comp_primary(panel, (pw - bw) / 2, by, bw, bh,
+                                        app->apps.count == 0 ? "添加应用"
+                                                             : "显示全部");
         lv_obj_add_event_cb(btn, app->apps.count == 0 ? add_app_clicked : show_all_clicked,
                             LV_EVENT_CLICKED, app);
     } else {
@@ -907,12 +905,7 @@ void ui_build_modal_app(App *app)
     int rw = w - inner * 2;
     for (int row = 0; row < 11; row++) {
         bool sel = row == app->app_edit_row;
-        lv_obj_t *r = ui_rect(list, 0, row * (rh + 4), rw, rh, 12,
-                              PAL.card);
-        lv_obj_set_style_bg_opa(r, 70, 0);
-        lv_obj_set_style_border_width(r, 1, 0);
-        lv_obj_set_style_border_color(r, lv_color_hex(PAL.border), 0);
-        lv_obj_set_style_border_opa(r, 70, 0);
+        lv_obj_t *r = ui_comp_row(list, 0, row * (rh + 4), rw, rh, 12);
         if (sel) ui_focus_rainbow_animate(r);
         lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
         int label_h = ui_text_height(FONT_SM);

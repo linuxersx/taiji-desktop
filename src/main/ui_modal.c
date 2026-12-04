@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app.h"
+#include "ui_glass_components.h"
 #include "ui_glass_backdrop.h"
 #include "smb_share.h"
 #include "catalog.h"
@@ -688,8 +689,7 @@ void ui_build_modal_choice(App *app)
     for (int i = first; i < last && i < n; i++) {
         bool sel = i == app->choice_focus;
         int ry = list_y + (scroll ? i * 48 : (i - start_index) * 48);
-        lv_obj_t *row = ui_rect(list_parent, list_x, ry, 540, 44, 14,
-                                PAL.card);
+        lv_obj_t *row = ui_comp_row(list_parent, list_x, ry, 540, 44, 14);
         lv_obj_set_style_bg_opa(row, 80, 0);
         modal_glass_fill(row, sel, false);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
@@ -874,7 +874,7 @@ void ui_build_modal_menu(App *app)
     int panel_h = ui_unscale_y(lv_obj_get_height(panel));
     int list_h = panel_h - list_top - 46;
     if (list_h < 50) list_h = 50;
-    lv_obj_t *list = ui_rect(panel, 30, list_top, 500, list_h, 0, PAL.card);
+    lv_obj_t *list = ui_comp_card(panel, 30, list_top, 500, list_h, 0);
     lv_obj_set_style_bg_opa(list, 0, 0);
     lv_obj_set_style_pad_all(list, 0, 0);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
@@ -885,8 +885,7 @@ void ui_build_modal_menu(App *app)
     lv_obj_t *focus_row = NULL;
     for (int i = 0; i < n; i++) {
         bool sel = i == app->menu_focus;
-        lv_obj_t *row = ui_rect(list, 0, i * 50, 500, 42, 12,
-                                PAL.card);
+        lv_obj_t *row = ui_comp_row(list, 0, i * 50, 500, 42, 12);
         lv_obj_set_style_bg_opa(row, 65, 0);
         modal_glass_fill(row, sel, false);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
@@ -962,7 +961,7 @@ void ui_build_modal_roots(App *app)
         lv_obj_t *roots_focus_row = NULL;
         for (int i = 0; i < count; i++) {
             bool sel = i == app->roots_focus;
-            lv_obj_t *row = ui_rect(list, 0, i * 44, 760, 38, 12, PAL.card);
+            lv_obj_t *row = ui_comp_row(list, 0, i * 44, 760, 38, 12);
             lv_obj_set_style_bg_opa(row, 75, 0);
             modal_glass_fill(row, sel, false);
             lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);

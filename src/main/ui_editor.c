@@ -3,6 +3,7 @@
 #include "editor.h"
 #include "theme.h"
 #include "ui.h"
+#include "ui_glass_components.h"
 #include "util.h"
 
 #include <stdio.h>
@@ -72,7 +73,7 @@ void ui_build_editor(App *app)
         if (list_h > keep_h) list_h = keep_h;
     }
 
-    lv_obj_t *panel = ui_rect(app->ui.root, x, list_y, w, list_h, 20, PAL.surface);
+    lv_obj_t *panel = ui_comp_card(app->ui.root, x, list_y, w, list_h, 20);
     lv_obj_set_style_bg_opa(panel, 130, 0);
     lv_obj_set_style_shadow_width(panel, 18, 0);
     lv_obj_set_style_shadow_color(panel, lv_color_hex(PAL.is_light ? 0x406080 : 0x000000), 0);

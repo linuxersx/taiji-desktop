@@ -76,3 +76,21 @@ Settings rows and app category tabs now use `ui_comp_setting_row` /
 `ui_comp_tab`; the home sidebar and bottom bar already use `backdrop_liquid`
 and `ui_comp_bar_content`. Add new page components here rather than styling a
 single screen.
+
+## Deduplicated page elements (last pass)
+
+| Element | Single component | Call sites |
+| --- | --- | --- |
+| list / settings row | `ui_comp_row` | settings, apps edit, games collections, modal choice lists |
+| panel / card | `ui_comp_card` | editor panel, app empty state, modal lists |
+| chip / pill | `ui_comp_pill` | games platform chips |
+| category tab | `ui_comp_tab` | apps page |
+| primary button | `ui_comp_primary` | app empty-state action |
+| circular back / nav glyph | `ui_comp_icon_button` | games collection header |
+| settings row | `ui_comp_setting_row` | settings page |
+| bottom bar | `ui_comp_bar_content` | home + every framed page |
+| sidebar entry material | `backdrop_liquid` | desktop rails |
+
+Only the size/radius arguments differ per call site. Content-specific visuals
+(game cover art, app icons, controller badges, the floating category-nav disc)
+stay separate because they are artwork, not chrome.
