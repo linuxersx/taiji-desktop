@@ -3548,7 +3548,13 @@ void app_open_choice(App *app, ChoicePurpose purpose, const char *title)
 void app_close_modal(App *app)
 {
     if (app->modal == MODAL_NONE || app->modal_closing) return;
-    if (app->modal == MODAL_CONTROL) app_control_overlay_hide();
+    if (app->modal == MODAL_CONTROL) {
+        /* The overlay steals the ring while it is up.  If there is no saved
+         * page widget to give it back to, rebuild the page on close so its
+         * normal focus frame comes back instead of leaving no ring at all. */
+        if (!ui_focus_return_available()) app->restore_focus_after_modal = true;
+        app_control_overlay_hide();
+    }
     /* Keep the page snapshot alive through the fade; it is released when the
      * modal fully closes. */
     external_osk_hide(app);

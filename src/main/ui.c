@@ -459,6 +459,11 @@ void ui_modal_focus_drop(App *app)
     g_modal_return_focus = NULL;
 }
 
+bool ui_focus_return_available(void)
+{
+    return g_modal_return_focus != NULL && lv_obj_is_valid(g_modal_return_focus);
+}
+
 void ui_focus_rainbow_animate(lv_obj_t *obj)
 {
     if (!obj || !lv_obj_is_valid(obj)) return;
