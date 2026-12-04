@@ -190,7 +190,8 @@ static uint32_t readback_to_argb(uint32_t v, uint32_t format) {
 
 static struct taiji_layer_surface *find_osd_layer(
 		struct taiji_server *server, struct wlr_output *output) {
-	struct taiji_layer_surface *found = NULL;
+	struct taiji_layer_surface *osd = NULL;
+	struct taiji_layer_surface *control = NULL;
 	struct taiji_layer_surface *layer;
 	wl_list_for_each(layer, &server->layer_surfaces, link) {
 		struct wlr_layer_surface_v1 *surface = layer->layer_surface;
@@ -203,12 +204,15 @@ static struct taiji_layer_surface *find_osd_layer(
 		}
 		if (surface->namespace == NULL)
 			continue;
-		if (strcmp(surface->namespace, "taiji-osd") != 0 &&
-				strcmp(surface->namespace, "taiji-control") != 0)
-			continue;
-		found = layer;
+		if (strcmp(surface->namespace, "taiji-control") == 0) {
+			control = layer;
+		} else if (strcmp(surface->namespace, "taiji-osd") == 0) {
+			osd = layer;
+		}
 	}
-	return found;
+	/* When both glass layers are mapped, the control centre is the one the
+	 * user is looking at; never let a stale OSD layer win by list order. */
+	return control != NULL ? control : osd;
 }
 
 static void blur_hide(struct taiji_server *server,
@@ -316,7 +320,7 @@ static const char *glass_fs =
 	"   * the background visibly shifts inside the glass, not just at the rim. */\n"
 	"  vec2 card_uv = (u_card.xy + u_card.zw * 0.5) / u_size;\n"
 	"  vec2 body = card_uv + (v_uv - card_uv) * 0.94;\n"
-	"  vec3 col = tap(body + disp);\n"
+	"  vec3 col = frost(body + disp, max(6.0, 10.0 * u_scale));\n"
 	"  col = mix(col, u_tint, u_tint_amt * 0.35);\n"
 	"  float lit = max(dot(n, normalize(vec2(-0.65, -0.75))), 0.0);\n"
 	"  float rim = smoothstep(bezel / u_scale, 0.0, depth / u_scale);\n"
@@ -925,10 +929,18 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 	(void)full_w; (void)full_h;
 	int out_w = 0, out_h = 0;
 	wlr_output_transformed_resolution(wlr_output, &out_w, &out_h);
-	/* The full-screen cover/zoom cards do not need backdrop blur. */
-	if ((long)lw * lh > (long)out_w * out_h / 3) {
-		blur_hide(server, scene_output);
-		return false;
+	/* The full-screen cover/zoom cards do not need backdrop blur.  This
+	 * test must use logical pixels (lw/lh are logical) and must never skip
+	 * the control-centre panel: at 1280x720 its 1000x520 sheet is larger
+	 * than a third of the screen but still needs its backdrop. */
+	if (!control) {
+		double oscale_cmp = wlr_output->scale > 0.0 ? wlr_output->scale : 1.0;
+		int out_lw = (int)lround((double)out_w / oscale_cmp);
+		int out_lh = (int)lround((double)out_h / oscale_cmp);
+		if ((long)lw * lh > (long)out_lw * out_lh / 3) {
+			blur_hide(server, scene_output);
+			return false;
+		}
 	}
 
 	/* Capture a margin *outside* the card as well: a real glass rim bends
@@ -1052,8 +1064,15 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 		if (upright_capture(capture, cap_w, cap_h, &cap_box, wlr_output,
 				lx - scene_output->x, ly - scene_output->y, scale, uw, uh,
 				(int)read_format, &rgba, &luma, &upright_err)) {
+			/* The material shader samples the backdrop sparsely for the
+			 * lens/rim and its frost() taps are only a subtle refinement.
+			 * A 2-3 px pre-blur therefore left page text clearly legible
+			 * behind the panel, so the backdrop read as "not blurred".
+			 * Frost it with the same logical radius the CPU path uses;
+			 * the lens can still bend the already-blurred backdrop. */
 			blur_rgba_box(rgba, uw, uh,
-				clamp_int((int)lround(2.0 * scale), 1, 3));
+				clamp_int((int)lround(BLUR_LOGICAL_RADIUS * eff_scale),
+					2, 24));
 			int cpx = (int)lround((double)(card_lx - lx) * eff_scale);
 			int cpy = (int)lround((double)(card_ly - ly) * eff_scale);
 			int cpw = (int)lround((double)card_lw * eff_scale);
@@ -1161,14 +1180,12 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 	} else {
 		wlr_scene_buffer_set_buffer(server->blur_node, &blur->base);
 	}
-	/* Put the blurred backdrop above the page but below every overlay
-	 * layer surface (OSD and control centre). */
-	if (server->layer_overlay_tree != NULL &&
-			server->blur_node->node.parent != &server->layer_overlay_tree->node) {
-		wlr_scene_node_reparent(&server->blur_node->node,
-			server->layer_overlay_tree);
-		wlr_scene_node_lower_to_bottom(&server->blur_node->node);
-	}
+	/* Keep the glass node in the dedicated blur_tree.  It sits above the
+	 * page (toplevel/workspace trees) and below layer_overlay, which is
+	 * exactly where the OSD/control layer sheets composite over it.
+	 * Reparenting it into layer_overlay_tree and lowering it to the bottom
+	 * also worked, but made the ordering depend on layer-surface insertion
+	 * order; the dedicated tree is stable across overlay remaps. */
 	wlr_scene_node_set_position(&server->blur_node->node, lx, ly);
 	wlr_scene_buffer_set_dest_size(server->blur_node, lw, lh);
 	wlr_scene_node_set_enabled(&server->blur_node->node, true);
