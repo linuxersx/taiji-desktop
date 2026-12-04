@@ -79,7 +79,8 @@ static lv_obj_t *g_values[CTRL_ROWS];
 static lv_obj_t *g_title;
 static lv_obj_t *g_panel;
 static lv_obj_t *g_detail;
-static lv_obj_t *g_focus_frame;
+static uint8_t *g_base;
+static int64_t g_render_until;
 static lv_obj_t *g_focus_obj;
 static int g_focus_radius;
 static lv_font_t *g_font_title;
@@ -513,8 +514,6 @@ static lv_obj_t *pane_focus_marker(lv_obj_t *parent, int x, int y, int w, int h,
     lv_obj_set_style_border_width(f, 0, 0);
     lv_obj_remove_flag(f, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(f, LV_OBJ_FLAG_CLICKABLE);
-    g_focus_obj = f;
-    g_focus_radius = radius;
     return f;
 }
 
@@ -589,8 +588,6 @@ typedef struct {
     int32_t x, y, w, h, r;
 } FocusRect;
 
-#define RING_MAX_W 620
-#define RING_MAX_H 160
 #define RING_INSET 3.0f
 #define RING_HALF_W 2.4f
 #define RING_ALPHA 0.97f
@@ -602,8 +599,10 @@ static int32_t g_fr_prog;
 static bool g_fr_shown;
 static bool g_focus_scroll_pending;
 static lv_timer_t *g_focus_settle_timer;
-static uint8_t *g_ring_buf;
 static uint32_t g_ring_pal[360];
+static bool g_damage_full = true;
+static FocusRect g_dmg_prev;
+static bool g_dmg_prev_valid;
 
 static void ring_palette_init(void)
 {
@@ -616,27 +615,38 @@ static void ring_palette_init(void)
     }
 }
 
-static void ring_paint(int w, int h, int radius, float phase)
+static void render_for(int ms)
 {
-    if (!g_ring_buf) return;
-    uint32_t *buf = (uint32_t *)g_ring_buf;
-    memset(g_ring_buf, 0, (size_t)RING_MAX_W * RING_MAX_H * 4u);
-    if (w < 12 || h < 12) return;
+    int64_t until = now_ms() + ms;
+    if (until > g_render_until) g_render_until = until;
+    g_damage_full = true;
+}
 
+/* Draw the flowing ring straight into the presented ARGB pixels.  The base
+ * frame is rendered by LVGL only when the UI changes; steady frames never go
+ * through a full-screen LVGL repaint. */
+static void ring_composite(uint8_t *dst)
+{
+    if (!dst || !g_fr_shown || g_fr.w < 12 || g_fr.h < 12) return;
+    int w = g_fr.w, h = g_fr.h;
+    float phase = (float)(fmod((double)now_ms() / 1000.0 * 0.35, 1.0));
     float cx = (float)w * 0.5f, cy = (float)h * 0.5f;
     float hw = cx - RING_INSET;
     float hh = cy - RING_INSET;
     if (hw < 1.0f) hw = 1.0f;
     if (hh < 1.0f) hh = 1.0f;
-    float rad = (float)radius - RING_INSET + 1.0f;
+    float rad = (float)g_fr.r - RING_INSET + 1.0f;
     if (rad < 0.0f) rad = 0.0f;
     if (rad > hw) rad = hw;
     if (rad > hh) rad = hh;
 
     for (int y = 0; y < h; y++) {
-        uint32_t *row = buf + (size_t)y * (size_t)RING_MAX_W;
         float dy = (float)y + 0.5f - cy;
+        int py = g_fr.y + y;
+        if (py < 0 || py >= CTRL_H) continue;
         for (int x = 0; x < w; x++) {
+            int px = g_fr.x + x;
+            if (px < 0 || px >= CTRL_W) continue;
             float dx = (float)x + 0.5f - cx;
             float qx = fabsf(dx) - hw + rad;
             float qy = fabsf(dy) - hh + rad;
@@ -656,33 +666,31 @@ static void ring_paint(int w, int h, int radius, float phase)
             int seg = (int)(hu * 360.0f);
             if (seg < 0) seg = 0;
             if (seg > 359) seg = 359;
-            uint32_t a = (uint32_t)(cov * RING_ALPHA * 255.0f);
-            if (a == 0) continue;
-            row[x] = (a << 24) | (g_ring_pal[seg] & 0x00FFFFFFu);
+            int a = (int)(cov * RING_ALPHA * 255.0f);
+            if (a <= 0) continue;
+            uint32_t c = g_ring_pal[seg];
+            int sr = ((int)((c >> 16) & 0xFF) * a) / 255;
+            int sg = ((int)((c >> 8) & 0xFF) * a) / 255;
+            int sb = ((int)(c & 0xFF) * a) / 255;
+            uint32_t *dp = (uint32_t *)(dst + ((size_t)py * CTRL_W + px) * 4u);
+            uint32_t d = *dp;
+            int inv = 255 - a;
+            int dr = (int)(d & 0xFF), dg = (int)((d >> 8) & 0xFF);
+            int db = (int)((d >> 16) & 0xFF), da = (int)((d >> 24) & 0xFF);
+            int orr = sr + dr * inv / 255;
+            int ogg = sg + dg * inv / 255;
+            int obb = sb + db * inv / 255;
+            int oa = a + da * inv / 255;
+            *dp = ((uint32_t)oa << 24) | ((uint32_t)orr << 16) |
+                  ((uint32_t)ogg << 8) | (uint32_t)obb;
         }
     }
-}
-
-static void focus_fr_apply(void)
-{
-    if (!g_focus_frame) return;
-    lv_obj_set_pos(g_focus_frame, g_fr.x, g_fr.y);
-    ring_paint(g_fr.w, g_fr.h, g_fr.r,
-               (float)(fmod((double)now_ms() / 1000.0 * 0.35, 1.0)));
-    lv_obj_invalidate(g_focus_frame);
-}
-
-static void ring_tick(void)
-{
-    if (!g_focus_frame || !g_fr_shown) return;
-    ring_paint(g_fr.w, g_fr.h, g_fr.r,
-               (float)(fmod((double)now_ms() / 1000.0 * 0.35, 1.0)));
-    lv_obj_invalidate(g_focus_frame);
 }
 
 static void focus_pos_cb(void *var, int32_t v)
 {
     (void)var;
+    g_damage_full = true;
     g_fr_prog = v;
     int64_t p = v;
     g_fr.x = g_fr_from.x + (g_fr_to.x - g_fr_from.x) * p / 100;
@@ -690,37 +698,23 @@ static void focus_pos_cb(void *var, int32_t v)
     g_fr.w = g_fr_from.w + (g_fr_to.w - g_fr_from.w) * p / 100;
     g_fr.h = g_fr_from.h + (g_fr_to.h - g_fr_from.h) * p / 100;
     g_fr.r = g_fr_from.r + (g_fr_to.r - g_fr_from.r) * p / 100;
-    focus_fr_apply();
 }
 
-static void focus_frame_init(lv_obj_t *panel)
+static void focus_frame_init(void)
 {
     ring_palette_init();
-    g_ring_buf = calloc((size_t)RING_MAX_W * RING_MAX_H, 4u);
-    if (!g_ring_buf) return;
-    g_focus_frame = lv_canvas_create(panel);
-    lv_canvas_set_buffer(g_focus_frame, g_ring_buf, RING_MAX_W, RING_MAX_H,
-                         LV_COLOR_FORMAT_ARGB8888);
-    lv_obj_set_pos(g_focus_frame, 0, 0);
-    lv_obj_remove_flag(g_focus_frame, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(g_focus_frame, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(g_focus_frame, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void focus_move_to(const FocusRect *target, bool animate)
 {
-    if (!g_focus_frame) return;
     if (!target) {
         g_fr_shown = false;
-        lv_obj_add_flag(g_focus_frame, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    lv_obj_remove_flag(g_focus_frame, LV_OBJ_FLAG_HIDDEN);
     if (!g_fr_shown || !animate) {
         g_fr = *target;
         g_fr_shown = true;
         lv_anim_del(&g_fr_prog, focus_pos_cb);
-        focus_fr_apply();
         return;
     }
     if (g_fr_to.x == target->x && g_fr_to.y == target->y &&
@@ -738,6 +732,7 @@ static void focus_move_to(const FocusRect *target, bool animate)
     lv_anim_set_duration(&a, 170);
     lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
     lv_anim_start(&a);
+    render_for(240);
 }
 
 /* Follow the current focus target, expressed in panel coordinates.  Because
@@ -745,7 +740,6 @@ static void focus_move_to(const FocusRect *target, bool animate)
  * coordinates rather than caching a rect. */
 static void focus_frame_refresh(bool animate)
 {
-    if (!g_focus_frame) return;
     if (!g_focus_obj || !lv_obj_is_valid(g_focus_obj)) {
         focus_move_to(NULL, false);
         return;
@@ -780,8 +774,10 @@ static void focus_schedule_settle(void)
         g_focus_settle_timer = NULL;
     }
     g_focus_settle_timer = lv_timer_create(focus_settle_cb, 380, NULL);
-    if (g_focus_settle_timer)
+    if (g_focus_settle_timer) {
         lv_timer_set_repeat_count(g_focus_settle_timer, 1);
+        render_for(460);
+    }
 }
 
 /* ── detail pane slide ──────────────────────────────────────────────────── */
@@ -791,6 +787,7 @@ static int32_t g_pane_off;
 static void pane_slide_cb(void *var, int32_t v)
 {
     (void)var;
+    g_damage_full = true;
     g_pane_off = v;
     lv_obj_set_x(g_detail, CTRL_PANE_X + v);
 }
@@ -842,7 +839,6 @@ static void update_ui(void)
     for (int i = 0; i < CTRL_ROWS; i++) {
         if (!g_cards[i]) continue;
         bool selected = i == g_focus;
-        bool focused = selected && g_col == 0;
         lv_obj_set_style_border_color(g_cards[i], lv_color_hex(0xFFFFFF), 0);
         lv_obj_set_style_border_opa(g_cards[i], selected ? 46 : 24, 0);
         lv_obj_set_style_border_width(g_cards[i], 1, 0);
@@ -857,6 +853,16 @@ static int g_last_section = -1;
 static lv_obj_t *g_list_obj;
 static int g_restore_list_y = -1;
 static int g_restore_detail_y = -1;
+static lv_obj_t *g_dev_rows[CTRL_LIST_MAX];
+static bool g_dev_row_conn[CTRL_LIST_MAX];
+static int g_dev_rows_n;
+static lv_obj_t *g_vol_rows[64];
+static bool g_vol_row_sub[64];
+static int g_vol_rows_n;
+static lv_obj_t *g_pill_nodes[2][4];
+static lv_obj_t *g_power_labels[2];
+static lv_obj_t *g_power_mark[3]; /* brightness, fan, persist */
+static lv_obj_t *g_adv_mark[12];
 
 /* Is obj fully inside the clip area of parent (scroll aware)? */
 static bool obj_visible_in(lv_obj_t *parent, lv_obj_t *obj)
@@ -908,6 +914,8 @@ static void build_device_pane(void)
         lv_obj_set_style_border_opa(row, focused ? 30 : (connected ? 95 : 22), 0);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         add_tap(row, is_bt ? "bt %d" : "wifi %d", idx, idx);
+        g_dev_rows[i] = row;
+        g_dev_row_conn[i] = connected;
         if (focused) {
             focus_row = row;
             g_focus_obj = row;
@@ -940,6 +948,7 @@ static void build_device_pane(void)
             lv_label_set_long_mode(m, LV_LABEL_LONG_DOT);
         }
     }
+    g_dev_rows_n = g_dev_count;
     lv_obj_update_layout(list);
     g_list_obj = list;
     if (g_restore_list_y >= 0) {
@@ -995,8 +1004,9 @@ static void build_power_pane(void)
         if (!avail || count <= 0) continue;
         bool section_focus = g_col == 1 &&
             ((gpu && g_power_row == 1) || (!gpu && g_power_row == 0));
-        pane_label(g_detail, gpu ? "GPU" : "CPU", g_font_small,
-                   section_focus ? 0x64D2FF : 0xEAF2FF, pad, y, 62, 40);
+        g_power_labels[m] = pane_label(g_detail, gpu ? "GPU" : "CPU",
+                   g_font_small, section_focus ? 0x64D2FF : 0xEAF2FF,
+                   pad, y, 62, 40);
         int gap = 8;
         int bx = pad + 58;
         int bw = (cw - 58 - (count - 1) * gap) / count;
@@ -1016,9 +1026,10 @@ static void build_power_pane(void)
             lv_obj_set_style_border_opa(pill, 26, 0);
             lv_obj_add_flag(pill, LV_OBJ_FLAG_CLICKABLE);
             add_tap(pill, gpu ? "gmode %d" : "cmode %d", mv, mv);
+            g_pill_nodes[m][i] = pill;
             if (focused) {
                 g_focus_obj = pill;
-                g_focus_radius = 17;
+                g_focus_radius = 23;
             }
             const char *lab = gpu ? g_gpu_labels[i] : g_perf_labels[i];
             lv_obj_t *l = pane_label(pill, lab, g_font_tiny, 0xEAF2FF,
@@ -1058,8 +1069,11 @@ static void build_power_pane(void)
         snprintf(t, sizeof(t), "  %d°C", g_fan_temp);
         strncat(fan_s, t, sizeof(fan_s) - strlen(fan_s) - 1);
     }
-    if (g_col == 1 && g_power_row == 2)
-        pane_focus_marker(g_detail, pad - 4, y - 8, cw + 8, 108, 12);
+    g_power_mark[0] = pane_focus_marker(g_detail, pad - 4, y - 8, cw + 8, 80, 12);
+    if (g_col == 1 && g_power_row == 2) {
+        g_focus_obj = g_power_mark[0];
+        g_focus_radius = 12;
+    }
     pane_label(g_detail, "风扇", g_font_small, 0xEAF2FF, pad, y, 78, 40);
     pane_label(g_detail, fan_s, g_font_small, 0xC2CCDA, pad + 72, y,
                cw - 220, 40);
@@ -1077,8 +1091,11 @@ static void build_power_pane(void)
     pane_slider(g_detail, pad, y + 42, cw, fan_pct,
                 g_fan_avail ? "fan %d" : NULL, 5, 100);
     y += 74;
-    if (g_col == 1 && g_power_row == 3)
-        pane_focus_marker(g_detail, pad - 4, y - 2, cw + 8, 44, 10);
+    g_power_mark[1] = pane_focus_marker(g_detail, pad - 4, y - 2, cw + 8, 44, 10);
+    if (g_col == 1 && g_power_row == 3) {
+        g_focus_obj = g_power_mark[1];
+        g_focus_radius = 10;
+    }
     lv_obj_t *fpersist = pane_box(g_detail, pad, y, cw, 44, 12,
                                   0x0A0F18, 40);
     lv_obj_add_flag(fpersist, LV_OBJ_FLAG_CLICKABLE);
@@ -1094,8 +1111,11 @@ static void build_power_pane(void)
     lv_obj_t *advhead = pane_box(g_detail, pad, y, cw, 44, 10, 0x0A0F18, 0);
     lv_obj_add_flag(advhead, LV_OBJ_FLAG_CLICKABLE);
     add_tap(advhead, "advtoggle", -1, -1);
-    if (g_col == 1 && g_power_row == 4 && (!g_adv_open || g_adv_focus < 0))
-        pane_focus_marker(g_detail, pad, y, cw, 44, 10);
+    g_power_mark[2] = pane_focus_marker(g_detail, pad, y, cw, 44, 10);
+    if (g_col == 1 && g_power_row == 4 && (!g_adv_open || g_adv_focus < 0)) {
+        g_focus_obj = g_power_mark[2];
+        g_focus_radius = 10;
+    }
     pane_label(advhead, "高级频率", g_font_small, 0xEAF2FF, 6, 5, 260, 36);
     lv_obj_t *chev = pane_label(advhead, g_adv_open ? LV_SYMBOL_UP : LV_SYMBOL_DOWN,
                                 g_font_tiny, 0x9AA6B8, cw - 40, 7, 30, 30);
@@ -1104,8 +1124,11 @@ static void build_power_pane(void)
     if (g_adv_open) {
         for (int i = 0; i < g_adv_count; i++) {
             AdvRow *a = &g_adv[i];
-            if (g_col == 1 && g_power_row == 4 && g_adv_focus == i)
-                pane_focus_marker(g_detail, pad, y - 2, cw, 70, 8);
+            g_adv_mark[i] = pane_focus_marker(g_detail, pad, y - 2, cw, 70, 8);
+            if (g_col == 1 && g_power_row == 4 && g_adv_focus == i) {
+                g_focus_obj = g_adv_mark[i];
+                g_focus_radius = 8;
+            }
             char lab[96];
             if (a->gpu && a->unit[0] && strcmp(a->unit, "level") == 0)
                 snprintf(lab, sizeof(lab), "%s  %d/%d", a->label,
@@ -1214,6 +1237,8 @@ static void build_volume_pane(void)
         lv_obj_set_style_border_opa(row, focused ? 30 : 20, 0);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         add_tap(row, "volact %d", i, i);
+        g_vol_rows[i] = row;
+        g_vol_row_sub[i] = sub;
         if (focused) {
             focus_row = row;
             g_focus_obj = row;
@@ -1250,6 +1275,7 @@ static void build_volume_pane(void)
         }
         ry += row_h + 7;
     }
+    g_vol_rows_n = g_volrow_count;
     lv_obj_update_layout(list);
     g_list_obj = list;
     if (g_restore_list_y >= 0) {
@@ -1262,6 +1288,104 @@ static void build_volume_pane(void)
     }
 }
 
+/* Focus-only state update: reuse the widgets built for the current section
+ * instead of destroying and rebuilding the whole pane on every D-pad step.
+ * Avoids both the relayout spike and the visible content blink. */
+static void update_focus_only(void)
+{
+    bool scroll_pending = false;
+    g_damage_full = true;
+    g_focus_obj = NULL;
+    g_focus_radius = 0;
+
+    if (g_col == 1) {
+        if (g_focus == 0 || g_focus == 1) {
+            for (int i = 0; i < g_dev_rows_n; i++) {
+                int idx = g_item_first + i;
+                bool focused = g_item_focus == idx;
+                lv_obj_set_style_border_opa(g_dev_rows[i],
+                    focused ? 30 : (g_dev_row_conn[i] ? 95 : 22), 0);
+                lv_obj_set_style_bg_opa(g_dev_rows[i],
+                    focused ? 58 : (g_dev_row_conn[i] ? 48 : 38), 0);
+                if (focused) {
+                    g_focus_obj = g_dev_rows[i];
+                    g_focus_radius = 20;
+                }
+            }
+            if (g_focus_obj && g_list_obj &&
+                !obj_visible_in(g_list_obj, g_focus_obj)) {
+                lv_obj_scroll_to_view(g_focus_obj, LV_ANIM_ON);
+                scroll_pending = true;
+            }
+        } else if (g_focus == 3) {
+            for (int i = 0; i < g_vol_rows_n; i++) {
+                bool focused = g_item_focus == i;
+                lv_obj_set_style_border_opa(g_vol_rows[i], focused ? 30 : 20, 0);
+                lv_obj_set_style_bg_opa(g_vol_rows[i],
+                    focused ? 46 : (g_vol_row_sub[i] ? 28 : 36), 0);
+                if (focused) {
+                    g_focus_obj = g_vol_rows[i];
+                    g_focus_radius = 12;
+                }
+            }
+            if (g_focus_obj && g_list_obj &&
+                !obj_visible_in(g_list_obj, g_focus_obj)) {
+                lv_obj_scroll_to_view(g_focus_obj, LV_ANIM_ON);
+                scroll_pending = true;
+            }
+        } else if (g_focus == 2) {
+            if (g_power_labels[0])
+                lv_obj_set_style_text_color(g_power_labels[0],
+                    lv_color_hex(g_power_row == 0 ? 0x64D2FF : 0xEAF2FF), 0);
+            if (g_power_labels[1])
+                lv_obj_set_style_text_color(g_power_labels[1],
+                    lv_color_hex(g_power_row == 1 ? 0x64D2FF : 0xEAF2FF), 0);
+
+            int target_y = 0;
+            if (g_power_row == 0 || g_power_row == 1) {
+                int m = g_power_row;
+                if (g_item_focus >= 0 && g_item_focus < 4 &&
+                    g_pill_nodes[m][g_item_focus]) {
+                    g_focus_obj = g_pill_nodes[m][g_item_focus];
+                    g_focus_radius = 23;
+                }
+                target_y = m == 0 ? 140 : 200;
+            } else if (g_power_row == 2) {
+                g_focus_obj = g_power_mark[0];
+                g_focus_radius = 12;
+                target_y = 160;
+            } else if (g_power_row == 3) {
+                g_focus_obj = g_power_mark[1];
+                g_focus_radius = 10;
+                target_y = 260;
+            } else if (g_power_row == 4) {
+                if (g_adv_open && g_adv_focus >= 0 && g_adv_focus < g_adv_count) {
+                    g_focus_obj = g_adv_mark[g_adv_focus];
+                    g_focus_radius = 8;
+                    target_y = 330 + g_adv_focus * 70;
+                } else {
+                    g_focus_obj = g_power_mark[2];
+                    g_focus_radius = 10;
+                    target_y = g_adv_open ? 330 : 310;
+                }
+            }
+            if (target_y > 0) {
+                int cur = lv_obj_get_scroll_y(g_detail);
+                if (target_y < cur || target_y > cur + CTRL_PANE_H - 90) {
+                    lv_obj_scroll_to_y(g_detail, target_y, LV_ANIM_ON);
+                    scroll_pending = true;
+                }
+            }
+        }
+    }
+    if (!g_focus_obj && g_focus >= 0 && g_focus < CTRL_ROWS) {
+        g_focus_obj = g_cards[g_focus];
+        g_focus_radius = 28;
+    }
+    if (scroll_pending) focus_schedule_settle();
+    else focus_frame_refresh(true);
+}
+
 static void build_detail(void)
 {
     if (!g_detail) return;
@@ -1272,6 +1396,12 @@ static void build_detail(void)
                            ? lv_obj_get_scroll_y(g_list_obj) : -1;
     g_restore_detail_y = same_section ? lv_obj_get_scroll_y(g_detail) : -1;
     g_list_obj = NULL;
+    g_dev_rows_n = 0;
+    g_vol_rows_n = 0;
+    memset(g_pill_nodes, 0, sizeof(g_pill_nodes));
+    memset(g_power_labels, 0, sizeof(g_power_labels));
+    memset(g_power_mark, 0, sizeof(g_power_mark));
+    memset(g_adv_mark, 0, sizeof(g_adv_mark));
     g_tap_count = 0;
     lv_obj_clean(g_detail);
     for (int i = 0; i < CTRL_ROWS; i++)
@@ -1293,6 +1423,7 @@ static void build_detail(void)
 
     bool slide = !same_section;
     g_detail_viewkey = g_focus;
+    g_damage_full = true;
 
     bool pending_scroll = g_focus_scroll_pending;
     g_focus_scroll_pending = false;
@@ -1305,6 +1436,7 @@ static void build_detail(void)
      * the pane slide in underneath it.  If a list/scroll animation is still
      * running, wait for it to settle before resolving the row rect. */
     pane_slide_reset();
+    render_for(220);
     if (pending_scroll) focus_schedule_settle();
     else focus_frame_refresh(true);
     if (slide) pane_slide_start();
@@ -1335,6 +1467,49 @@ static int split_fields(char *line, char **out, int max)
 static int atoi_field(char **f, int n, int i, int def)
 {
     return i < n && f[i] ? atoi(f[i]) : def;
+}
+
+static void make_sig(const char *s, char *dst, size_t cap)
+{
+    size_t o = 0;
+    if (!s) s = "";
+    const char *p = s;
+    while (*p && o + 2 < cap) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len >= 2 && p[0] == 'H' && p[1] == 0x1f) {
+            int idx = 0;
+            const char *q = p, *end = p + len;
+            while (q <= end) {
+                const char *sep = NULL;
+                for (const char *r = q; r < end; r++)
+                    if (*r == 0x1f) { sep = r; break; }
+                size_t flen = sep ? (size_t)(sep - q) : (size_t)(end - q);
+                if (idx == 2 || idx == 3 || idx == 27 || idx == 29) {
+                    if (o + 2 < cap) dst[o++] = '0';
+                } else {
+                    if (o + flen + 2 >= cap) break;
+                    memcpy(dst + o, q, flen);
+                    o += flen;
+                }
+                if (!sep) break;
+                if (o + 2 < cap) dst[o++] = 0x1f;
+                q = sep + 1;
+                idx++;
+            }
+        } else {
+            if (o + len + 2 >= cap) break;
+            memcpy(dst + o, p, len);
+            o += len;
+        }
+        if (nl) {
+            if (o + 2 < cap) dst[o++] = '\n';
+            p = nl + 1;
+        } else {
+            break;
+        }
+    }
+    dst[o] = 0;
 }
 
 static void parse_state(const char *s)
@@ -1426,15 +1601,16 @@ static void parse_state(const char *s)
             copy_field(r->value, sizeof(r->value), f[9]);
         }
     }
-    bool need_rebuild = true;
     static char last_sig[8192];
-    if (strcmp(last_sig, s ? s : "") == 0) need_rebuild = false;
-    if (need_rebuild) {
-        snprintf(last_sig, sizeof(last_sig), "%s", s ? s : "");
-    }
+    char sig[8192];
+    make_sig(s, sig, sizeof(sig));
+    bool need_rebuild = strcmp(last_sig, sig) != 0;
+    if (need_rebuild)
+        snprintf(last_sig, sizeof(last_sig), "%s", sig);
     free(copy);
     update_ui();
     if (need_rebuild) build_detail();
+    else update_focus_only();
 }
 
 /* ── panel lifecycle ────────────────────────────────────────────────────── */
@@ -1442,13 +1618,21 @@ static void parse_state(const char *s)
 static void present(void)
 {
     if (!g_visible || !g_configured || !g_surface) return;
-    /* FULL render mode: LVGL repaints every object each frame, so start from
-     * a cleared transparent buffer.  Without this, the translucent glass is
-     * blended on top of the previous frame and the panel visibly flickers. */
-    memset(g_buf, 0, g_buf_size);
-    ring_tick();
-    lv_timer_handler();
-    lv_refr_now(NULL);
+    bool rerender = g_damage_full || now_ms() < g_render_until;
+    if (rerender) {
+        /* FULL render mode: LVGL repaints every object, so start from a
+         * cleared transparent buffer (otherwise translucent glass blends on
+         * top of the previous frame and flickers). */
+        memset(g_buf, 0, g_buf_size);
+        /* FULL mode only repaints invalidated areas; force the whole screen
+         * so a frame that was cleared above is actually rebuilt. */
+        lv_obj_t *scr = lv_screen_active();
+        if (scr) lv_obj_invalidate(scr);
+        lv_timer_handler();
+        lv_refr_now(NULL);
+        memcpy(g_base, g_buf, g_buf_size);
+        g_damage_full = false;
+    }
 
     struct shm_buf *b = &g_bufs[g_buf_idx];
     if (b->busy) {
@@ -1456,10 +1640,34 @@ static void present(void)
         b = &g_bufs[g_buf_idx];
         if (b->busy) return;
     }
-    memcpy(b->data, g_buf, g_buf_size);
+    memcpy(b->data, g_base, g_buf_size);
+    ring_composite(b->data);
     b->busy = true;
     wl_surface_attach(g_surface, b->buffer, 0, 0);
-    wl_surface_damage_buffer(g_surface, 0, 0, CTRL_W, CTRL_H);
+    if (rerender || !g_fr_shown) {
+        wl_surface_damage_buffer(g_surface, 0, 0, CTRL_W, CTRL_H);
+    } else {
+        /* Only the flowing ring changes on steady frames: damage the union of
+         * the previous and current ring rects so the compositor can leave the
+         * rest of the output (and its blur) alone. */
+        int x1 = g_fr.x, y1 = g_fr.y;
+        int x2 = g_fr.x + g_fr.w, y2 = g_fr.y + g_fr.h;
+        if (g_dmg_prev_valid) {
+            if (g_dmg_prev.x < x1) x1 = g_dmg_prev.x;
+            if (g_dmg_prev.y < y1) y1 = g_dmg_prev.y;
+            if (g_dmg_prev.x + g_dmg_prev.w > x2) x2 = g_dmg_prev.x + g_dmg_prev.w;
+            if (g_dmg_prev.y + g_dmg_prev.h > y2) y2 = g_dmg_prev.y + g_dmg_prev.h;
+        }
+        x1 -= 10; y1 -= 10; x2 += 10; y2 += 10;
+        if (x1 < 0) x1 = 0;
+        if (y1 < 0) y1 = 0;
+        if (x2 > CTRL_W) x2 = CTRL_W;
+        if (y2 > CTRL_H) y2 = CTRL_H;
+        if (x2 > x1 && y2 > y1)
+            wl_surface_damage_buffer(g_surface, x1, y1, x2 - x1, y2 - y1);
+    }
+    g_dmg_prev = g_fr;
+    g_dmg_prev_valid = g_fr_shown;
     wl_surface_commit(g_surface);
     wl_display_flush(g_dpy);
     g_buf_idx ^= 1;
@@ -1493,6 +1701,8 @@ static void show_panel(void)
         wl_display_flush(g_dpy);
     }
     g_visible = true;
+    g_damage_full = true;
+    g_dmg_prev_valid = false;
     if (g_configured) present();
 }
 
@@ -1618,7 +1828,7 @@ static void build_ui(void)
 
     /* The ring is the topmost child of the panel: it follows cards and rows
      * without being clipped by the scrolling detail pane. */
-    focus_frame_init(panel);
+    focus_frame_init();
     update_ui();
 }
 
@@ -1673,6 +1883,8 @@ int main(void)
     g_disp = lv_display_create(CTRL_W, CTRL_H);
     g_buf_size = (size_t)CTRL_W * CTRL_H * 4u;
     g_buf = calloc(1, g_buf_size);
+    g_base = calloc(1, g_buf_size);
+    if (!g_base) return 1;
     lv_display_set_color_format(g_disp, LV_COLOR_FORMAT_ARGB8888_PREMULTIPLIED);
     lv_display_set_buffers(g_disp, g_buf, NULL, (uint32_t)g_buf_size,
                            LV_DISPLAY_RENDER_MODE_FULL);
@@ -1687,7 +1899,7 @@ int main(void)
             { .fd = g_sock, .events = POLLIN },
             { .fd = wl_fd, .events = POLLIN },
         };
-        int timeout = 16;
+        int timeout = 8;
         int rc = poll(fds, 2, timeout);
         if (rc < 0 && errno != EINTR) break;
         if (fds[0].revents & POLLIN) {
@@ -1699,7 +1911,7 @@ int main(void)
             if (wl_display_dispatch(g_dpy) < 0) break;
         }
         if (g_visible && now_ms() >= next) {
-            next = now_ms() + 33;
+            next = now_ms() + 16;
             present();
         }
     }

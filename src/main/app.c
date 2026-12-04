@@ -1884,9 +1884,24 @@ static void overlay_add_volume_rows(App *app, char *msg, size_t cap, size_t *off
     }
 }
 
+/* While the control centre layer is on screen the page underneath is fully
+ * covered.  Pause LVGL's refresh timer so the kiosk stops re-rendering and
+ * uploading a 1080p page every frame; the compositor then keeps the glass
+ * backdrop static instead of rebuilding it at 60 Hz. */
+static void control_overlay_pause_refresh(bool pause)
+{
+    lv_display_t *d = lv_display_get_default();
+    if (!d) return;
+    lv_timer_t *rt = lv_display_get_refr_timer(d);
+    if (!rt) return;
+    if (pause) lv_timer_pause(rt);
+    else lv_timer_resume(rt);
+}
+
 void app_control_overlay_update(App *app)
 {
     if (!app || app->modal != MODAL_CONTROL) return;
+    if (!g_control_overlay_active) control_overlay_pause_refresh(true);
     g_control_overlay_active = true;
 
     int total = 0;
@@ -2211,6 +2226,7 @@ static void control_cmd_poll(App *app)
 
 void app_control_overlay_hide(void)
 {
+    if (g_control_overlay_active) control_overlay_pause_refresh(false);
     g_control_overlay_active = false;
     control_overlay_send("hide");
 }
@@ -8386,7 +8402,21 @@ void app_run(App *app)
             }
         }
 
-        if (!app->ui_suspended) {
+        if (!app->ui_suspended && g_control_overlay_active) {
+            /* The control centre is its own compositor layer and covers the
+             * page completely.  Stop rendering/presenting the 1080p page here:
+             * a full software redraw every frame is what heated the device and
+             * forced the compositor to rebuild the glass backdrop.  Only push
+             * the lightweight state model to the overlay. */
+            static uint32_t last_ov_push;
+            if (lv_tick_get() - last_ov_push > 500) {
+                last_ov_push = lv_tick_get();
+                app_control_overlay_update(app);
+            }
+            /* Nothing below blocks while the page is idle; without a short
+             * sleep this loop would spin a core for no reason. */
+            usleep(8000);
+        } else if (!app->ui_suspended) {
             ui_modal_render_tick(app);
             lv_timer_handler();
             /* Selecting a task completes the zoom animation during the timer
@@ -8394,12 +8424,12 @@ void app_run(App *app)
              * overview/desktop one last time between the full-screen frame
              * and the app (the "desktop flash").  Skip that frame. */
             if (!app->ui_suspended) {
-            lv_refr_now(NULL);
-            ui_tick(app);
-            /* Presenter glass removes the per-card canvases, so LVGL clears
-             * transparent panels in place.  Upload the whole framebuffer to
-             * make sure those cleared areas replace the previous texture. */
-            backend_present(&app->backend);
+                lv_refr_now(NULL);
+                ui_tick(app);
+                /* Presenter glass removes the per-card canvases, so LVGL clears
+                 * transparent panels in place.  Upload the whole framebuffer to
+                 * make sure those cleared areas replace the previous texture. */
+                backend_present(&app->backend);
             if (getenv("TAIJI_OVERVIEW_DEBUG") && ui_overview_paging_active()) {
                 /* Temporary paging frame trace (TAIJI_OVERVIEW_DEBUG only). */
                 const char *rt = getenv("XDG_RUNTIME_DIR");

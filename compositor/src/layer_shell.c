@@ -127,7 +127,11 @@ static void layer_surface_commit(struct wl_listener *listener, void *data) {
 	}
 
 	if (layer_is_glass(surface)) {
-		taiji_blur_mark_dirty(layer->server, surface->output);
+		/* A glass layer's own frame only changes the glass texture, never the
+		 * backdrop that the blur is built from.  Recapturing the whole scene
+		 * for every focus-animation frame burns a core and makes the backdrop
+		 * shimmer, so leave the cached glass intact; backdrop changes arrive
+		 * as commits from the windows below (xdg/xwayland/layer). */
 	}
 }
 
