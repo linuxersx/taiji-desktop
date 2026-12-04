@@ -1,7 +1,7 @@
 pkgbase = taiji-bin
 	pkgdesc = Taiji retro game library, app launcher and kiosk frontend (prebuilt aarch64)
 	pkgver = 1.0.0
-	pkgrel = 072
+	pkgrel = 073
 	install = taiji-bin.install
 	arch = aarch64
 	license = GPL-3.0-or-later
@@ -66,6 +66,6 @@ pkgbase = taiji-bin
 	optdepends = joystick: joystick testing tools
 	optdepends = armdeck-osk: external Wayland virtual keyboard
 	source = taiji-1.0.0-aarch64.tar.gz
-	sha256sums = 92b1b0602d9f029239a75e5e753ff5d62a56c9e33481df24ccefed7caf2f86b2
+	sha256sums = 12423103d26ba9362f0d56a9fa1e25945ae8356f4c29e78ba5d3254aa1494207
 
 pkgname = taiji-bin

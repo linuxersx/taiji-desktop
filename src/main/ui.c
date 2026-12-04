@@ -2341,14 +2341,52 @@ static void ui_modal_page_hide(App *app)
     }
 }
 
-static void ui_modal_page_show(void)
+static void ui_modal_page_visible(bool visible)
 {
     for (int i = 0; i < g_modal_hidden_n; i++) {
         lv_obj_t *c = g_modal_hidden[i];
-        if (c && lv_obj_is_valid(c))
-            lv_obj_remove_flag(c, LV_OBJ_FLAG_HIDDEN);
+        if (!c || !lv_obj_is_valid(c)) continue;
+        if (visible) lv_obj_remove_flag(c, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+static void ui_modal_page_show(void)
+{
+    ui_modal_page_visible(true);
     g_modal_hidden_n = 0;
+}
+
+static void ui_modal_children_visible(App *app, bool visible)
+{
+    if (!app || !app->ui.modal) return;
+    uint32_t n = lv_obj_get_child_count(app->ui.modal);
+    for (uint32_t i = 0; i < n; i++) {
+        lv_obj_t *c = lv_obj_get_child(app->ui.modal, (int32_t)i);
+        if (!c) continue;
+        if (visible) lv_obj_remove_flag(c, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* Two-pass dialog rendering: odd frames draw the live page (with its glass)
+ * into the page texture without presenting; even frames draw the dialog over
+ * that texture and present.  This keeps dynamic page content live behind the
+ * glass instead of freezing a frame. */
+void ui_modal_render_tick(App *app)
+{
+    static int toggle;
+    if (!app || !app->ui.modal || app->modal == MODAL_NONE) {
+        toggle = 0;
+        present_set_page_pass(false);
+        return;
+    }
+    bool page_pass = !app->modal_closing && ((toggle++ & 1) == 0);
+    ui_modal_page_visible(page_pass);
+    ui_modal_children_visible(app, !page_pass);
+    present_set_page_pass(page_pass);
+    if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
+    backend_request_full_redraw(&app->backend);
 }
 
 static void ui_modal_page_reset(void)

@@ -348,6 +348,7 @@ public:
 
     void request_page_capture() override { capture_page_next_ = true; }
     void set_page_live(bool live) override { page_live_ = live; }
+    void set_page_pass(bool pass) override { page_pass_ = pass; }
 
     void set_page(const uint32_t* argb, int w, int h) override
     {
@@ -440,7 +441,7 @@ public:
                          GL_RGBA, GL_UNSIGNED_BYTE, page_px_);
             page_dirty_ = false;
         }
-        if (!page_live_ && page_tex_ && page_w_ > 0 && prog_) {
+        if (!page_live_ && !page_pass_ && page_tex_ && page_w_ > 0 && prog_) {
             /* The page behind a dialog, drawn without its live widgets so the
              * dialog glass can sample it without page text bleeding over. */
             glUseProgram(prog_);
@@ -577,7 +578,7 @@ public:
             glDrawArrays(GL_TRIANGLES, 0, 3);
             glBindVertexArray(0);
         }
-        if (page_live_ && dw > 0 && dh > 0) {
+        if (page_pass_ && dw > 0 && dh > 0) {
             if (!page_tex_) {
                 glGenTextures(1, &page_tex_);
                 glBindTexture(GL_TEXTURE_2D, page_tex_);
@@ -596,7 +597,7 @@ public:
             glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, dw, dh);
         }
         glFlush();
-        SDL_GL_SwapWindow(win_);
+        if (!page_pass_) SDL_GL_SwapWindow(win_);
         last_ms_ = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 /
                    (double)SDL_GetPerformanceFrequency();
     }
@@ -631,6 +632,7 @@ private:
     bool page_dirty_ = false;
     bool capture_page_next_ = false;
     bool page_live_ = true;
+    bool page_pass_ = false;
     bool glass_ok_ = false;
     GLuint wall_tex_ = 0;
     const uint32_t* wall_px_ = nullptr;

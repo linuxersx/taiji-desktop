@@ -72,6 +72,7 @@ public:
     virtual void clear_page() {}
     virtual void request_page_capture() {}
     virtual void set_page_live(bool live) { (void)live; }
+    virtual void set_page_pass(bool pass) { (void)pass; }
     virtual void set_glass(const PresentGlass* items, int count)
     {
         (void)items; (void)count;

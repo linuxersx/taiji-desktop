@@ -7828,6 +7828,7 @@ void app_run(App *app)
         }
 
         if (!app->ui_suspended) {
+            ui_modal_render_tick(app);
             lv_timer_handler();
             /* Selecting a task completes the zoom animation during the timer
              * pass and suspends the UI.  Rendering here would present the

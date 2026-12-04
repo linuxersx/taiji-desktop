@@ -204,6 +204,7 @@ void ui_init(Ui *ui);
 void ui_build(struct App *app);
 void ui_update(struct App *app);
 void ui_build_modal(struct App *app);
+void ui_modal_render_tick(struct App *app);
 void ui_refresh_modal(struct App *app);
 void ui_choice_focus_update(struct App *app);
 void ui_ime_show(struct App *app);
