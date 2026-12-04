@@ -742,9 +742,6 @@ static void pane_slide_cb(void *var, int32_t v)
     (void)var;
     g_pane_off = v;
     lv_obj_set_x(g_detail, CTRL_PANE_X + v);
-    int opa = 255 - v * 8;
-    if (opa < 120) opa = 120;
-    lv_obj_set_style_opa(g_detail, (lv_opa_t)opa, 0);
 }
 
 static void pane_slide_start(void)
@@ -752,13 +749,12 @@ static void pane_slide_start(void)
     if (!g_detail) return;
     lv_anim_del(&g_pane_off, pane_slide_cb);
     lv_obj_set_x(g_detail, CTRL_PANE_X);
-    lv_obj_set_style_opa(g_detail, LV_OPA_COVER, 0);
     lv_anim_t a;
     lv_anim_init(&a);
     lv_anim_set_var(&a, &g_pane_off);
     lv_anim_set_exec_cb(&a, pane_slide_cb);
-    lv_anim_set_values(&a, 14, 0);
-    lv_anim_set_duration(&a, 160);
+    lv_anim_set_values(&a, 12, 0);
+    lv_anim_set_duration(&a, 140);
     lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
     lv_anim_start(&a);
 }
@@ -769,7 +765,6 @@ static void pane_slide_reset(void)
     lv_anim_del(&g_pane_off, pane_slide_cb);
     g_pane_off = 0;
     lv_obj_set_x(g_detail, CTRL_PANE_X);
-    lv_obj_set_style_opa(g_detail, LV_OPA_COVER, 0);
 }
 
 
@@ -1366,6 +1361,10 @@ static void parse_state(const char *s)
 static void present(void)
 {
     if (!g_visible || !g_configured || !g_surface) return;
+    /* FULL render mode: LVGL repaints every object each frame, so start from
+     * a cleared transparent buffer.  Without this, the translucent glass is
+     * blended on top of the previous frame and the panel visibly flickers. */
+    memset(g_buf, 0, g_buf_size);
     lv_timer_handler();
     lv_refr_now(NULL);
 
@@ -1594,7 +1593,7 @@ int main(void)
     g_buf = calloc(1, g_buf_size);
     lv_display_set_color_format(g_disp, LV_COLOR_FORMAT_ARGB8888_PREMULTIPLIED);
     lv_display_set_buffers(g_disp, g_buf, NULL, (uint32_t)g_buf_size,
-                           LV_DISPLAY_RENDER_MODE_DIRECT);
+                           LV_DISPLAY_RENDER_MODE_FULL);
     lv_display_set_flush_cb(g_disp, flush_noop);
     build_ui();
     if (!make_buf(&g_bufs[0]) || !make_buf(&g_bufs[1])) return 1;
