@@ -734,10 +734,11 @@ void ui_build_overview(App *app)
     lv_obj_set_pos(stage, 0, 0);
     lv_obj_set_size(stage, ui_scale_x(L->w), ui_scale_y(L->h));
     lv_obj_remove_flag(stage, LV_OBJ_FLAG_SCROLLABLE);
-    /* Dim the live page behind the task cards; otherwise a single task card
-     * shows the same desktop twice and the title/footer overlap its text. */
+    /* Dim the desktop behind the task cards but keep the wallpaper and the
+     * top/bottom bars readable; a fully opaque stage turned the overview into
+     * a black screen and hid the desktop identity. */
     lv_obj_set_style_bg_color(stage, lv_color_hex(PAL.bg), 0);
-    lv_obj_set_style_bg_opa(stage, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_opa(stage, PAL.is_light ? 182 : 166, 0);
     /* Tapping empty space acts like Android's back gesture. */
     lv_obj_add_flag(stage, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(stage, overview_background_clicked, LV_EVENT_CLICKED, app);
