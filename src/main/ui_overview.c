@@ -322,6 +322,10 @@ void ui_overview_zoom_watchdog(void)
     if (lv_tick_get() - g_zoom_start_ms < 800) return;
     lv_obj_t *img = g_zoom_overlay;
     g_zoom_overlay = NULL;
+    /* The animation may still be queued; drop it before freeing its target so
+     * its completion callback can never touch freed memory. */
+    lv_anim_del(img, zoom_rect_exec);
+    g_zoom_started = false;
     if (g_zoom_curtain && lv_obj_is_valid(g_zoom_curtain))
         lv_obj_del(g_zoom_curtain);
     g_zoom_curtain = NULL;

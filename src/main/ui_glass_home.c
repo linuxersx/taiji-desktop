@@ -2204,6 +2204,13 @@ lv_obj_t *ui_page_frame(App *app, const char *title)
     if (c.hidden || c.w < 40 || c.h < 40) return ROOT;
     int r = clamp_i((int)(theme_style()->shape.radius_panel * (float)H), 10, 36);
     lv_obj_t *panel = glass(ROOT, c.x, c.y, c.w, c.h, r, 32, GLASS_PANEL);
+    if (app->screen == SCREEN_OVERVIEW) {
+        /* The overview has its own wallpaper + dim stage; drop the frame
+         * panel's rim/shadow so it does not read as a black box behind the
+         * cards, but keep the object for its children and stacking. */
+        lv_obj_set_style_border_width(panel, 0, 0);
+        lv_obj_set_style_shadow_width(panel, 0, 0);
+    }
     /* Inner rails/cards have their own soft shadows; let them reach past the
      * content panel edge instead of being sliced at the bottom rim. */
     lv_obj_add_flag(panel, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
