@@ -929,6 +929,7 @@ static lv_obj_t *g_pill_nodes[2][4];
 static lv_obj_t *g_power_labels[2];
 static lv_obj_t *g_power_mark[3]; /* brightness, fan, persist */
 static lv_obj_t *g_adv_mark[12];
+static lv_obj_t *g_adv_btn[2]; /* restore auto, persist */
 
 /* Is obj fully inside the clip area of parent (scroll aware)? */
 static bool obj_visible_in(lv_obj_t *parent, lv_obj_t *obj)
@@ -1214,6 +1215,7 @@ static void build_power_pane(void)
         lv_obj_t *rst = pane_box(g_detail, pad, y, bw, 44, 12, 0x202A36, 235);
         lv_obj_add_flag(rst, LV_OBJ_FLAG_CLICKABLE);
         add_tap(rst, "advrestore", -1, -1);
+        g_adv_btn[0] = rst;
         lv_obj_t *rl = pane_label(rst, "恢复自动", g_font_tiny, 0xEAF2FF,
                                   0, 7, bw, 34);
         lv_obj_set_style_text_align(rl, LV_TEXT_ALIGN_CENTER, 0);
@@ -1221,12 +1223,22 @@ static void build_power_pane(void)
                                 0x202A36, 235);
         lv_obj_add_flag(fp, LV_OBJ_FLAG_CLICKABLE);
         add_tap(fp, "freqpersist", -1, -1);
+        g_adv_btn[1] = fp;
         char fpl[40];
         snprintf(fpl, sizeof(fpl), "持久化: %s", g_freq_persist ? "开" : "关");
         lv_obj_t *fl = pane_label(fp, fpl, g_font_tiny,
                                   g_freq_persist ? 0x64D2FF : 0xEAF2FF,
                                   0, 7, bw, 34);
         lv_obj_set_style_text_align(fl, LV_TEXT_ALIGN_CENTER, 0);
+        if (g_col == 1 && g_power_row == 4 && g_adv_open) {
+            if (g_adv_focus == g_adv_count) {
+                g_focus_obj = g_adv_btn[0];
+                g_focus_radius = 12;
+            } else if (g_adv_focus == g_adv_count + 1) {
+                g_focus_obj = g_adv_btn[1];
+                g_focus_radius = 12;
+            }
+        }
         y += 50;
     }
 
@@ -1433,6 +1445,12 @@ static void update_focus_only(void)
                 if (g_adv_open && g_adv_focus >= 0 && g_adv_focus < g_adv_count) {
                     g_focus_obj = g_adv_mark[g_adv_focus];
                     g_focus_radius = 8;
+                } else if (g_adv_open && g_adv_focus == g_adv_count) {
+                    g_focus_obj = g_adv_btn[0];
+                    g_focus_radius = 12;
+                } else if (g_adv_open && g_adv_focus == g_adv_count + 1) {
+                    g_focus_obj = g_adv_btn[1];
+                    g_focus_radius = 12;
                 } else {
                     g_focus_obj = g_power_mark[2];
                     g_focus_radius = 10;
@@ -1468,6 +1486,7 @@ static void build_detail(void)
     memset(g_power_labels, 0, sizeof(g_power_labels));
     memset(g_power_mark, 0, sizeof(g_power_mark));
     memset(g_adv_mark, 0, sizeof(g_adv_mark));
+    memset(g_adv_btn, 0, sizeof(g_adv_btn));
     g_tap_count = 0;
     lv_obj_clean(g_detail);
     for (int i = 0; i < CTRL_ROWS; i++)

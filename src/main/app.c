@@ -1901,6 +1901,10 @@ static void control_overlay_pause_refresh(bool pause)
 void app_control_overlay_update(App *app)
 {
     if (!app || app->modal != MODAL_CONTROL) return;
+    /* During the close fade the modal is still MODAL_CONTROL; pushing another
+     * show here would re-map the overlay after hide and leave the page paused
+     * forever (the "back freezes the UI" bug). */
+    if (app->modal_closing || app->control_closing) return;
     if (!g_control_overlay_active) control_overlay_pause_refresh(true);
     g_control_overlay_active = true;
 
@@ -8420,7 +8424,9 @@ void app_run(App *app)
             }
         }
 
-        if (!app->ui_suspended && g_control_overlay_active) {
+        bool ov_active = g_control_overlay_active &&
+                         app->modal == MODAL_CONTROL && !app->modal_closing;
+        if (!app->ui_suspended && ov_active) {
             /* The control centre is its own compositor layer and covers the
              * page completely.  Stop rendering/presenting the 1080p page here:
              * a full software redraw every frame is what heated the device and
