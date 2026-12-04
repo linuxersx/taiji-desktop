@@ -1086,6 +1086,14 @@ static int g_control_list_radio = -1;
 
 void ui_refresh_control_modal(App *app)
 {
+    if (!app) return;
+    /* With the compositor overlay up, this panel is invisible.  Rebuilding it
+     * (and baking its glass) would touch the page's glass layers and make the
+     * bottom bar lose its material, so only push the state model. */
+    if (g_control_overlay_active) {
+        app_control_overlay_update(app);
+        return;
+    }
     if (!app->ui.modal || !app->ui.modal_panel) return;
     if (app->ui.modal_anim_target) {
         lv_anim_del(app->ui.modal_anim_target, NULL);

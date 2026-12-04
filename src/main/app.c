@@ -8449,6 +8449,14 @@ void app_run(App *app)
          * and re-map the layer.  Send one delayed hide to win that race. */
         static bool prev_ov_active;
         static uint32_t ov_hide_retry_at;
+        if (!prev_ov_active && ov_active) {
+            /* The in-app control panel is already hidden and the presenter
+             * ring has been cleared.  Present one clean page frame now so the
+             * overlay opens over a stable page; no later key press can make
+             * the stale ring or glass suddenly disappear. */
+            lv_refr_now(NULL);
+            backend_present(&app->backend);
+        }
         if (prev_ov_active && !ov_active) {
             ov_hide_retry_at = lv_tick_get() + 250;
             ui_focus_rearm(app);

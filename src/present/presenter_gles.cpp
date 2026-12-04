@@ -415,6 +415,24 @@ public:
         focus_target_[2] = (float)w; focus_target_[3] = (float)h;
         focus_target_r_ = (float)radius;
         focus_target_on_ = on && w > 4 && h > 4;
+        if (focus_target_on_ &&
+            (focus_target_[0] != focus_from_target_[0] ||
+             focus_target_[1] != focus_from_target_[1] ||
+             focus_target_[2] != focus_from_target_[2] ||
+             focus_target_[3] != focus_from_target_[3] ||
+             focus_target_r_ != focus_from_target_r_)) {
+            focus_from_target_[0] = focus_target_[0];
+            focus_from_target_[1] = focus_target_[1];
+            focus_from_target_[2] = focus_target_[2];
+            focus_from_target_[3] = focus_target_[3];
+            focus_from_target_r_ = focus_target_r_;
+            if (focus_on_) {
+                for (int i = 0; i < 4; i++) focus_from_[i] = focus_[i];
+                focus_from_r_ = focus_r_;
+                focus_anim_ms_ = SDL_GetTicks();
+                focus_anim_ = true;
+            }
+        }
         if (focus_target_on_ && !focus_on_) {
             /* Appearing: start at the target instead of sliding in from the
              * previous (possibly off-screen) rect. */
@@ -561,18 +579,31 @@ public:
             if (!focus_target_on_) {
                 focus_on_ = false;
             } else {
-                float dx = focus_target_[0] - focus_[0];
-                float dy = focus_target_[1] - focus_[1];
+                float dx = focus_target_[0] - focus_from_[0];
+                float dy = focus_target_[1] - focus_from_[1];
                 if (dx * dx + dy * dy > 300.0f * 300.0f) {
                     for (int i = 0; i < 4; i++) focus_[i] = focus_target_[i];
                     focus_r_ = focus_target_r_;
+                    focus_anim_ = false;
+                } else if (focus_anim_) {
+                    float t = (float)(now_ms - focus_anim_ms_) / 160.0f;
+                    if (t >= 1.0f) {
+                        for (int i = 0; i < 4; i++) focus_[i] = focus_target_[i];
+                        focus_r_ = focus_target_r_;
+                        focus_anim_ = false;
+                    } else {
+                        float e = 1.0f - (1.0f - t) * (1.0f - t);
+                        for (int i = 0; i < 4; i++)
+                            focus_[i] = focus_from_[i] +
+                                        (focus_target_[i] - focus_from_[i]) * e;
+                        focus_r_ = focus_from_r_ +
+                                   (focus_target_r_ - focus_from_r_) * e;
+                    }
                 } else {
-                    float k = dt * 0.020f;
-                    if (k > 1.0f) k = 1.0f;
-                    for (int i = 0; i < 4; i++)
-                        focus_[i] += (focus_target_[i] - focus_[i]) * k;
-                    focus_r_ += (focus_target_r_ - focus_r_) * k;
+                    for (int i = 0; i < 4; i++) focus_[i] = focus_target_[i];
+                    focus_r_ = focus_target_r_;
                 }
+                (void)dt;
                 focus_on_ = true;
             }
             glUseProgram(prog_);
@@ -660,6 +691,12 @@ private:
     float focus_[4] = {0, 0, 0, 0};
     float focus_target_[4] = {0, 0, 0, 0};
     float focus_r_ = 8.0f;
+    float focus_from_[4] = {0, 0, 0, 0};
+    float focus_from_r_ = 8.0f;
+    float focus_from_target_[4] = {0, 0, 0, 0};
+    float focus_from_target_r_ = 8.0f;
+    uint32_t focus_anim_ms_ = 0;
+    bool focus_anim_ = false;
     float focus_target_r_ = 8.0f;
     bool focus_on_ = false;
     bool focus_target_on_ = false;
