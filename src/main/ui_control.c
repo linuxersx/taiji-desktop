@@ -186,6 +186,25 @@ static void radio_row_clicked(lv_event_t *e)
 }
 
 
+/* Plain colored badge, deliberately not ui_rect(): that helper queues a glass
+ * bake, which left a dark circular frame behind the icon. */
+static lv_obj_t *control_badge(lv_obj_t *parent, int x, int y, int d,
+                               uint32_t color)
+{
+    lv_obj_t *b = lv_obj_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_pos(b, x, y);
+    lv_obj_set_size(b, d, d);
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(b, 235, 0);
+    lv_obj_set_style_border_width(b, 0, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    return b;
+}
+
 static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
                               int w, int h, bool bt, float cs,
                               bool compact, bool tiny)
@@ -224,10 +243,7 @@ static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
     if (badge_d < 22) badge_d = 22;
     if (badge_d > 34) badge_d = 34;
     int badge_y = (h - badge_d) / 2;
-    lv_obj_t *badge = ui_rect(row, pad, badge_y, badge_d, badge_d,
-                              LV_RADIUS_CIRCLE, bt ? 0x0A84FF : 0x0A84FF);
-    lv_obj_set_style_bg_opa(badge, 235, 0);
-    lv_obj_set_style_border_width(badge, 0, 0);
+    lv_obj_t *badge = control_badge(row, pad, badge_y, badge_d, 0x0A84FF);
     ui_label_center(badge, bt ? LV_SYMBOL_BLUETOOTH : LV_SYMBOL_WIFI,
                     FONT_MD, 0xFFFFFFFF, 0, 0, badge_d, badge_d);
     int title_y = (h - 48) / 2;
@@ -946,10 +962,7 @@ static void control_option_row(App *app, lv_obj_t *panel, int x, int y,
     int badge_y = (h - badge_d) / 2;
     uint32_t badge_col = power ? (pct >= 0 && app->sys.charging ? 0x30D158 : 0x8E8E93)
                                : 0x0A84FF;
-    lv_obj_t *badge = ui_rect(r, pad, badge_y, badge_d, badge_d,
-                              LV_RADIUS_CIRCLE, badge_col);
-    lv_obj_set_style_bg_opa(badge, 235, 0);
-    lv_obj_set_style_border_width(badge, 0, 0);
+    lv_obj_t *badge = control_badge(r, pad, badge_y, badge_d, badge_col);
     ui_label_center(badge, sym, FONT_MD, 0xFFFFFFFF, 0, 0, badge_d, badge_d);
     int title_x = pad + badge_d + 12;
     int chev_w = 14;
