@@ -482,6 +482,12 @@ void ui_focus_rearm(App *app)
     if (g_focus_obj && lv_obj_is_valid(g_focus_obj) &&
         !focus_obj_hidden(g_focus_obj))
         return;
+    if (g_modal_return_focus && lv_obj_is_valid(g_modal_return_focus) &&
+        !focus_obj_hidden(g_modal_return_focus)) {
+        ui_focus_rainbow_animate(g_modal_return_focus);
+        g_modal_return_focus = NULL;
+        return;
+    }
     /* No valid ring target survived the overlay: rebuild the page so its
      * normal focus frame comes back instead of leaving a blank selection. */
     app_rebuild(app);
