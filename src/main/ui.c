@@ -406,6 +406,7 @@ bool ui_scroll_present_active(void)
 static lv_obj_t *g_focus_obj;
 /* Page widget that owned the ring before a modal opened. */
 static lv_obj_t *g_modal_return_focus;
+static void restore_page_focus(App *app);
 
 static void ui_push_focus_rect(lv_obj_t *obj, bool on)
 {
@@ -2461,16 +2462,7 @@ static void fade_out_done(lv_anim_t *a)
     ui_modal_page_show();
     ui_glass_snapshot_clear();
     present_set_page_live(true);
-    if (g_modal_return_focus) {
-        if (lv_obj_is_valid(g_modal_return_focus))
-            ui_focus_rainbow_animate(g_modal_return_focus);
-        g_modal_return_focus = NULL;
-    } else if (app->restore_focus_after_modal) {
-        app->restore_focus_after_modal = false;
-        /* The page was rebuilt while the modal was open; recreate it so it
-         * can report the focus target again. */
-        app_rebuild(app);
-    }
+    restore_page_focus(app);
     free(ctx);
 }
 
@@ -2497,6 +2489,18 @@ void ui_fade_in_modal(App *app)
     lv_anim_start(&a);
 }
 
+static void restore_page_focus(App *app)
+{
+    if (g_modal_return_focus && lv_obj_is_valid(g_modal_return_focus) &&
+        !focus_obj_hidden(g_modal_return_focus)) {
+        ui_focus_rainbow_animate(g_modal_return_focus);
+        g_modal_return_focus = NULL;
+        return;
+    }
+    g_modal_return_focus = NULL;
+    if (app) app_rebuild(app);
+}
+
 void ui_fade_out_modal(App *app)
 {
     if (!app->ui.modal) {
@@ -2509,14 +2513,7 @@ void ui_fade_out_modal(App *app)
         ui_modal_page_show();
         ui_glass_snapshot_clear();
         present_set_page_live(true);
-        if (g_modal_return_focus) {
-            if (lv_obj_is_valid(g_modal_return_focus))
-                ui_focus_rainbow_animate(g_modal_return_focus);
-            g_modal_return_focus = NULL;
-        } else if (app->restore_focus_after_modal) {
-            app->restore_focus_after_modal = false;
-            app_rebuild(app);
-        }
+        restore_page_focus(app);
         return;
     }
     if (app->config.reduce_motion) {
@@ -2527,14 +2524,7 @@ void ui_fade_out_modal(App *app)
         ui_modal_page_show();
         ui_glass_snapshot_clear();
         present_set_page_live(true);
-        if (g_modal_return_focus) {
-            if (lv_obj_is_valid(g_modal_return_focus))
-                ui_focus_rainbow_animate(g_modal_return_focus);
-            g_modal_return_focus = NULL;
-        } else if (app->restore_focus_after_modal) {
-            app->restore_focus_after_modal = false;
-            app_rebuild(app);
-        }
+        restore_page_focus(app);
         return;
     }
     FadeCtx *ctx = xmalloc(sizeof(*ctx));
@@ -2999,7 +2989,9 @@ void ui_build_modal(App *app)
     backdrop_set_modal_build(true);
     /* A modal owns the screen: remember which page widget had the ring so it
      * can be restored when the dialog is dismissed. */
-    if (app->ui.modal == NULL) g_modal_return_focus = g_focus_obj;
+    if (app->ui.modal == NULL)
+        g_modal_return_focus = (g_focus_obj && !focus_obj_hidden(g_focus_obj))
+                                   ? g_focus_obj : NULL;
     g_focus_obj = NULL;
     if (app->ui.modal == NULL) {
         if (app->modal == MODAL_CONTROL) {

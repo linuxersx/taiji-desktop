@@ -8445,6 +8445,17 @@ void app_run(App *app)
             app_control_overlay_hide();
         bool ov_active = g_control_overlay_active &&
                          app->modal == MODAL_CONTROL && !app->modal_closing;
+        /* A state push queued just before the close can land after the hide
+         * and re-map the layer.  Send one delayed hide to win that race. */
+        static bool prev_ov_active;
+        static uint32_t ov_hide_retry_at;
+        if (prev_ov_active && !ov_active)
+            ov_hide_retry_at = lv_tick_get() + 250;
+        if (ov_hide_retry_at && (int32_t)(lv_tick_get() - ov_hide_retry_at) >= 0) {
+            if (!ov_active) control_overlay_send("hide");
+            ov_hide_retry_at = 0;
+        }
+        prev_ov_active = ov_active;
         if (!app->ui_suspended && ov_active) {
             /* The control centre is its own compositor layer and covers the
              * page completely.  Stop rendering/presenting the 1080p page here:
