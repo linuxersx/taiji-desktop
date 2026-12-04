@@ -1114,6 +1114,11 @@ void ui_refresh_control_modal(App *app)
      * only renders the visible control centre and page. */
     backdrop_live_invalidate();
     backdrop_live_flush();
+    if (app->modal == MODAL_CONTROL) {
+        if (app->ui.modal)
+            lv_obj_add_flag(app->ui.modal, LV_OBJ_FLAG_HIDDEN);
+        app_control_overlay_update(app);
+    }
 }
 
 void ui_build_modal_control(App *app)

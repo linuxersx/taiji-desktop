@@ -480,6 +480,7 @@ void ui_focus_rainbow(lv_obj_t *obj, bool focused, int width)
 void ui_set_focus_ring(lv_obj_t *obj, bool focused, uint32_t accent)
 {
     (void)accent;
+    if (g_control_overlay_active) return;
     ui_focus_rainbow(obj, focused, 3);
 }
 
@@ -3043,6 +3044,13 @@ void ui_build_modal(App *app)
     /* The page was hidden and the dialog is a new full-screen layer: force
      * the whole framebuffer through, otherwise the presenter overlay keeps
      * stale page pixels and the dialog never appears. */
+    if (app->modal == MODAL_CONTROL) {
+        /* The visual control centre is a compositor layer (taiji-control);
+         * keep the in-app modal only as an input/state model. */
+        if (app->ui.modal)
+            lv_obj_add_flag(app->ui.modal, LV_OBJ_FLAG_HIDDEN);
+        app_control_overlay_update(app);
+    }
     if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
     backend_request_full_redraw(&app->backend);
 }

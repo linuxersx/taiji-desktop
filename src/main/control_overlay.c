@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/* Taiji control-centre overlay.
+ *
+ * A separate layer-shell client, like taiji-osd.  The compositor blurs the
+ * live scene behind this surface (namespace taiji-control); this client only
+ * draws the cards, icons, text and rim highlights.  It never captures the
+ * screen and never touches the main app's page.
+ */
+#define _GNU_SOURCE
+#include "protocol/wlr-layer-shell-unstable-v1-client-protocol.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <lvgl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <linux/memfd.h>
+#include <time.h>
+#include <unistd.h>
+#include <wayland-client.h>
+
+#define CTRL_W 620
+#define CTRL_H 520
+#define CTRL_MARGIN 24
+#define CTRL_ROWS 4
+
+static volatile sig_atomic_t g_stop;
+static struct wl_display *g_dpy;
+static struct wl_compositor *g_comp;
+static struct wl_shm *g_shm;
+static struct zwlr_layer_shell_v1 *g_shell;
+static struct wl_surface *g_surface;
+static struct zwlr_layer_surface_v1 *g_layer;
+static bool g_configured;
+static bool g_visible;
+static int g_sock = -1;
+static char g_sock_path[512];
+
+static lv_display_t *g_disp;
+static uint8_t *g_buf;
+static size_t g_buf_size;
+static lv_obj_t *g_cards[CTRL_ROWS];
+static lv_obj_t *g_values[CTRL_ROWS];
+static lv_obj_t *g_title;
+static int g_focus;
+static char g_state[4][64];
+
+struct shm_buf {
+    struct wl_buffer *buffer;
+    void *data;
+    size_t size;
+    bool busy;
+};
+static struct shm_buf g_bufs[2];
+static int g_buf_idx;
+
+static int64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void on_signal(int sig) { (void)sig; g_stop = 1; }
+static uint32_t tick_cb(void) { return (uint32_t)now_ms(); }
+
+static void buf_release(void *data, struct wl_buffer *buffer)
+{
+    (void)buffer;
+    struct shm_buf *b = data;
+    b->busy = false;
+}
+
+static const struct wl_buffer_listener buf_listener = { .release = buf_release };
+
+static bool make_buf(struct shm_buf *b)
+{
+    int fd = memfd_create("taiji-control", MFD_CLOEXEC);
+    if (fd < 0) return false;
+    size_t stride = (size_t)CTRL_W * 4u;
+    size_t size = stride * (size_t)CTRL_H;
+    if (ftruncate(fd, (off_t)size) != 0) { close(fd); return false; }
+    void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (data == MAP_FAILED) { close(fd); return false; }
+    struct wl_shm_pool *pool = wl_shm_create_pool(g_shm, fd, (int32_t)size);
+    struct wl_buffer *buffer = wl_shm_pool_create_buffer(
+        pool, 0, CTRL_W, CTRL_H, (int32_t)stride, WL_SHM_FORMAT_ARGB8888);
+    wl_shm_pool_destroy(pool);
+    close(fd);
+    if (!buffer) { munmap(data, size); return false; }
+    memset(b, 0, sizeof(*b));
+    b->buffer = buffer;
+    b->data = data;
+    b->size = size;
+    wl_buffer_add_listener(buffer, &buf_listener, b);
+    return true;
+}
+
+static void layer_configure(void *data, struct zwlr_layer_surface_v1 *layer,
+                            uint32_t serial, uint32_t w, uint32_t h)
+{
+    (void)data; (void)w; (void)h;
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    g_configured = true;
+}
+
+static void layer_closed(void *data, struct zwlr_layer_surface_v1 *layer)
+{
+    (void)data; (void)layer;
+    g_stop = 1;
+}
+
+static const struct zwlr_layer_surface_v1_listener layer_listener = {
+    .configure = layer_configure,
+    .closed = layer_closed,
+};
+
+static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
+                            const char *iface, uint32_t version)
+{
+    (void)data; (void)version;
+    if (strcmp(iface, wl_compositor_interface.name) == 0)
+        g_comp = wl_registry_bind(reg, name, &wl_compositor_interface, 4);
+    else if (strcmp(iface, wl_shm_interface.name) == 0)
+        g_shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
+    else if (strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0)
+        g_shell = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, 1);
+}
+
+static void registry_remove(void *data, struct wl_registry *reg, uint32_t name)
+{ (void)data; (void)reg; (void)name; }
+
+static const struct wl_registry_listener registry_listener = {
+    .global = registry_global,
+    .global_remove = registry_remove,
+};
+
+static void flush_noop(lv_display_t *d, const lv_area_t *a, uint8_t *p)
+{ (void)d; (void)a; (void)p; lv_display_flush_ready(d); }
+
+static void update_ui(void)
+{
+    for (int i = 0; i < CTRL_ROWS; i++) {
+        if (!g_cards[i]) continue;
+        bool focus = i == g_focus;
+        lv_obj_set_style_border_color(g_cards[i],
+            lv_color_hex(focus ? 0x0A84FF : 0xFFFFFF), 0);
+        lv_obj_set_style_border_opa(g_cards[i], focus ? 255 : 28, 0);
+        lv_obj_set_style_border_width(g_cards[i], focus ? 2 : 1, 0);
+        if (g_values[i])
+            lv_label_set_text(g_values[i], g_state[i]);
+    }
+}
+
+static void build_ui(void)
+{
+    lv_obj_t *scr = lv_obj_create(NULL);
+    lv_obj_remove_style_all(scr);
+    lv_obj_set_size(scr, CTRL_W, CTRL_H);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_screen_load(scr);
+
+    /* The compositor supplies the frosted backdrop; only a faint rim and the
+     * text are drawn here. */
+    lv_obj_t *panel = lv_obj_create(scr);
+    lv_obj_remove_style_all(panel);
+    lv_obj_set_pos(panel, 0, 0);
+    lv_obj_set_size(panel, CTRL_W, CTRL_H);
+    lv_obj_set_style_radius(panel, 30, 0);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(panel, 1, 0);
+    lv_obj_set_style_border_color(panel, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(panel, 36, 0);
+    lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+
+    g_title = lv_label_create(panel);
+    lv_label_set_text(g_title, "Control Center");
+    lv_obj_set_style_text_font(g_title, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(g_title, lv_color_hex(0xEAF2FF), 0);
+    lv_obj_set_pos(g_title, 30, 22);
+
+    static const char *names[CTRL_ROWS] = {"Wi-Fi", "Bluetooth", "Power", "Volume"};
+    static const char *syms[CTRL_ROWS] = {
+        LV_SYMBOL_WIFI, LV_SYMBOL_BLUETOOTH, LV_SYMBOL_CHARGE,
+        LV_SYMBOL_VOLUME_MAX
+    };
+    static const uint32_t colors[CTRL_ROWS] = {
+        0x0A84FF, 0x0A84FF, 0x30D158, 0x0A84FF
+    };
+    for (int i = 0; i < CTRL_ROWS; i++) {
+        lv_obj_t *c = lv_obj_create(panel);
+        lv_obj_remove_style_all(c);
+        lv_obj_set_pos(c, 30, 76 + i * 104);
+        lv_obj_set_size(c, CTRL_W - 60, 92);
+        lv_obj_set_style_radius(c, 46, 0);
+        lv_obj_set_style_bg_opa(c, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(c, 1, 0);
+        lv_obj_set_style_border_color(c, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_set_style_border_opa(c, 28, 0);
+        lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+        g_cards[i] = c;
+
+        lv_obj_t *badge = lv_obj_create(c);
+        lv_obj_remove_style_all(badge);
+        lv_obj_set_pos(badge, 14, 18);
+        lv_obj_set_size(badge, 56, 56);
+        lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(badge, lv_color_hex(colors[i]), 0);
+        lv_obj_set_style_bg_opa(badge, 235, 0);
+        lv_obj_remove_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
+
+        lv_obj_t *icon = lv_label_create(badge);
+        lv_label_set_text(icon, syms[i]);
+        lv_obj_set_style_text_font(icon, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_color(icon, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_center(icon);
+
+        lv_obj_t *name = lv_label_create(c);
+        lv_label_set_text(name, names[i]);
+        lv_obj_set_style_text_font(name, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_color(name, lv_color_hex(0xEAF2FF), 0);
+        lv_obj_set_pos(name, 86, 18);
+
+        lv_obj_t *val = lv_label_create(c);
+        lv_label_set_text(val, "");
+        lv_obj_set_style_text_font(val, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_color(val, lv_color_hex(0xAEB8C8), 0);
+        lv_obj_set_pos(val, 86, 50);
+        g_values[i] = val;
+
+        lv_obj_t *chev = lv_label_create(c);
+        lv_label_set_text(chev, LV_SYMBOL_RIGHT);
+        lv_obj_set_style_text_font(chev, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_color(chev, lv_color_hex(0x9AA6B8), 0);
+        lv_obj_set_pos(chev, CTRL_W - 60 - 34, 34);
+    }
+    update_ui();
+}
+
+static void present(void)
+{
+    if (!g_visible || !g_configured || !g_surface) return;
+    lv_timer_handler();
+    lv_refr_now(NULL);
+
+    struct shm_buf *b = &g_bufs[g_buf_idx];
+    if (b->busy) {
+        g_buf_idx ^= 1;
+        b = &g_bufs[g_buf_idx];
+        if (b->busy) return;
+    }
+    memcpy(b->data, g_buf, g_buf_size);
+    b->busy = true;
+    wl_surface_attach(g_surface, b->buffer, 0, 0);
+    wl_surface_damage_buffer(g_surface, 0, 0, CTRL_W, CTRL_H);
+    wl_surface_commit(g_surface);
+    wl_display_flush(g_dpy);
+    g_buf_idx ^= 1;
+}
+
+static void show_panel(void)
+{
+    if (!g_dpy || !g_comp || !g_shm || !g_shell) return;
+    if (!g_surface) {
+        g_surface = wl_compositor_create_surface(g_comp);
+        g_layer = zwlr_layer_shell_v1_get_layer_surface(
+            g_shell, g_surface, NULL, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
+            "taiji-control");
+        zwlr_layer_surface_v1_add_listener(g_layer, &layer_listener, NULL);
+        zwlr_layer_surface_v1_set_anchor(
+            g_layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
+                     ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+        zwlr_layer_surface_v1_set_margin(g_layer, 76, CTRL_MARGIN, 0, 0);
+        zwlr_layer_surface_v1_set_size(g_layer, CTRL_W, CTRL_H);
+        zwlr_layer_surface_v1_set_exclusive_zone(g_layer, 0);
+        zwlr_layer_surface_v1_set_keyboard_interactivity(
+            g_layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+        struct wl_region *empty = wl_compositor_create_region(g_comp);
+        wl_surface_set_input_region(g_surface, empty);
+        wl_region_destroy(empty);
+        g_configured = false;
+        wl_surface_commit(g_surface);
+        wl_display_flush(g_dpy);
+    }
+    g_visible = true;
+    if (g_configured) present();
+}
+
+static void hide_panel(void)
+{
+    g_visible = false;
+    if (g_layer) { zwlr_layer_surface_v1_destroy(g_layer); g_layer = NULL; }
+    if (g_surface) { wl_surface_destroy(g_surface); g_surface = NULL; }
+    g_configured = false;
+    wl_display_flush(g_dpy);
+}
+
+static void parse_state(const char *s)
+{
+    int focus = 0, wifi = 0, bt = 0, batt = 0, vol = 0;
+    int n = sscanf(s, "%d %d %d %d %d", &focus, &wifi, &bt, &batt, &vol);
+    if (n < 1) return;
+    g_focus = focus < 0 ? 0 : (focus > 3 ? 3 : focus);
+    snprintf(g_state[0], sizeof(g_state[0]), "%s", wifi ? "Connected" : "Not connected");
+    snprintf(g_state[1], sizeof(g_state[1]), "%s", bt ? "Connected" : "Not connected");
+    snprintf(g_state[2], sizeof(g_state[2]), "%d%%", batt);
+    snprintf(g_state[3], sizeof(g_state[3]), "%d%%", vol);
+    update_ui();
+}
+
+static int open_socket(void)
+{
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (!rt || !*rt) rt = "/tmp";
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s/taiji", rt);
+    mkdir(dir, 0700);
+    snprintf(g_sock_path, sizeof(g_sock_path), "%s/control.sock", dir);
+    unlink(g_sock_path);
+    g_sock = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (g_sock < 0) return -1;
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", g_sock_path);
+    if (bind(g_sock, (struct sockaddr *)&addr, sizeof(addr)) != 0) return -1;
+    chmod(g_sock_path, 0600);
+    return 0;
+}
+
+static void handle(const char *msg)
+{
+    if (strncmp(msg, "show", 4) == 0) {
+        parse_state(msg + 4);
+        show_panel();
+    } else if (strncmp(msg, "hide", 4) == 0) {
+        hide_panel();
+    }
+}
+
+int main(void)
+{
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+    signal(SIGHUP, on_signal);
+    if (open_socket() != 0) return 1;
+
+    g_dpy = wl_display_connect(NULL);
+    if (!g_dpy) return 1;
+    struct wl_registry *reg = wl_display_get_registry(g_dpy);
+    wl_registry_add_listener(reg, &registry_listener, NULL);
+    wl_display_roundtrip(g_dpy);
+    if (!g_comp || !g_shm || !g_shell) return 1;
+
+    lv_init();
+    lv_tick_set_cb(tick_cb);
+    g_disp = lv_display_create(CTRL_W, CTRL_H);
+    g_buf_size = (size_t)CTRL_W * CTRL_H * 4u;
+    g_buf = calloc(1, g_buf_size);
+    lv_display_set_color_format(g_disp, LV_COLOR_FORMAT_ARGB8888_PREMULTIPLIED);
+    lv_display_set_buffers(g_disp, g_buf, NULL, (uint32_t)g_buf_size,
+                           LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_display_set_flush_cb(g_disp, flush_noop);
+    build_ui();
+    if (!make_buf(&g_bufs[0]) || !make_buf(&g_bufs[1])) return 1;
+
+    int wl_fd = wl_display_get_fd(g_dpy);
+    int64_t next = 0;
+    while (!g_stop) {
+        struct pollfd fds[2] = {
+            { .fd = g_sock, .events = POLLIN },
+            { .fd = wl_fd, .events = POLLIN },
+        };
+        int timeout = 16;
+        int rc = poll(fds, 2, timeout);
+        if (rc < 0 && errno != EINTR) break;
+        if (fds[0].revents & POLLIN) {
+            char msg[256];
+            ssize_t n = recv(g_sock, msg, sizeof(msg) - 1, 0);
+            if (n > 0) { msg[n] = 0; handle(msg); }
+        }
+        if (fds[1].revents & (POLLIN | POLLERR)) {
+            if (wl_display_dispatch(g_dpy) < 0) break;
+        }
+        if (g_visible && now_ms() >= next) {
+            next = now_ms() + 33;
+            present();
+        }
+    }
+    hide_panel();
+    if (g_bufs[0].buffer) wl_buffer_destroy(g_bufs[0].buffer);
+    if (g_bufs[1].buffer) wl_buffer_destroy(g_bufs[1].buffer);
+    wl_display_disconnect(g_dpy);
+    if (g_sock >= 0) close(g_sock);
+    unlink(g_sock_path);
+    free(g_buf);
+    return 0;
+}

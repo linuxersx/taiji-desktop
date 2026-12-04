@@ -1677,6 +1677,64 @@ static bool osd_send(const char *msg)
     return n == (ssize_t)strlen(msg);
 }
 
+static bool control_overlay_send(const char *msg)
+{
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (!rt || !*rt) return false;
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/taiji/control.sock", rt);
+    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (fd < 0) return false;
+    fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC);
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    size_t plen = strlen(path);
+    if (plen >= sizeof(addr.sun_path)) plen = sizeof(addr.sun_path) - 1;
+    memcpy(addr.sun_path, path, plen);
+    addr.sun_path[plen] = '\0';
+    ssize_t n = sendto(fd, msg, strlen(msg), 0,
+                       (struct sockaddr *)&addr, sizeof(addr));
+    close(fd);
+    return n == (ssize_t)strlen(msg);
+}
+
+static int control_overlay_connected_wifi(App *app)
+{
+    for (int i = 0; i < app->wifi.count; i++)
+        if (app->wifi.items[i].active) return 1;
+    return 0;
+}
+
+static int control_overlay_connected_bt(App *app)
+{
+    for (int i = 0; i < app->bt.count; i++)
+        if (app->bt.items[i].connected) return 1;
+    return 0;
+}
+
+bool g_control_overlay_active;
+
+void app_control_overlay_update(App *app)
+{
+    if (!app || app->modal != MODAL_CONTROL) return;
+    g_control_overlay_active = true;
+    char msg[160];
+    snprintf(msg, sizeof(msg), "show %d %d %d %d %d",
+             app->control_row,
+             control_overlay_connected_wifi(app),
+             control_overlay_connected_bt(app),
+             app->sys.battery,
+             app->sysvol.percent);
+    control_overlay_send(msg);
+}
+
+void app_control_overlay_hide(void)
+{
+    g_control_overlay_active = false;
+    control_overlay_send("hide");
+}
+
 static bool osd_spawn(void)
 {
     const char *env = getenv("TAIJI_OSD");
@@ -2984,6 +3042,7 @@ void app_open_choice(App *app, ChoicePurpose purpose, const char *title)
 void app_close_modal(App *app)
 {
     if (app->modal == MODAL_NONE || app->modal_closing) return;
+    if (app->modal == MODAL_CONTROL) app_control_overlay_hide();
     /* Keep the page snapshot alive through the fade; it is released when the
      * modal fully closes. */
     external_osk_hide(app);

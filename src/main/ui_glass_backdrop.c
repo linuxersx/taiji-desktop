@@ -1025,7 +1025,7 @@ void backdrop_push_glass(void)
             /* Dialog glass is body-less: just blur + rim. */
             g->tint_amt = 0.0f;
         }
-        g->alpha = s->active ? 0.95f : 0.92f;
+        g->alpha = s->modal ? 1.0f : (s->active ? 0.95f : 0.92f);
         g->active = s->active ? 1 : 0;
         g->modal = s->modal ? 1 : 0;
         g->use_page = s->use_page ? 1 : 0;

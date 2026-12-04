@@ -43,6 +43,17 @@ if [ -x "$OSD" ]; then
     ) &
 fi
 
+# Control-centre overlay: layer-shell surface + compositor live backdrop.
+CTRL="${TAIJI_CONTROL:-/usr/libexec/taiji/taiji-control}"
+if [ -x "$CTRL" ]; then
+    (
+        while :; do
+            "$CTRL" >>"$LOG_DIR/control.log" 2>&1
+            sleep 1
+        done
+    ) &
+fi
+
 # Optional background music app. It runs on the music workspace and is not
 # killed when the foreground app changes.
 if [ -n "${TAIJI_BACKGROUND_CMD:-}" ] && [ "${TAIJI_BACKGROUND_STARTED:-0}" != "1" ]; then
