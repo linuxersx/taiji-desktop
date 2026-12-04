@@ -459,8 +459,19 @@ void ui_modal_focus_drop(App *app)
     g_modal_return_focus = NULL;
 }
 
+static bool focus_obj_hidden(lv_obj_t *o)
+{
+    while (o) {
+        if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return true;
+        o = lv_obj_get_parent(o);
+    }
+    return false;
+}
+
 bool ui_focus_return_available(void)
 {
+    /* The page is intentionally hidden while a modal is up, so do not treat
+     * that as an invalid target: it is shown again before the ring returns. */
     return g_modal_return_focus != NULL && lv_obj_is_valid(g_modal_return_focus);
 }
 
@@ -2489,9 +2500,23 @@ void ui_fade_in_modal(App *app)
 void ui_fade_out_modal(App *app)
 {
     if (!app->ui.modal) {
+        /* The overlay-backed control centre has no in-app modal widget, so
+         * the fade path below never runs.  Still give the page its focus
+         * frame back (or rebuild it when the saved target is gone). */
         app->modal = MODAL_NONE;
         app->modal_closing = false;
         app->control_closing = false;
+        ui_modal_page_show();
+        ui_glass_snapshot_clear();
+        present_set_page_live(true);
+        if (g_modal_return_focus) {
+            if (lv_obj_is_valid(g_modal_return_focus))
+                ui_focus_rainbow_animate(g_modal_return_focus);
+            g_modal_return_focus = NULL;
+        } else if (app->restore_focus_after_modal) {
+            app->restore_focus_after_modal = false;
+            app_rebuild(app);
+        }
         return;
     }
     if (app->config.reduce_motion) {
@@ -2760,7 +2785,8 @@ void ui_tick(App *app)
         /* A modal/popup owns the screen; the rainbow focus frame is painted
          * by the backend presenter above the app surface, so it would cut
          * across the dialog.  Hide it while any modal is open. */
-        if (g_focus_obj && focus_obj_visible_in_clip(g_focus_obj)) {
+        if (g_focus_obj && !focus_obj_hidden(g_focus_obj) &&
+            focus_obj_visible_in_clip(g_focus_obj)) {
             lv_area_t a;
             lv_obj_get_coords(g_focus_obj, &a);
             if (a.x2 > a.x1 + 4 && a.y2 > a.y1 + 4)

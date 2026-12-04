@@ -1905,7 +1905,15 @@ void app_control_overlay_update(App *app)
      * show here would re-map the overlay after hide and leave the page paused
      * forever (the "back freezes the UI" bug). */
     if (app->modal_closing || app->control_closing) return;
-    if (!g_control_overlay_active) control_overlay_pause_refresh(true);
+    if (!g_control_overlay_active) {
+        /* Building the hidden in-app control panel can leave the presenter
+         * ring parked on one of its (invisible) rows, which then survives on
+         * the page after the overlay closes.  Clear it as the overlay takes
+         * over. */
+        ui_focus_clear();
+        backend_set_focus_rect(&app->backend, 0, 0, 0, 0, 0, false);
+        control_overlay_pause_refresh(true);
+    }
     g_control_overlay_active = true;
 
     int total = 0;
@@ -8430,6 +8438,11 @@ void app_run(App *app)
             }
         }
 
+        /* Safety net: the overlay must never outlive the control modal, no
+         * matter which path closed it. */
+        if (g_control_overlay_active &&
+            (app->modal != MODAL_CONTROL || app->modal_closing))
+            app_control_overlay_hide();
         bool ov_active = g_control_overlay_active &&
                          app->modal == MODAL_CONTROL && !app->modal_closing;
         if (!app->ui_suspended && ov_active) {
