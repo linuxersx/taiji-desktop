@@ -8481,6 +8481,14 @@ void app_run(App *app)
             ov_hide_retry_at = 0;
         }
         prev_ov_active = ov_active;
+        {
+            static uint32_t last_ovz;
+            if (app->screen == SCREEN_OVERVIEW &&
+                lv_tick_get() - last_ovz > 250) {
+                last_ovz = lv_tick_get();
+                ui_overview_zoom_watchdog();
+            }
+        }
         /* Keep a ring on the page: some dismissal paths clear the focus
          * target without restoring it.  Re-arm at most once per second. */
         {

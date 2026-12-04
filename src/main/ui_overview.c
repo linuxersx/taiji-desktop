@@ -92,6 +92,7 @@ static lv_obj_t *g_zoom_card;
 static lv_obj_t *g_zoom_curtain;
 static lv_obj_t *g_hold_curtain;
 static bool g_zoom_started;
+static uint32_t g_zoom_start_ms;
 /* Kept so the transition can be rebuilt if the compositor resized Taiji
  * between building the overview and revealing it (output scale change). */
 static char g_zoom_thumb[1024];
@@ -311,6 +312,22 @@ static void zoom_rect_done(lv_anim_t *a)
     if (card) ui_report_focus_widget(card);
 }
 
+/* If the shrink animation never got a chance to run (app was still waking up
+ * from a suspended external app), the full-screen screenshot stays on top of
+ * the overview forever.  Drop it after a short grace period. */
+void ui_overview_zoom_watchdog(void)
+{
+    if (!g_zoom_overlay || !g_zoom_started) return;
+    if (lv_tick_get() - g_zoom_start_ms < 800) return;
+    lv_obj_t *img = g_zoom_overlay;
+    g_zoom_overlay = NULL;
+    if (g_zoom_curtain && lv_obj_is_valid(g_zoom_curtain))
+        lv_obj_del(g_zoom_curtain);
+    g_zoom_curtain = NULL;
+    if (img && lv_obj_is_valid(img)) lv_obj_del(img);
+    if (g_zoom_card) ui_report_focus_widget(g_zoom_card);
+}
+
 static void zoom_img_deleted(lv_event_t *e)
 {
     free(lv_event_get_user_data(e));
@@ -359,6 +376,7 @@ static void overview_zoom_begin(App *app)
         lv_obj_t *card = g_zoom_card;
         if (!z || !card) return;
         g_zoom_started = true;
+        g_zoom_start_ms = lv_tick_get();
         if (!g_zoom_curtain) {
             /* Opaque page-coloured curtain: the overview UI is not visible
              * until the screenshot has finished shrinking. */
