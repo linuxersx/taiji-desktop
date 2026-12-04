@@ -36,6 +36,9 @@ void present_clear_page(void);
 /* Hand the last presented UI frame to the page-capture texture before the
  * next overlay upload (used as the dialog backdrop). */
 void present_request_page_capture(void);
+/* When true, the presenter keeps copying each normal frame into the page
+ * texture.  Set false while a dialog is open so the last page frame is kept. */
+void present_set_page_live(bool live);
 /* Submit the visible glass rectangles for the next present_frame(). */
 void present_set_glass(const PresentGlass *items, int count);
 

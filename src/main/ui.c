@@ -2394,6 +2394,7 @@ static void fade_out_done(lv_anim_t *a)
     if (app->modal == ctx->modal) app->modal = MODAL_NONE;
     ui_modal_page_show();
     ui_glass_snapshot_clear();
+    present_set_page_live(true);
     if (g_modal_return_focus) {
         if (lv_obj_is_valid(g_modal_return_focus))
             ui_focus_rainbow_animate(g_modal_return_focus);
@@ -2445,6 +2446,7 @@ void ui_fade_out_modal(App *app)
         ui_close_modal_visual(app);
         ui_modal_page_show();
         ui_glass_snapshot_clear();
+        present_set_page_live(true);
         if (g_modal_return_focus) {
             if (lv_obj_is_valid(g_modal_return_focus))
                 ui_focus_rainbow_animate(g_modal_return_focus);
@@ -2918,8 +2920,8 @@ void ui_build_modal(App *app)
          * without page text bleeding through. */
         backdrop_modal_page_texture(app->screen != SCREEN_HOME &&
                                     app->screen != SCREEN_OVERVIEW);
-        /* Keep the last presented page frame as the GPU page backdrop. */
-        present_request_page_capture();
+        /* Freeze the page texture at the last normal frame. */
+        present_set_page_live(false);
         ui_glass_snapshot_begin();
         ui_modal_page_hide(app);
     }
@@ -2989,6 +2991,11 @@ void ui_build_modal(App *app)
     backdrop_live_flush();
     if (app->modal != MODAL_CONTROL) ui_fade_in_modal(app);
     backdrop_set_modal_build(false);
+    /* The page was hidden and the dialog is a new full-screen layer: force
+     * the whole framebuffer through, otherwise the presenter overlay keeps
+     * stale page pixels and the dialog never appears. */
+    if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
+    backend_request_full_redraw(&app->backend);
 }
 
 void ui_refresh_modal(App *app)

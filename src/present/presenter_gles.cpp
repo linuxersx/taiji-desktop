@@ -43,6 +43,7 @@ precision highp float;
 in vec2 v_uv;
 uniform sampler2D u_overlay;
 uniform float u_fade;
+uniform float u_flip;
 uniform vec2 u_size;
 uniform vec4 u_focus;
 uniform float u_focus_on;
@@ -58,7 +59,8 @@ vec3 hsv2rgb(vec3 c)
 
 void main()
 {
-    vec4 ui = texture(u_overlay, vec2(v_uv.x, 1.0 - v_uv.y));
+    vec2 tuv = vec2(v_uv.x, u_flip > 0.5 ? 1.0 - v_uv.y : v_uv.y);
+    vec4 ui = texture(u_overlay, tuv);
     /* LVGL stores straight (non-premultiplied) ARGB.  Keep the surface alpha:
      * transparent desktop pixels must let the compositor wallpaper show
      * through instead of being flattened to opaque black. */
@@ -148,17 +150,18 @@ void main()
         /* Captured page backdrop: frost the page content in the shader and
          * dim it so dialog text stays readable.  Transparent glass holes in
          * the page texture fall back to the wallpaper. */
-        vec4 pg = texture(u_page, uv);
+        vec2 puv = vec2(uv.x, 1.0 - uv.y);
+        vec4 pg = texture(u_page, puv);
         vec2 d = 2.5 / u_screen;
-        vec3 pb = texture(u_page, uv).rgb;
-        pb += texture(u_page, uv + vec2(d.x, 0.0)).rgb;
-        pb += texture(u_page, uv - vec2(d.x, 0.0)).rgb;
-        pb += texture(u_page, uv + vec2(0.0, d.y)).rgb;
-        pb += texture(u_page, uv - vec2(0.0, d.y)).rgb;
-        pb += texture(u_page, uv + d).rgb;
-        pb += texture(u_page, uv - d).rgb;
-        pb += texture(u_page, uv + vec2(d.x, -d.y)).rgb;
-        pb += texture(u_page, uv + vec2(-d.x, d.y)).rgb;
+        vec3 pb = texture(u_page, puv).rgb;
+        pb += texture(u_page, puv + vec2(d.x, 0.0)).rgb;
+        pb += texture(u_page, puv - vec2(d.x, 0.0)).rgb;
+        pb += texture(u_page, puv + vec2(0.0, d.y)).rgb;
+        pb += texture(u_page, puv - vec2(0.0, d.y)).rgb;
+        pb += texture(u_page, puv + d).rgb;
+        pb += texture(u_page, puv - d).rgb;
+        pb += texture(u_page, puv + vec2(d.x, -d.y)).rgb;
+        pb += texture(u_page, puv + vec2(-d.x, d.y)).rgb;
         pb /= 9.0;
         col = mix(wall, pb * 0.56, pg.a);
     }
@@ -302,17 +305,6 @@ public:
         w_ = w;
         h_ = h;
         if (!argb || w <= 0 || h <= 0) return;
-        if (capture_page_next_) {
-            if (tex_ && tex_w_ > 0 && tex_h_ > 0) {
-                if (page_tex_) glDeleteTextures(1, &page_tex_);
-                page_tex_ = tex_;
-                page_w_ = tex_w_;
-                page_h_ = tex_h_;
-                tex_ = 0;
-                tex_w_ = tex_h_ = 0;
-            }
-            capture_page_next_ = false;
-        }
         if (stride <= 0) stride = w;
         bool fresh = false;
         if (!tex_ || tex_w_ != w || tex_h_ != h) {
@@ -355,6 +347,7 @@ public:
     bool glass_supported() const override { return glass_ok_; }
 
     void request_page_capture() override { capture_page_next_ = true; }
+    void set_page_live(bool live) override { page_live_ = live; }
 
     void set_page(const uint32_t* argb, int w, int h) override
     {
@@ -447,7 +440,7 @@ public:
                          GL_RGBA, GL_UNSIGNED_BYTE, page_px_);
             page_dirty_ = false;
         }
-        if (page_tex_ && page_w_ > 0 && prog_) {
+        if (!page_live_ && page_tex_ && page_w_ > 0 && prog_) {
             /* The page behind a dialog, drawn without its live widgets so the
              * dialog glass can sample it without page text bleeding over. */
             glUseProgram(prog_);
@@ -455,6 +448,7 @@ public:
             glBindTexture(GL_TEXTURE_2D, page_tex_);
             glUniform1i(glGetUniformLocation(prog_, "u_overlay"), 0);
             glUniform1f(glGetUniformLocation(prog_, "u_fade"), 1.0f);
+            glUniform1f(glGetUniformLocation(prog_, "u_flip"), 0.0f);
             glUniform2f(glGetUniformLocation(prog_, "u_size"),
                         (float)dw, (float)dh);
             glUniform1f(glGetUniformLocation(prog_, "u_focus_on"), 0.0f);
@@ -568,6 +562,7 @@ public:
             glBindTexture(GL_TEXTURE_2D, tex_);
             glUniform1i(glGetUniformLocation(prog_, "u_overlay"), 0);
             glUniform1f(glGetUniformLocation(prog_, "u_fade"), fade_);
+            glUniform1f(glGetUniformLocation(prog_, "u_flip"), 1.0f);
             glUniform2f(glGetUniformLocation(prog_, "u_size"),
                         (float)dw, (float)dh);
             glUniform4f(glGetUniformLocation(prog_, "u_focus"),
@@ -581,6 +576,24 @@ public:
             glBindVertexArray(vao_);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             glBindVertexArray(0);
+        }
+        if (page_live_ && dw > 0 && dh > 0) {
+            if (!page_tex_) {
+                glGenTextures(1, &page_tex_);
+                glBindTexture(GL_TEXTURE_2D, page_tex_);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
+            glBindTexture(GL_TEXTURE_2D, page_tex_);
+            if (page_w_ != dw || page_h_ != dh) {
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, dw, dh, 0,
+                             GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+                page_w_ = dw;
+                page_h_ = dh;
+            }
+            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, dw, dh);
         }
         glFlush();
         SDL_GL_SwapWindow(win_);
@@ -617,6 +630,7 @@ private:
     int page_w_ = 0, page_h_ = 0;
     bool page_dirty_ = false;
     bool capture_page_next_ = false;
+    bool page_live_ = true;
     bool glass_ok_ = false;
     GLuint wall_tex_ = 0;
     const uint32_t* wall_px_ = nullptr;

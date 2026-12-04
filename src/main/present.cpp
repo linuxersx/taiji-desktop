@@ -138,6 +138,11 @@ extern "C" void present_request_page_capture(void)
     if (g_presenter) g_presenter->request_page_capture();
 }
 
+extern "C" void present_set_page_live(bool live)
+{
+    if (g_presenter) g_presenter->set_page_live(live);
+}
+
 extern "C" void present_set_glass(const PresentGlass *items, int count)
 {
     if (g_presenter) g_presenter->set_glass(items, count);
