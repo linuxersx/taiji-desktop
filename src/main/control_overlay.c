@@ -2,9 +2,14 @@
 /* Taiji control-centre overlay.
  *
  * A separate layer-shell client, like taiji-osd.  The compositor blurs the
- * live scene behind this surface (namespace taiji-control); this client only
- * draws the cards, icons, text and rim highlights.  It never captures the
- * screen and never touches the main app's page.
+ * live scene behind this surface (namespace taiji-control); this client draws
+ * the cards, the power/volume detail panes, icons, text and rim highlights.
+ * It never captures the screen and never touches the main app's page.
+ *
+ * The main app owns all state and key handling.  It sends a structured state
+ * datagram to control.sock on every change.  This client renders that state and
+ * sends semantic tap commands back to control-cmd.sock, so touch works without
+ * duplicating the whole input state machine here.
  */
 #define _GNU_SOURCE
 #include "protocol/wlr-layer-shell-unstable-v1-client-protocol.h"
@@ -13,8 +18,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <lvgl.h>
+#include <math.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -34,14 +41,21 @@
 #define CTRL_MARGIN 24
 #define CTRL_ROWS 4
 #define CTRL_LIST_MAX 24
-#define CTRL_LIST_ROW_H 48
-#define CTRL_ITEM_FS 0x1f
-#define CTRL_ITEM_RS 0x1e
+#define CTRL_LIST_ROW_H 44
+#define CTRL_PANE_X 450
+#define CTRL_PANE_Y 76
+#define CTRL_PANE_W 520
+#define CTRL_PANE_H 414
+#define CTRL_SEP "\x1f"
+#define CTRL_TAP_MAX 160
 
 static volatile sig_atomic_t g_stop;
 static struct wl_display *g_dpy;
 static struct wl_compositor *g_comp;
 static struct wl_shm *g_shm;
+static struct wl_seat *g_seat;
+static struct wl_pointer *g_pointer;
+static struct wl_touch *g_touch;
 static struct zwlr_layer_shell_v1 *g_shell;
 static struct wl_surface *g_surface;
 static struct zwlr_layer_surface_v1 *g_layer;
@@ -49,6 +63,8 @@ static bool g_configured;
 static bool g_visible;
 static int g_sock = -1;
 static char g_sock_path[512];
+static int g_cmd_fd = -1;
+static char g_cmd_path[512];
 
 static lv_display_t *g_disp;
 static uint8_t *g_buf;
@@ -56,22 +72,86 @@ static size_t g_buf_size;
 static lv_obj_t *g_cards[CTRL_ROWS];
 static lv_obj_t *g_values[CTRL_ROWS];
 static lv_obj_t *g_title;
-static lv_obj_t *g_list_title;
-static lv_obj_t *g_list;
-static lv_obj_t *g_list_rows[CTRL_LIST_MAX];
+static lv_obj_t *g_detail;
 static lv_font_t *g_font_title;
 static lv_font_t *g_font_name;
 static lv_font_t *g_font_small;
+static lv_font_t *g_font_tiny;
+static lv_font_t *g_font_big;
+
 static int g_focus;
 static int g_col;
 static int g_item_focus;
 static int g_item_first;
 static char g_state[4][64];
 
+/* Parsed header. */
+static int g_wifi_conn, g_bt_conn, g_batt, g_vol;
+static int g_charging, g_health;
+static char g_health_label[48];
+static char g_wifi_ssid[96];
+static char g_bt_name[96];
+static int g_bright, g_bright_avail;
+static int g_fan_avail, g_fan_manual, g_fan_pct, g_fan_temp, g_fan_persist;
+static int g_perf_avail, g_perf_mode, g_perf_count;
+static int g_gpu_avail, g_gpu_mode, g_gpu_count;
+static int g_power_module, g_power_row, g_adv_open, g_adv_focus;
+static int g_freq_persist;
+static int g_vol_avail, g_vol_muted;
+
+/* Parsed device list. */
+static char g_dev_name[CTRL_LIST_MAX][192];
+static int g_dev_flags[CTRL_LIST_MAX];
+static int g_dev_signal[CTRL_LIST_MAX];
+static int g_dev_count;
+
+/* Parsed CPU/GPU mode labels. */
+static char g_perf_labels[4][40];
+static int g_perf_modes[4];
+static char g_gpu_labels[4][40];
+static int g_gpu_modes[4];
+
+/* Parsed advanced frequency rows. */
+typedef struct {
+    int gpu;
+    int cluster;
+    char label[64];
+    int cur;
+    int max;
+    int display;
+    char unit[24];
+} AdvRow;
+static AdvRow g_adv[12];
+static int g_adv_count;
+
+/* Parsed volume rows. */
+typedef struct {
+    int kind;
+    int index;
+    int pct;
+    int muted;
+    int selected;
+    int expandable;
+    int expanded;
+    char label[96];
+    char value[96];
+} VolRowView;
+static VolRowView g_volrows[64];
+static int g_volrow_count;
+
+/* Touch/click hit regions.  The object pointer is resolved at tap time, so a
+ * scrolled pane still hits the right row. */
+typedef struct {
+    lv_obj_t *obj;
+    char cmd[96];
+    int vmin;
+    int vmax;
+} TapRegion;
+static TapRegion g_taps[CTRL_TAP_MAX];
+static int g_tap_count;
+
 /* The overlay is a separate binary and does not initialise the theme's font
- * cache, so load the bundled CJK face here.  LVGL's lv_tiny_ttf file API goes
- * through the lv_fs drive layer, which has no plain-path driver in this build,
- * so read the asset ourselves and hand tiny_ttf the data. */
+ * cache, so load the bundled CJK face here. */
 static void *g_cjk_data;
 static size_t g_cjk_size;
 
@@ -110,7 +190,7 @@ static lv_font_t *load_cjk_font(int px, lv_font_t *fallback)
 {
     if (!g_cjk_data && !load_cjk_data()) return fallback;
     lv_font_t *f = lv_tiny_ttf_create_data_ex(g_cjk_data, g_cjk_size, px,
-                                              LV_FONT_KERNING_NONE, 512);
+                                              LV_FONT_KERNING_NONE, 768);
     if (!f) return fallback;
     f->fallback = fallback;
     return f;
@@ -196,6 +276,8 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
         g_shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
     else if (strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0)
         g_shell = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, 1);
+    else if (strcmp(iface, wl_seat_interface.name) == 0)
+        g_seat = wl_registry_bind(reg, name, &wl_seat_interface, 5);
 }
 
 static void registry_remove(void *data, struct wl_registry *reg, uint32_t name)
@@ -209,138 +291,816 @@ static const struct wl_registry_listener registry_listener = {
 static void flush_noop(lv_display_t *d, const lv_area_t *a, uint8_t *p)
 { (void)d; (void)a; (void)p; lv_display_flush_ready(d); }
 
+static void send_cmdf(const char *fmt, ...)
+{
+    if (!fmt || !*fmt) return;
+    char msg[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    if (g_cmd_fd < 0) {
+        const char *rt = getenv("XDG_RUNTIME_DIR");
+        if (!rt || !*rt) rt = "/tmp";
+        char dir[512];
+        snprintf(dir, sizeof(dir), "%s/taiji", rt);
+        snprintf(g_cmd_path, sizeof(g_cmd_path), "%s/control-cmd.sock", dir);
+        g_cmd_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (g_cmd_fd < 0) return;
+    }
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", g_cmd_path);
+    sendto(g_cmd_fd, msg, strlen(msg), 0, (struct sockaddr *)&addr, sizeof(addr));
+}
+
+static void add_tap(lv_obj_t *obj, const char *cmd, int vmin, int vmax)
+{
+    if (!obj || g_tap_count >= CTRL_TAP_MAX) return;
+    TapRegion *t = &g_taps[g_tap_count++];
+    t->obj = obj;
+    snprintf(t->cmd, sizeof(t->cmd), "%s", cmd ? cmd : "");
+    t->vmin = vmin;
+    t->vmax = vmax;
+}
+
+static bool point_in_obj(lv_obj_t *obj, int x, int y)
+{
+    if (!obj || !lv_obj_is_valid(obj)) return false;
+    lv_area_t a;
+    lv_obj_get_coords(obj, &a);
+    return x >= a.x1 && x <= a.x2 && y >= a.y1 && y <= a.y2;
+}
+
+static void activate_at(int x, int y)
+{
+    if (!g_visible) return;
+    for (int i = g_tap_count - 1; i >= 0; i--) {
+        TapRegion *t = &g_taps[i];
+        if (!point_in_obj(t->obj, x, y)) continue;
+        if (t->vmin >= 0) {
+            lv_area_t a;
+            lv_obj_get_coords(t->obj, &a);
+            int w = a.x2 - a.x1;
+            if (w < 1) w = 1;
+            int v = t->vmin + (int)(((long)(x - a.x1) * (t->vmax - t->vmin) +
+                                    w / 2) / w);
+            if (v < t->vmin) v = t->vmin;
+            if (v > t->vmax) v = t->vmax;
+            send_cmdf(t->cmd, v);
+        } else {
+            send_cmdf("%s", t->cmd);
+        }
+        return;
+    }
+}
+
+static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial,
+                          struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y)
+{ (void)data; (void)p; (void)serial; (void)surface; (void)x; (void)y; }
+static void pointer_leave(void *data, struct wl_pointer *p, uint32_t serial,
+                          struct wl_surface *surface)
+{ (void)data; (void)p; (void)serial; (void)surface; }
+static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time,
+                           wl_fixed_t x, wl_fixed_t y)
+{ (void)data; (void)p; (void)time; (void)x; (void)y; }
+static void pointer_axis(void *data, struct wl_pointer *p, uint32_t time,
+                         uint32_t axis, wl_fixed_t value)
+{ (void)data; (void)p; (void)time; (void)axis; (void)value; }
+static void pointer_frame(void *data, struct wl_pointer *p)
+{ (void)data; (void)p; }
+static void pointer_axis_source(void *data, struct wl_pointer *p, uint32_t s)
+{ (void)data; (void)p; (void)s; }
+static void pointer_axis_stop(void *data, struct wl_pointer *p, uint32_t t, uint32_t a)
+{ (void)data; (void)p; (void)t; (void)a; }
+static void pointer_axis_discrete(void *data, struct wl_pointer *p, uint32_t a, int32_t d)
+{ (void)data; (void)p; (void)a; (void)d; }
+
+static int g_ptr_x, g_ptr_y;
+static void pointer_motion_abs(void *data, struct wl_pointer *p, uint32_t time,
+                               wl_fixed_t x, wl_fixed_t y)
+{
+    (void)data; (void)p; (void)time;
+    g_ptr_x = wl_fixed_to_int(x);
+    g_ptr_y = wl_fixed_to_int(y);
+}
+static void pointer_button_click(void *data, struct wl_pointer *p, uint32_t serial,
+                                 uint32_t time, uint32_t button, uint32_t state)
+{
+    (void)data; (void)p; (void)serial; (void)time; (void)button;
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED) activate_at(g_ptr_x, g_ptr_y);
+}
+
+static const struct wl_pointer_listener pointer_listener = {
+    .enter = pointer_enter,
+    .leave = pointer_leave,
+    .motion = pointer_motion_abs,
+    .button = pointer_button_click,
+    .axis = pointer_axis,
+    .frame = pointer_frame,
+    .axis_source = pointer_axis_source,
+    .axis_stop = pointer_axis_stop,
+    .axis_discrete = pointer_axis_discrete,
+};
+
+static void touch_down(void *data, struct wl_touch *t, uint32_t serial,
+                       uint32_t time, struct wl_surface *surface, int32_t id,
+                       wl_fixed_t x, wl_fixed_t y)
+{
+    (void)data; (void)t; (void)serial; (void)time; (void)surface; (void)id;
+    activate_at(wl_fixed_to_int(x), wl_fixed_to_int(y));
+}
+static void touch_up(void *data, struct wl_touch *t, uint32_t serial,
+                     uint32_t time, int32_t id)
+{ (void)data; (void)t; (void)serial; (void)time; (void)id; }
+static void touch_motion(void *data, struct wl_touch *t, uint32_t time,
+                         int32_t id, wl_fixed_t x, wl_fixed_t y)
+{ (void)data; (void)t; (void)time; (void)id; (void)x; (void)y; }
+static void touch_frame(void *data, struct wl_touch *t)
+{ (void)data; (void)t; }
+static void touch_cancel(void *data, struct wl_touch *t)
+{ (void)data; (void)t; }
+static void touch_shape(void *data, struct wl_touch *t, int32_t id,
+                        wl_fixed_t major, wl_fixed_t minor)
+{ (void)data; (void)t; (void)id; (void)major; (void)minor; }
+static void touch_orientation(void *data, struct wl_touch *t, int32_t id,
+                              wl_fixed_t orientation)
+{ (void)data; (void)t; (void)id; (void)orientation; }
+
+static const struct wl_touch_listener touch_listener = {
+    .down = touch_down,
+    .up = touch_up,
+    .motion = touch_motion,
+    .frame = touch_frame,
+    .cancel = touch_cancel,
+    .shape = touch_shape,
+    .orientation = touch_orientation,
+};
+
+static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps)
+{
+    (void)data;
+    if ((caps & WL_SEAT_CAPABILITY_POINTER) && !g_pointer) {
+        g_pointer = wl_seat_get_pointer(seat);
+        wl_pointer_add_listener(g_pointer, &pointer_listener, NULL);
+    }
+    if ((caps & WL_SEAT_CAPABILITY_TOUCH) && !g_touch) {
+        g_touch = wl_seat_get_touch(seat);
+        wl_touch_add_listener(g_touch, &touch_listener, NULL);
+    }
+}
+
+static void seat_name(void *data, struct wl_seat *seat, const char *name)
+{ (void)data; (void)seat; (void)name; }
+
+static const struct wl_seat_listener seat_listener = {
+    .capabilities = seat_capabilities,
+    .name = seat_name,
+};
+
+/* ── drawing helpers ────────────────────────────────────────────────────── */
+
+static lv_obj_t *pane_label(lv_obj_t *parent, const char *text, lv_font_t *font,
+                            uint32_t color, int x, int y, int w, int h)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_remove_style_all(l);
+    lv_label_set_text(l, text ? text : "");
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_obj_set_pos(l, x, y);
+    lv_obj_set_size(l, w, h);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    return l;
+}
+
+static lv_obj_t *pane_box(lv_obj_t *parent, int x, int y, int w, int h,
+                          int radius, uint32_t color, int opa)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_radius(o, radius, 0);
+    lv_obj_set_style_bg_color(o, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(o, opa, 0);
+    lv_obj_set_style_border_width(o, 0, 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    return o;
+}
+
+static void pane_focus_frame(lv_obj_t *parent, int x, int y, int w, int h,
+                             int radius)
+{
+    lv_obj_t *f = lv_obj_create(parent);
+    lv_obj_remove_style_all(f);
+    lv_obj_set_pos(f, x, y);
+    lv_obj_set_size(f, w, h);
+    lv_obj_set_style_radius(f, radius, 0);
+    lv_obj_set_style_bg_opa(f, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(f, 2, 0);
+    lv_obj_set_style_border_color(f, lv_color_hex(0x0A84FF), 0);
+    lv_obj_set_style_border_opa(f, 220, 0);
+    lv_obj_remove_flag(f, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(f, LV_OBJ_FLAG_CLICKABLE);
+}
+
+static void pane_divider(lv_obj_t *parent, int x, int y, int w)
+{
+    lv_obj_t *d = pane_box(parent, x, y, w, 1, 0, 0xFFFFFF, 28);
+    (void)d;
+}
+
+/* A slider track with fill and knob.  Returns a transparent hit object on top
+ * so a tap maps to a value.  When cmd is non-NULL the hit is registered. */
+static lv_obj_t *pane_slider(lv_obj_t *parent, int x, int y, int w,
+                             int pct, const char *cmd, int vmin, int vmax)
+{
+    int bar_h = 6;
+    int knob = 18;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    pane_box(parent, x, y, w, bar_h, bar_h / 2, 0xFFFFFF, 36);
+    int fw = w * pct / 100;
+    if (fw < 2) fw = 2;
+    pane_box(parent, x, y, fw, bar_h, bar_h / 2, 0x0A84FF, 235);
+    lv_obj_t *k = pane_box(parent, x + fw - knob / 2,
+                           y + bar_h / 2 - knob / 2, knob, knob,
+                           knob / 2, 0xFFFFFF, 255);
+    lv_obj_set_style_shadow_width(k, 8, 0);
+    lv_obj_set_style_shadow_color(k, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_shadow_opa(k, 70, 0);
+
+    lv_obj_t *hit = lv_obj_create(parent);
+    lv_obj_remove_style_all(hit);
+    lv_obj_set_pos(hit, x - 8, y - 10);
+    lv_obj_set_size(hit, w + 16, bar_h + 20);
+    lv_obj_set_style_bg_opa(hit, LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(hit, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(hit, LV_OBJ_FLAG_CLICKABLE);
+    if (cmd && *cmd) add_tap(hit, cmd, vmin, vmax);
+    return hit;
+}
+
+static void card_glass(lv_obj_t *c)
+{
+    /* Body: dark glass over the compositor's live backdrop.  The rim is made
+     * from a hairline border plus a bright top edge and a darker bottom edge;
+     * this is a local approximation of the per-card material (the compositor
+     * still supplies one panel-wide blur). */
+    int w = lv_obj_get_width(c);
+    int h = lv_obj_get_height(c);
+    lv_obj_set_style_bg_color(c, lv_color_hex(0x15202E), 0);
+    lv_obj_set_style_bg_grad_color(c, lv_color_hex(0x060A10), 0);
+    lv_obj_set_style_bg_grad_dir(c, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_opa(c, 66, 0);
+    lv_obj_set_style_border_width(c, 1, 0);
+    lv_obj_set_style_border_color(c, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(c, 26, 0);
+
+    lv_obj_t *top = pane_box(c, 20, 1, w - 40, 1, 1, 0xFFFFFF, 70);
+    (void)top;
+    lv_obj_t *bot = pane_box(c, 24, h - 3, w - 48, 1, 1, 0x000000, 105);
+    (void)bot;
+}
+
 static void update_ui(void)
 {
+    bool wifi = g_wifi_conn;
+    bool bt = g_bt_conn;
+    snprintf(g_state[0], sizeof(g_state[0]), "%s",
+             wifi ? (g_wifi_ssid[0] ? g_wifi_ssid : "已连接") : "未连接");
+    snprintf(g_state[1], sizeof(g_state[1]), "%s",
+             bt ? (g_bt_name[0] ? g_bt_name : "已连接") : "未连接");
+    if (g_batt >= 0)
+        snprintf(g_state[2], sizeof(g_state[2]), "%d%%  %s", g_batt,
+                 g_charging ? "充电中" : "使用电池");
+    else
+        snprintf(g_state[2], sizeof(g_state[2]), "未检测到电池");
+    if (!g_vol_avail)
+        snprintf(g_state[3], sizeof(g_state[3]), "不可用");
+    else if (g_vol_muted)
+        snprintf(g_state[3], sizeof(g_state[3]), "静音");
+    else
+        snprintf(g_state[3], sizeof(g_state[3]), "%d%%", g_vol);
+
     for (int i = 0; i < CTRL_ROWS; i++) {
         if (!g_cards[i]) continue;
-        bool focus = i == g_focus;
+        bool selected = i == g_focus;
+        bool focused = selected && g_col == 0;
         lv_obj_set_style_border_color(g_cards[i],
-            lv_color_hex(focus ? 0x0A84FF : 0xFFFFFF), 0);
-        lv_obj_set_style_border_opa(g_cards[i], focus ? 255 : 28, 0);
-        lv_obj_set_style_border_width(g_cards[i], focus ? 2 : 1, 0);
-        if (g_values[i])
-            lv_label_set_text(g_values[i], g_state[i]);
+            lv_color_hex(focused ? 0x0A84FF : 0xFFFFFF), 0);
+        lv_obj_set_style_border_opa(g_cards[i],
+            focused ? 235 : (selected ? 80 : 26), 0);
+        lv_obj_set_style_border_width(g_cards[i], focused ? 2 : 1, 0);
+        if (g_values[i]) lv_label_set_text(g_values[i], g_state[i]);
     }
 }
 
-static void build_ui(void)
+/* ── detail panes ───────────────────────────────────────────────────────── */
+
+static void build_device_pane(void)
 {
-    g_font_title = load_cjk_font(28, (lv_font_t *)&lv_font_montserrat_28);
-    g_font_name = load_cjk_font(20, (lv_font_t *)&lv_font_montserrat_20);
-    g_font_small = load_cjk_font(16, (lv_font_t *)&lv_font_montserrat_16);
+    bool is_bt = g_focus == 1;
+    char title[64];
+    snprintf(title, sizeof(title), "%s  %d",
+             is_bt ? "蓝牙设备" : "可用网络", g_dev_count);
+    pane_label(g_detail, title, g_font_name, 0xEAF2FF, 0, 2,
+               CTRL_PANE_W - 24, 26);
 
-    lv_obj_t *scr = lv_obj_create(NULL);
-    lv_obj_remove_style_all(scr);
-    lv_obj_set_size(scr, CTRL_W, CTRL_H);
-    lv_obj_set_style_bg_opa(scr, LV_OPA_TRANSP, 0);
-    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
-    lv_screen_load(scr);
+    lv_obj_t *list = lv_obj_create(g_detail);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_pos(list, 0, 38);
+    lv_obj_set_size(list, CTRL_PANE_W - 6, CTRL_PANE_H - 56);
+    lv_obj_set_style_pad_all(list, 0, 0);
+    lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* The compositor supplies the frosted backdrop; only a faint rim and the
-     * text are drawn here. */
-    lv_obj_t *panel = lv_obj_create(scr);
-    lv_obj_remove_style_all(panel);
-    lv_obj_set_pos(panel, 0, 0);
-    lv_obj_set_size(panel, CTRL_W, CTRL_H);
-    lv_obj_set_style_radius(panel, 30, 0);
-    lv_obj_set_style_bg_color(panel, lv_color_hex(0x0A0F18), 0);
-    lv_obj_set_style_bg_opa(panel, 70, 0);
-    lv_obj_set_style_border_width(panel, 1, 0);
-    lv_obj_set_style_border_color(panel, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(panel, 36, 0);
-    lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
-
-    g_title = lv_label_create(panel);
-    lv_label_set_text(g_title, "控制中心");
-    lv_obj_set_style_text_font(g_title, g_font_title, 0);
-    lv_obj_set_style_text_color(g_title, lv_color_hex(0xEAF2FF), 0);
-    lv_obj_set_pos(g_title, 30, 22);
-
-    static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量"};
-    static const char *syms[CTRL_ROWS] = {
-        LV_SYMBOL_WIFI, LV_SYMBOL_BLUETOOTH, LV_SYMBOL_CHARGE,
-        LV_SYMBOL_VOLUME_MAX
-    };
-    static const uint32_t colors[CTRL_ROWS] = {
-        0x0A84FF, 0x0A84FF, 0x30D158, 0x0A84FF
-    };
-    for (int i = 0; i < CTRL_ROWS; i++) {
-        lv_obj_t *c = lv_obj_create(panel);
-        lv_obj_remove_style_all(c);
-        lv_obj_set_pos(c, 30, 76 + i * 104);
-        lv_obj_set_size(c, 400, 92);
-        lv_obj_set_style_radius(c, 46, 0);
-        lv_obj_set_style_bg_color(c, lv_color_hex(0x0A0F18), 0);
-        lv_obj_set_style_bg_opa(c, 40, 0);
-        lv_obj_set_style_border_width(c, 1, 0);
-        lv_obj_set_style_border_color(c, lv_color_hex(0xFFFFFF), 0);
-        lv_obj_set_style_border_opa(c, 28, 0);
-        lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
-        g_cards[i] = c;
-
-        lv_obj_t *badge = lv_obj_create(c);
-        lv_obj_remove_style_all(badge);
-        lv_obj_set_pos(badge, 14, 18);
-        lv_obj_set_size(badge, 56, 56);
-        lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(badge, lv_color_hex(colors[i]), 0);
-        lv_obj_set_style_bg_opa(badge, 235, 0);
-        lv_obj_remove_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
-
-        lv_obj_t *icon = lv_label_create(badge);
-        lv_label_set_text(icon, syms[i]);
-        lv_obj_set_style_text_font(icon, &lv_font_montserrat_20, 0);
-        lv_obj_set_style_text_color(icon, lv_color_hex(0xFFFFFF), 0);
-        lv_obj_center(icon);
-
-        lv_obj_t *name = lv_label_create(c);
-        lv_label_set_text(name, names[i]);
-        lv_obj_set_style_text_font(name, g_font_name, 0);
-        lv_obj_set_style_text_color(name, lv_color_hex(0xEAF2FF), 0);
-        lv_obj_set_pos(name, 86, 18);
-
-        lv_obj_t *val = lv_label_create(c);
-        lv_label_set_text(val, "");
-        lv_obj_set_style_text_font(val, g_font_small, 0);
-        lv_obj_set_style_text_color(val, lv_color_hex(0xAEB8C8), 0);
-        lv_obj_set_pos(val, 86, 50);
-        g_values[i] = val;
-
-        lv_obj_t *chev = lv_label_create(c);
-        lv_label_set_text(chev, LV_SYMBOL_RIGHT);
-        lv_obj_set_style_text_font(chev, &lv_font_montserrat_16, 0);
-        lv_obj_set_style_text_color(chev, lv_color_hex(0x9AA6B8), 0);
-        lv_obj_set_pos(chev, 400 - 34, 34);
+    if (g_dev_count == 0) {
+        pane_label(list, is_bt ? "未发现设备" : "未发现网络",
+                   g_font_small, 0xAEB8C8, 10, 8, CTRL_PANE_W - 40, 24);
+        return;
     }
-    /* Right-hand detail/list pane. */
-    lv_obj_t *lp = lv_obj_create(panel);
-    lv_obj_remove_style_all(lp);
-    lv_obj_set_pos(lp, 450, 76);
-    lv_obj_set_size(lp, CTRL_W - 480, CTRL_H - 106);
-    lv_obj_set_style_radius(lp, 24, 0);
-    lv_obj_set_style_bg_color(lp, lv_color_hex(0x0A0F18), 0);
-    lv_obj_set_style_bg_opa(lp, 40, 0);
-    lv_obj_set_style_border_width(lp, 1, 0);
-    lv_obj_set_style_border_color(lp, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(lp, 22, 0);
-    lv_obj_remove_flag(lp, LV_OBJ_FLAG_SCROLLABLE);
 
-    g_list_title = lv_label_create(lp);
-    lv_label_set_text(g_list_title, "可用网络");
-    lv_obj_set_style_text_font(g_list_title, g_font_name, 0);
-    lv_obj_set_style_text_color(g_list_title, lv_color_hex(0xEAF2FF), 0);
-    lv_obj_set_pos(g_list_title, 18, 12);
+    lv_obj_t *focus_row = NULL;
+    for (int i = 0; i < g_dev_count; i++) {
+        int idx = g_item_first + i;
+        bool focused = g_col == 1 && g_item_focus == idx;
+        bool connected = (g_dev_flags[i] & 1) != 0;
+        int y = i * (CTRL_LIST_ROW_H + 4);
+        lv_obj_t *row = pane_box(list, 0, y, CTRL_PANE_W - 16,
+                                 CTRL_LIST_ROW_H, 20,
+                                 focused ? 0x0A84FF : 0x0A0F18,
+                                 focused ? 58 : (connected ? 48 : 38));
+        lv_obj_set_style_border_width(row, focused ? 2 : 1, 0);
+        lv_obj_set_style_border_color(row,
+            lv_color_hex(focused ? 0x0A84FF :
+                         (connected ? 0x30D158 : 0xFFFFFF)), 0);
+        lv_obj_set_style_border_opa(row, focused ? 230 : (connected ? 95 : 22), 0);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        add_tap(row, is_bt ? "bt %d" : "wifi %d", idx, idx);
+        if (focused) focus_row = row;
 
-    g_list = lv_obj_create(lp);
-    lv_obj_remove_style_all(g_list);
-    lv_obj_set_pos(g_list, 10, 48);
-    lv_obj_set_size(g_list, CTRL_W - 500, CTRL_H - 170);
-    lv_obj_set_style_bg_opa(g_list, LV_OPA_TRANSP, 0);
-    lv_obj_set_scroll_dir(g_list, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(g_list, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_add_flag(g_list, LV_OBJ_FLAG_SCROLLABLE);
-    update_ui();
+        pane_label(row, is_bt ? LV_SYMBOL_BLUETOOTH : LV_SYMBOL_WIFI,
+                   g_font_small, connected ? 0x30D158 : 0xC2CCDA,
+                   12, 12, 24, 20);
+        lv_obj_t *nm = pane_label(row, g_dev_name[i], g_font_small,
+                                 connected ? 0xEAF2FF : 0xD6DEEA,
+                                 42, 12, CTRL_PANE_W - 180, 20);
+        lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
+        char meta[64] = "";
+        if (is_bt) {
+            if (connected) snprintf(meta, sizeof(meta), "已连接");
+            else if (g_dev_flags[i] & 2) snprintf(meta, sizeof(meta), "已配对");
+        } else {
+            if (connected && g_dev_signal[i] > 0)
+                snprintf(meta, sizeof(meta), "%d%%  已连接", g_dev_signal[i]);
+            else if (connected) snprintf(meta, sizeof(meta), "已连接");
+            else if (g_dev_signal[i] > 0)
+                snprintf(meta, sizeof(meta), "%d%%", g_dev_signal[i]);
+        }
+        if (meta[0]) {
+            lv_obj_t *m = pane_label(row, meta, g_font_small,
+                                     connected ? 0x30D158 : 0x9AA6B8,
+                                     CTRL_PANE_W - 150, 12, 100, 20);
+            lv_obj_set_style_text_align(m, LV_TEXT_ALIGN_RIGHT, 0);
+            lv_label_set_long_mode(m, LV_LABEL_LONG_DOT);
+        }
+    }
+    lv_obj_update_layout(list);
+    if (focus_row) lv_obj_scroll_to_view(focus_row, LV_ANIM_OFF);
 }
+
+static void build_power_pane(void)
+{
+    int pad = 18;
+    int cw = CTRL_PANE_W - pad * 2;
+    int y = 2;
+    pane_label(g_detail, "电源", g_font_name, 0xEAF2FF, 0, y, 80, 26);
+    y += 34;
+
+    /* Battery hero. */
+    char big[32], sub[96], health[96];
+    if (g_batt >= 0) snprintf(big, sizeof(big), "%d%%", g_batt);
+    else snprintf(big, sizeof(big), "AC");
+    snprintf(sub, sizeof(sub), "%s  /  %s",
+             g_charging ? "充电中" : "使用电池",
+             g_batt >= 0 && g_batt <= 15 ? "电量偏低" : "电量正常");
+    if (g_health >= 0) {
+        if (g_health_label[0])
+            snprintf(health, sizeof(health), "电池健康度 %d%%  /  %s",
+                     g_health, g_health_label);
+        else
+            snprintf(health, sizeof(health), "电池健康度 %d%%", g_health);
+    } else {
+        snprintf(health, sizeof(health), "电池健康度 未知");
+    }
+    pane_label(g_detail, big, g_font_big, 0xEAF2FF, pad, y, 160, 48);
+    pane_label(g_detail, sub, g_font_small, 0xC2CCDA, pad + 160, y + 3,
+               cw - 160, 20);
+    pane_label(g_detail, health, g_font_tiny,
+               g_health >= 80 ? 0x30D158 : (g_health >= 60 ? 0xFFD60A : 0xAEB8C8),
+               pad + 160, y + 25, cw - 160, 20);
+    y += 58;
+    pane_divider(g_detail, pad, y, cw);
+    y += 10;
+
+    /* CPU/GPU mode pills. */
+    for (int m = 0; m < 2; m++) {
+        bool gpu = m == 1;
+        int avail = gpu ? g_gpu_avail : g_perf_avail;
+        int count = gpu ? g_gpu_count : g_perf_count;
+        int mode = gpu ? g_gpu_mode : g_perf_mode;
+        if (!avail || count <= 0) continue;
+        bool section_focus = g_col == 1 &&
+            ((gpu && g_power_row == 1) || (!gpu && g_power_row == 0));
+        pane_label(g_detail, gpu ? "GPU" : "CPU", g_font_small,
+                   section_focus ? 0x64D2FF : 0xEAF2FF, pad, y, 46, 20);
+        int gap = 8;
+        int bx = pad + 52;
+        int bw = (cw - 52 - (count - 1) * gap) / count;
+        if (bw > 132) bw = 132;
+        if (bw < 54) bw = 54;
+        for (int i = 0; i < count; i++) {
+            int mv = gpu ? g_gpu_modes[i] : g_perf_modes[i];
+            bool current = mode == mv;
+            bool focused = section_focus && g_item_focus == i;
+            int px = bx + i * (bw + gap);
+            if (px + bw > pad + cw) bw = pad + cw - px;
+            lv_obj_t *pill = pane_box(g_detail, px, y - 3, bw, 30, 15,
+                                      current ? 0x0A84FF : 0x202A36,
+                                      current ? 150 : 235);
+            lv_obj_set_style_border_width(pill, focused ? 2 : 1, 0);
+            lv_obj_set_style_border_color(pill,
+                lv_color_hex(focused ? 0x64D2FF : 0xFFFFFF), 0);
+            lv_obj_set_style_border_opa(pill, focused ? 230 : 26, 0);
+            lv_obj_add_flag(pill, LV_OBJ_FLAG_CLICKABLE);
+            add_tap(pill, gpu ? "gmode %d" : "cmode %d", mv, mv);
+            const char *lab = gpu ? g_gpu_labels[i] : g_perf_labels[i];
+            lv_obj_t *l = pane_label(pill, lab, g_font_tiny, 0xEAF2FF,
+                                     0, 6, bw, 20);
+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        }
+        y += 40;
+    }
+    pane_divider(g_detail, pad, y, cw);
+    y += 10;
+
+    /* Brightness. */
+    char bpct[24];
+    if (g_bright_avail) snprintf(bpct, sizeof(bpct), "%d%%", g_bright);
+    else snprintf(bpct, sizeof(bpct), "--");
+    pane_label(g_detail, "亮度", g_font_small, 0xEAF2FF, pad, y, 80, 20);
+    lv_obj_t *bv = pane_label(g_detail, bpct, g_font_small, 0xAEB8C8,
+                              pad + cw - 60, y, 60, 20);
+    lv_obj_set_style_text_align(bv, LV_TEXT_ALIGN_RIGHT, 0);
+    pane_slider(g_detail, pad, y + 26, cw, g_bright,
+                g_bright_avail ? "bright %d" : NULL, 1, 100);
+    y += 50;
+    pane_divider(g_detail, pad, y, cw);
+    y += 10;
+
+    /* Fan. */
+    char fan_s[96];
+    if (!g_fan_avail) {
+        snprintf(fan_s, sizeof(fan_s), "不可用");
+    } else if (!g_fan_manual) {
+        snprintf(fan_s, sizeof(fan_s), "自动");
+    } else {
+        snprintf(fan_s, sizeof(fan_s), "手动 %d%%", g_fan_pct);
+    }
+    if (g_fan_temp > 0) {
+        char t[32];
+        snprintf(t, sizeof(t), "  %d°C", g_fan_temp);
+        strncat(fan_s, t, sizeof(fan_s) - strlen(fan_s) - 1);
+    }
+    if (g_col == 1 && g_power_row == 2)
+        pane_focus_frame(g_detail, pad - 4, y - 8, cw + 8, 78, 12);
+    pane_label(g_detail, "风扇", g_font_small, 0xEAF2FF, pad, y, 60, 20);
+    pane_label(g_detail, fan_s, g_font_small, 0xC2CCDA, pad + 56, y,
+               cw - 180, 20);
+    lv_obj_t *ftog = pane_box(g_detail, pad + cw - 72, y - 3, 72, 26, 13,
+                               g_fan_manual ? 0x0A84FF : 0x202A36, 235);
+    lv_obj_set_style_border_width(ftog, 1, 0);
+    lv_obj_set_style_border_color(ftog, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(ftog, 30, 0);
+    lv_obj_add_flag(ftog, LV_OBJ_FLAG_CLICKABLE);
+    add_tap(ftog, "fantoggle", -1, -1);
+    lv_obj_t *ftl = pane_label(ftog, g_fan_manual ? "手动" : "自动",
+                               g_font_tiny, 0xEAF2FF, 0, 5, 72, 18);
+    lv_obj_set_style_text_align(ftl, LV_TEXT_ALIGN_CENTER, 0);
+    int fan_pct = g_fan_pct < 5 ? 5 : (g_fan_pct > 100 ? 100 : g_fan_pct);
+    pane_slider(g_detail, pad, y + 28, cw, fan_pct,
+                g_fan_avail ? "fan %d" : NULL, 5, 100);
+    y += 52;
+    if (g_col == 1 && g_power_row == 3)
+        pane_focus_frame(g_detail, pad - 4, y - 2, cw + 8, 30, 10);
+    lv_obj_t *fpersist = pane_box(g_detail, pad, y, cw, 26, 10,
+                                  0x0A0F18, 40);
+    lv_obj_add_flag(fpersist, LV_OBJ_FLAG_CLICKABLE);
+    add_tap(fpersist, "fanpersist", -1, -1);
+    pane_label(fpersist, g_fan_persist ? "持久化风扇: 开" : "持久化风扇: 关",
+               g_font_small, g_fan_persist ? 0x64D2FF : 0xC2CCDA,
+               10, 3, cw - 20, 20);
+    y += 36;
+    pane_divider(g_detail, pad, y, cw);
+    y += 10;
+
+    /* Advanced frequency. */
+    lv_obj_t *advhead = pane_box(g_detail, pad, y, cw, 26, 8, 0x0A0F18, 0);
+    lv_obj_add_flag(advhead, LV_OBJ_FLAG_CLICKABLE);
+    add_tap(advhead, "advtoggle", -1, -1);
+    if (g_col == 1 && g_power_row == 4 && (!g_adv_open || g_adv_focus < 0))
+        pane_focus_frame(g_detail, pad, y, cw, 26, 8);
+    pane_label(advhead, "高级频率", g_font_small, 0xEAF2FF, 6, 3, 200, 20);
+    lv_obj_t *chev = pane_label(advhead, g_adv_open ? LV_SYMBOL_UP : LV_SYMBOL_DOWN,
+                                g_font_tiny, 0x9AA6B8, cw - 26, 5, 20, 18);
+    (void)chev;
+    y += 32;
+    if (g_adv_open) {
+        for (int i = 0; i < g_adv_count; i++) {
+            AdvRow *a = &g_adv[i];
+            if (g_col == 1 && g_power_row == 4 && g_adv_focus == i)
+                pane_focus_frame(g_detail, pad, y - 2, cw, 48, 8);
+            char lab[96];
+            if (a->gpu && a->unit[0] && strcmp(a->unit, "level") == 0)
+                snprintf(lab, sizeof(lab), "%s  %d/%d", a->label,
+                         a->cur + 1, a->max + 1);
+            else
+                snprintf(lab, sizeof(lab), "%s  %d MHz", a->label, a->display);
+            pane_label(g_detail, lab, g_font_small, 0xD6DEEA, pad + 4, y, cw - 8, 20);
+            char cmd[64];
+            snprintf(cmd, sizeof(cmd), a->gpu ? "advgpu %%d" : "advcpu %d %%d",
+                     a->cluster);
+            pane_slider(g_detail, pad + 6, y + 26, cw - 12,
+                        a->max > 0 ? a->cur * 100 / a->max : 0,
+                        cmd, 0, a->max);
+            y += 52;
+        }
+        int bw = (cw - 8) / 2;
+        lv_obj_t *rst = pane_box(g_detail, pad, y, bw, 28, 12, 0x202A36, 235);
+        lv_obj_add_flag(rst, LV_OBJ_FLAG_CLICKABLE);
+        add_tap(rst, "advrestore", -1, -1);
+        lv_obj_t *rl = pane_label(rst, "恢复自动", g_font_tiny, 0xEAF2FF,
+                                  0, 6, bw, 18);
+        lv_obj_set_style_text_align(rl, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_t *fp = pane_box(g_detail, pad + bw + 8, y, bw, 28, 12,
+                                0x202A36, 235);
+        lv_obj_add_flag(fp, LV_OBJ_FLAG_CLICKABLE);
+        add_tap(fp, "freqpersist", -1, -1);
+        char fpl[40];
+        snprintf(fpl, sizeof(fpl), "持久化: %s", g_freq_persist ? "开" : "关");
+        lv_obj_t *fl = pane_label(fp, fpl, g_font_tiny,
+                                  g_freq_persist ? 0x64D2FF : 0xEAF2FF,
+                                  0, 6, bw, 18);
+        lv_obj_set_style_text_align(fl, LV_TEXT_ALIGN_CENTER, 0);
+        y += 34;
+    }
+
+    lv_obj_t *hint = pane_label(g_detail,
+        g_col == 1 ? "上下 换行   左右 调值   A 应用   B 返回"
+                   : "右键进入电源调节   B 返回",
+        g_font_tiny, 0x8E9AAC, pad, y + 2, cw, 18);
+    (void)hint;
+
+    lv_obj_update_layout(g_detail);
+    /* Keep the focused control visible when the advanced list is expanded. */
+    if (g_col == 1) {
+        int target_y = 0;
+        if (g_power_row == 2) target_y = 130;
+        else if (g_power_row == 3) target_y = 200;
+        else if (g_power_row == 4) {
+            target_y = g_adv_open ? 270 + (g_adv_focus > 0 ? g_adv_focus * 52 : 0)
+                                  : 250;
+        }
+        lv_obj_scroll_to_y(g_detail, target_y, LV_ANIM_OFF);
+    } else {
+        lv_obj_scroll_to_y(g_detail, 0, LV_ANIM_OFF);
+    }
+}
+
+static void build_volume_pane(void)
+{
+    int pad = 14;
+    int cw = CTRL_PANE_W - pad * 2;
+    int y = 2;
+    pane_label(g_detail, "音量", g_font_name, 0xEAF2FF, 0, y, 80, 26);
+    char top[64];
+    if (!g_vol_avail) snprintf(top, sizeof(top), "系统音量不可用");
+    else if (g_vol_muted) snprintf(top, sizeof(top), "主音量 静音");
+    else snprintf(top, sizeof(top), "主音量 %d%%", g_vol);
+    lv_obj_t *tv = pane_label(g_detail, top, g_font_small, 0xAEB8C8,
+                              cw - 180, y + 4, 180, 20);
+    lv_obj_set_style_text_align(tv, LV_TEXT_ALIGN_RIGHT, 0);
+    y += 34;
+
+    lv_obj_t *list = lv_obj_create(g_detail);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_pos(list, 0, y);
+    lv_obj_set_size(list, CTRL_PANE_W - 6, CTRL_PANE_H - y - 22);
+    lv_obj_set_style_pad_all(list, 0, 0);
+    lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *focus_row = NULL;
+    int ry = 0;
+    for (int i = 0; i < g_volrow_count; i++) {
+        VolRowView *r = &g_volrows[i];
+        bool sub = r->kind == 2 || r->kind == 4 || r->kind == 8;
+        bool focused = g_col == 1 && g_item_focus == i;
+        int row_h = 36;
+        int x = sub ? 14 : 0;
+        int w = cw - 6 - (sub ? 14 : 0);
+        lv_obj_t *row = pane_box(list, x, ry, w, row_h, 10,
+                                 focused ? 0x0A84FF : 0x0A0F18,
+                                 focused ? 52 : (sub ? 28 : 36));
+        lv_obj_set_style_border_width(row, focused ? 2 : 1, 0);
+        lv_obj_set_style_border_color(row,
+            lv_color_hex(focused ? 0x0A84FF : 0xFFFFFF), 0);
+        lv_obj_set_style_border_opa(row, focused ? 220 : 20, 0);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        add_tap(row, "volact %d", i, i);
+        if (focused) focus_row = row;
+
+        int tx = 12;
+        if (r->selected) {
+            pane_label(row, LV_SYMBOL_OK, g_font_tiny, 0x30D158, 10, 9, 16, 18);
+            tx = 30;
+        }
+        lv_obj_t *lab = pane_label(row, r->label, g_font_small, 0xEAF2FF,
+                                   tx, 8, w - tx - 120, 20);
+        lv_label_set_long_mode(lab, LV_LABEL_LONG_DOT);
+        char val[96];
+        snprintf(val, sizeof(val), "%s", r->value);
+        if (r->pct >= 0 && !val[0])
+            snprintf(val, sizeof(val), "%s%d%%", r->muted ? "静音 " : "", r->pct);
+        if (val[0]) {
+            lv_obj_t *v = pane_label(row, val, g_font_small,
+                                     r->selected ? 0x64D2FF : 0xD6DEEA,
+                                     w - 112, 8, 100, 20);
+            lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
+            lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
+        }
+        if (r->expandable)
+            pane_label(row, r->expanded ? LV_SYMBOL_UP : LV_SYMBOL_DOWN,
+                       g_font_tiny, 0x9AA6B8, w - 20, 9, 16, 16);
+        if (r->pct >= 0) {
+            char cmd[40];
+            snprintf(cmd, sizeof(cmd), "volset %d %%d", i);
+            pane_slider(list, x + 12, ry + row_h - 8, w - 24, r->pct,
+                        cmd, 0, 100);
+        }
+        ry += row_h + 5;
+    }
+    lv_obj_update_layout(list);
+    if (focus_row) lv_obj_scroll_to_view(focus_row, LV_ANIM_OFF);
+}
+
+static void build_detail(void)
+{
+    if (!g_detail) return;
+    g_tap_count = 0;
+    lv_obj_clean(g_detail);
+    for (int i = 0; i < CTRL_ROWS; i++)
+        add_tap(g_cards[i], "row %d", i, i);
+    if (g_focus == 2) build_power_pane();
+    else if (g_focus == 3) build_volume_pane();
+    else build_device_pane();
+}
+
+/* ── message parsing ────────────────────────────────────────────────────── */
+
+static void copy_field(char *dst, size_t cap, const char *src)
+{
+    if (!src) src = "";
+    snprintf(dst, cap, "%s", src);
+}
+
+static int split_fields(char *line, char **out, int max)
+{
+    int n = 0;
+    char *p = line;
+    while (n < max) {
+        out[n++] = p;
+        char *s = strchr(p, 0x1f);
+        if (!s) break;
+        *s = '\0';
+        p = s + 1;
+    }
+    return n;
+}
+
+static int atoi_field(char **f, int n, int i, int def)
+{
+    return i < n && f[i] ? atoi(f[i]) : def;
+}
+
+static void parse_state(const char *s)
+{
+    g_dev_count = 0;
+    g_adv_count = 0;
+    g_volrow_count = 0;
+    g_perf_count = 0;
+    g_gpu_count = 0;
+
+    char *copy = strdup(s ? s : "");
+    if (!copy) return;
+    char *save = NULL;
+    for (char *line = strtok_r(copy, "\n", &save); line;
+         line = strtok_r(NULL, "\n", &save)) {
+        if (!line[0]) continue;
+        char *f[48];
+        int n = split_fields(line, f, 48);
+        char type = f[0] && f[0][0] ? f[0][0] : '?';
+        if (type == 'H' && n >= 30) {
+            g_focus = atoi_field(f, n, 1, 0);
+            g_col = atoi_field(f, n, 2, 0);
+            g_item_focus = atoi_field(f, n, 3, 0);
+            g_wifi_conn = atoi_field(f, n, 4, 0);
+            g_bt_conn = atoi_field(f, n, 5, 0);
+            g_batt = atoi_field(f, n, 6, -1);
+            g_vol = atoi_field(f, n, 7, 0);
+            g_item_first = atoi_field(f, n, 8, 0);
+            g_charging = atoi_field(f, n, 10, 0);
+            g_health = atoi_field(f, n, 11, -1);
+            copy_field(g_health_label, sizeof(g_health_label), f[12]);
+            g_bright = atoi_field(f, n, 13, 0);
+            g_bright_avail = atoi_field(f, n, 14, 0);
+            g_fan_avail = atoi_field(f, n, 15, 0);
+            g_fan_manual = atoi_field(f, n, 16, 0);
+            g_fan_pct = atoi_field(f, n, 17, 0);
+            g_fan_temp = atoi_field(f, n, 18, -1);
+            g_fan_persist = atoi_field(f, n, 19, 0);
+            g_perf_avail = atoi_field(f, n, 20, 0);
+            g_perf_mode = atoi_field(f, n, 21, -1);
+            g_gpu_avail = atoi_field(f, n, 23, 0);
+            g_gpu_mode = atoi_field(f, n, 24, -1);
+            g_power_module = atoi_field(f, n, 26, 0);
+            g_power_row = atoi_field(f, n, 27, 0);
+            g_adv_open = atoi_field(f, n, 28, 0);
+            g_adv_focus = atoi_field(f, n, 29, -1);
+            g_freq_persist = atoi_field(f, n, 30, 0);
+            g_vol_avail = atoi_field(f, n, 31, 0);
+            g_vol_muted = atoi_field(f, n, 32, 0);
+            copy_field(g_wifi_ssid, sizeof(g_wifi_ssid), f[33]);
+            copy_field(g_bt_name, sizeof(g_bt_name), f[34]);
+        } else if (type == 'I' && n >= 4) {
+            if (g_dev_count >= CTRL_LIST_MAX) continue;
+            copy_field(g_dev_name[g_dev_count], sizeof(g_dev_name[0]), f[1]);
+            g_dev_flags[g_dev_count] = atoi_field(f, n, 2, 0);
+            g_dev_signal[g_dev_count] = atoi_field(f, n, 3, 0);
+            g_dev_count++;
+        } else if (type == 'P' && n >= 4) {
+            bool gpu = strcmp(f[1], "gpu") == 0;
+            int *count = gpu ? &g_gpu_count : &g_perf_count;
+            *count = 0;
+            for (int i = 2; i + 1 < n && *count < 4; i += 2) {
+                copy_field(gpu ? g_gpu_labels[*count] : g_perf_labels[*count],
+                           sizeof(g_perf_labels[0]), f[i]);
+                (gpu ? g_gpu_modes : g_perf_modes)[*count] = atoi(f[i + 1]);
+                (*count)++;
+            }
+        } else if (type == 'A' && n >= 8) {
+            if (g_adv_count >= 12) continue;
+            AdvRow *a = &g_adv[g_adv_count++];
+            a->gpu = atoi_field(f, n, 1, 0);
+            a->cluster = atoi_field(f, n, 2, 0);
+            copy_field(a->label, sizeof(a->label), f[3]);
+            a->cur = atoi_field(f, n, 4, 0);
+            a->max = atoi_field(f, n, 5, 0);
+            a->display = atoi_field(f, n, 6, 0);
+            copy_field(a->unit, sizeof(a->unit), f[7]);
+        } else if (type == 'V' && n >= 10) {
+            if (g_volrow_count >= 64) continue;
+            VolRowView *r = &g_volrows[g_volrow_count++];
+            r->kind = atoi_field(f, n, 1, 0);
+            r->index = atoi_field(f, n, 2, 0);
+            r->pct = atoi_field(f, n, 3, -1);
+            r->muted = atoi_field(f, n, 4, 0);
+            r->selected = atoi_field(f, n, 5, 0);
+            r->expandable = atoi_field(f, n, 6, 0);
+            r->expanded = atoi_field(f, n, 7, 0);
+            copy_field(r->label, sizeof(r->label), f[8]);
+            copy_field(r->value, sizeof(r->value), f[9]);
+        }
+    }
+    bool need_rebuild = true;
+    static char last_sig[8192];
+    if (strcmp(last_sig, s ? s : "") == 0) need_rebuild = false;
+    if (need_rebuild) {
+        snprintf(last_sig, sizeof(last_sig), "%s", s ? s : "");
+    }
+    free(copy);
+    update_ui();
+    if (need_rebuild) build_detail();
+}
+
+/* ── panel lifecycle ────────────────────────────────────────────────────── */
 
 static void present(void)
 {
@@ -380,9 +1140,12 @@ static void show_panel(void)
         zwlr_layer_surface_v1_set_exclusive_zone(g_layer, 0);
         zwlr_layer_surface_v1_set_keyboard_interactivity(
             g_layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
-        struct wl_region *empty = wl_compositor_create_region(g_comp);
-        wl_surface_set_input_region(g_surface, empty);
-        wl_region_destroy(empty);
+        /* Accept touch/pointer inside the card sheet.  The main app keeps
+         * keyboard focus; taps are translated into control commands. */
+        struct wl_region *input = wl_compositor_create_region(g_comp);
+        wl_region_add(input, 0, 0, CTRL_W, CTRL_H);
+        wl_surface_set_input_region(g_surface, input);
+        wl_region_destroy(input);
         g_configured = false;
         wl_surface_commit(g_surface);
         wl_display_flush(g_dpy);
@@ -400,139 +1163,115 @@ static void hide_panel(void)
     wl_display_flush(g_dpy);
 }
 
-static void list_clear(void)
+static void build_ui(void)
 {
-    if (!g_list) return;
-    lv_obj_clean(g_list);
-    for (int i = 0; i < CTRL_LIST_MAX; i++) g_list_rows[i] = NULL;
-    g_item_first = 0;
-}
+    g_font_title = load_cjk_font(28, (lv_font_t *)&lv_font_montserrat_28);
+    g_font_name = load_cjk_font(20, (lv_font_t *)&lv_font_montserrat_20);
+    g_font_small = load_cjk_font(16, (lv_font_t *)&lv_font_montserrat_16);
+    g_font_tiny = load_cjk_font(14, (lv_font_t *)&lv_font_montserrat_16);
+    g_font_big = load_cjk_font(40, (lv_font_t *)&lv_font_montserrat_28);
 
-static void list_add(int idx, const char *name, const char *meta,
-                     bool focused, bool connected)
-{
-    if (!g_list || idx < 0 || idx >= CTRL_LIST_MAX) return;
-    lv_obj_t *r = lv_obj_create(g_list);
-    lv_obj_remove_style_all(r);
-    lv_obj_set_pos(r, 0, idx * CTRL_LIST_ROW_H);
-    lv_obj_set_size(r, CTRL_W - 520, 42);
-    lv_obj_set_style_radius(r, 21, 0);
-    lv_obj_set_style_bg_color(r, lv_color_hex(0x0A0F18), 0);
-    lv_obj_set_style_bg_opa(r, connected ? 55 : 35, 0);
-    lv_obj_set_style_border_width(r, 1, 0);
-    lv_obj_set_style_border_color(r,
-        lv_color_hex(focused ? 0x0A84FF :
-                     (connected ? 0x30D158 : 0xFFFFFF)), 0);
-    lv_obj_set_style_border_opa(r, focused ? 235 : (connected ? 110 : 22), 0);
-    lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *scr = lv_obj_create(NULL);
+    lv_obj_remove_style_all(scr);
+    lv_obj_set_size(scr, CTRL_W, CTRL_H);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_screen_load(scr);
 
-    lv_obj_t *l = lv_label_create(r);
-    lv_label_set_text(l, name ? name : "");
-    lv_obj_set_style_text_font(l, g_font_small, 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(
-        focused ? 0xEAF2FF : (connected ? 0xB8F5CE : 0xC2CCDA)), 0);
-    lv_obj_set_pos(l, 16, 12);
-    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(l, CTRL_W - 680);
+    /* The compositor supplies the frosted backdrop; only a faint rim and the
+     * text are drawn here. */
+    lv_obj_t *panel = lv_obj_create(scr);
+    lv_obj_remove_style_all(panel);
+    lv_obj_set_pos(panel, 0, 0);
+    lv_obj_set_size(panel, CTRL_W, CTRL_H);
+    lv_obj_set_style_radius(panel, 30, 0);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(0x0A0F18), 0);
+    lv_obj_set_style_bg_opa(panel, 62, 0);
+    lv_obj_set_style_border_width(panel, 1, 0);
+    lv_obj_set_style_border_color(panel, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(panel, 36, 0);
+    lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
 
-    if (meta && *meta) {
-        lv_obj_t *m = lv_label_create(r);
-        lv_label_set_text(m, meta);
-        lv_obj_set_style_text_font(m, g_font_small, 0);
-        lv_obj_set_style_text_color(m, lv_color_hex(
-            connected ? 0x30D158 : 0x9AA6B8), 0);
-        lv_obj_set_pos(m, CTRL_W - 680, 12);
-        lv_obj_set_width(m, 140);
-        lv_obj_set_style_text_align(m, LV_TEXT_ALIGN_RIGHT, 0);
-        lv_label_set_long_mode(m, LV_LABEL_LONG_DOT);
+    g_title = lv_label_create(panel);
+    lv_label_set_text(g_title, "控制中心");
+    lv_obj_set_style_text_font(g_title, g_font_title, 0);
+    lv_obj_set_style_text_color(g_title, lv_color_hex(0xEAF2FF), 0);
+    lv_obj_set_pos(g_title, 30, 22);
+
+    static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量"};
+    static const char *syms[CTRL_ROWS] = {
+        LV_SYMBOL_WIFI, LV_SYMBOL_BLUETOOTH, LV_SYMBOL_CHARGE,
+        LV_SYMBOL_VOLUME_MAX
+    };
+    static const uint32_t colors[CTRL_ROWS] = {
+        0x0A84FF, 0x0A84FF, 0x30D158, 0x0A84FF
+    };
+    for (int i = 0; i < CTRL_ROWS; i++) {
+        lv_obj_t *c = lv_obj_create(panel);
+        lv_obj_remove_style_all(c);
+        lv_obj_set_pos(c, 30, 76 + i * 104);
+        lv_obj_set_size(c, 400, 92);
+        lv_obj_set_style_radius(c, 24, 0);
+        lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+        card_glass(c);
+        g_cards[i] = c;
+
+        lv_obj_t *badge = lv_obj_create(c);
+        lv_obj_remove_style_all(badge);
+        lv_obj_set_pos(badge, 14, 18);
+        lv_obj_set_size(badge, 56, 56);
+        lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(badge, lv_color_hex(colors[i]), 0);
+        lv_obj_set_style_bg_opa(badge, 235, 0);
+        lv_obj_remove_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
+
+        lv_obj_t *icon = lv_label_create(badge);
+        lv_label_set_text(icon, syms[i]);
+        lv_obj_set_style_text_font(icon, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_color(icon, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_center(icon);
+
+        lv_obj_t *name = lv_label_create(c);
+        lv_label_set_text(name, names[i]);
+        lv_obj_set_style_text_font(name, g_font_name, 0);
+        lv_obj_set_style_text_color(name, lv_color_hex(0xEAF2FF), 0);
+        lv_obj_set_pos(name, 86, 18);
+
+        lv_obj_t *val = lv_label_create(c);
+        lv_label_set_text(val, "");
+        lv_obj_set_style_text_font(val, g_font_small, 0);
+        lv_obj_set_style_text_color(val, lv_color_hex(0xAEB8C8), 0);
+        lv_obj_set_pos(val, 86, 50);
+        lv_obj_set_width(val, 270);
+        lv_label_set_long_mode(val, LV_LABEL_LONG_DOT);
+        g_values[i] = val;
+
+        lv_obj_t *chev = lv_label_create(c);
+        lv_label_set_text(chev, LV_SYMBOL_RIGHT);
+        lv_obj_set_style_text_font(chev, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_color(chev, lv_color_hex(0x9AA6B8), 0);
+        lv_obj_set_pos(chev, 400 - 34, 34);
+        add_tap(c, "row %d", i, i);
     }
-    g_list_rows[idx] = r;
-}
 
-static void parse_state(const char *s)
-{
-    int row = 0, col = 0, focus = 0, wifi = 0, bt = 0;
-    int batt = 0, vol = 0, first = 0, count = 0, used = 0;
-    int n = sscanf(s, "%d %d %d %d %d %d %d %d %d %n",
-                   &row, &col, &focus, &wifi, &bt, &batt, &vol,
-                   &first, &count, &used);
-    if (n < 9) return;
-    g_focus = row < 0 ? 0 : (row > 3 ? 3 : row);
-    g_col = col;
-    g_item_focus = focus;
-    snprintf(g_state[0], sizeof(g_state[0]), "%s", wifi ? "已连接" : "未连接");
-    snprintf(g_state[1], sizeof(g_state[1]), "%s", bt ? "已连接" : "未连接");
-    snprintf(g_state[2], sizeof(g_state[2]), "%d%%", batt);
-    snprintf(g_state[3], sizeof(g_state[3]), "%d%%", vol);
+    /* Right-hand detail pane. */
+    g_detail = lv_obj_create(panel);
+    lv_obj_remove_style_all(g_detail);
+    lv_obj_set_pos(g_detail, CTRL_PANE_X, CTRL_PANE_Y);
+    lv_obj_set_size(g_detail, CTRL_PANE_W, CTRL_PANE_H);
+    lv_obj_set_style_radius(g_detail, 24, 0);
+    lv_obj_set_style_bg_color(g_detail, lv_color_hex(0x0A0F18), 0);
+    lv_obj_set_style_bg_opa(g_detail, 38, 0);
+    lv_obj_set_style_border_width(g_detail, 1, 0);
+    lv_obj_set_style_border_color(g_detail, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(g_detail, 22, 0);
+    lv_obj_set_style_pad_left(g_detail, 16, 0);
+    lv_obj_set_style_pad_right(g_detail, 10, 0);
+    lv_obj_set_style_pad_top(g_detail, 14, 0);
+    lv_obj_set_scroll_dir(g_detail, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(g_detail, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_add_flag(g_detail, LV_OBJ_FLAG_SCROLLABLE);
     update_ui();
-
-    list_clear();
-    if (!g_list_title) return;
-    if (g_focus == 2) {
-        lv_label_set_text(g_list_title, "电源");
-        char b[32]; snprintf(b, sizeof(b), "%d%%", batt);
-        list_add(0, b, "", false, false);
-    } else if (g_focus == 3) {
-        lv_label_set_text(g_list_title, "音量");
-        char b[32]; snprintf(b, sizeof(b), "%d%%", vol);
-        list_add(0, b, "", false, false);
-    } else {
-        bool is_bt = g_focus == 1;
-        lv_label_set_text(g_list_title, is_bt ? "蓝牙设备" : "可用网络");
-        if (count > CTRL_LIST_MAX) count = CTRL_LIST_MAX;
-        if (count < 0) count = 0;
-        g_item_first = first < 0 ? 0 : first;
-        const char *p = s + used;
-        for (int i = 0; i < count; i++) {
-            const char *end = strchr(p, CTRL_ITEM_RS);
-            size_t len = end ? (size_t)(end - p) : strlen(p);
-            char item[512];
-            if (len >= sizeof(item)) len = sizeof(item) - 1;
-            memcpy(item, p, len);
-            item[len] = '\0';
-
-            char *f1 = strchr(item, CTRL_ITEM_FS);
-            int flags = 0, signal = 0;
-            if (f1) {
-                *f1 = '\0';
-                char *f2 = strchr(f1 + 1, CTRL_ITEM_FS);
-                if (f2) {
-                    *f2 = '\0';
-                    signal = atoi(f2 + 1);
-                }
-                flags = atoi(f1 + 1);
-            }
-            bool connected = (flags & 1) != 0;
-            char meta[48] = "";
-            if (is_bt) {
-                if (connected) snprintf(meta, sizeof(meta), "已连接");
-                else if (flags & 2) snprintf(meta, sizeof(meta), "已配对");
-            } else {
-                if (connected) {
-                    if (signal > 0)
-                        snprintf(meta, sizeof(meta), "%d%%  已连接", signal);
-                    else
-                        snprintf(meta, sizeof(meta), "已连接");
-                } else if (signal > 0) {
-                    snprintf(meta, sizeof(meta), "%d%%", signal);
-                }
-            }
-            bool focused = (g_col == 1 && g_item_focus == g_item_first + i);
-            list_add(i, item[0] ? item : (is_bt ? "未知设备" : "隐藏网络"),
-                     meta, focused, connected);
-            if (!end) break;
-            p = end + 1;
-        }
-        if (count == 0)
-            list_add(0, is_bt ? "未发现设备" : "未发现网络", "", false, false);
-        /* Keep the focused row inside the viewport as the window advances. */
-        int frow = g_item_focus - g_item_first;
-        if (g_col == 1 && frow >= 0 && frow < count && g_list_rows[frow]) {
-            lv_obj_update_layout(g_list);
-            lv_obj_scroll_to_view(g_list_rows[frow], LV_ANIM_OFF);
-            lv_obj_update_layout(g_list);
-        }
-    }
 }
 
 static int open_socket(void)
@@ -555,8 +1294,8 @@ static int open_socket(void)
 
 static void handle(const char *msg)
 {
-    if (strncmp(msg, "show", 4) == 0) {
-        parse_state(msg + 4);
+    if (strncmp(msg, "show", 4) == 0 || msg[0] == 'H') {
+        parse_state(msg[0] == 'H' ? msg : msg + 4);
         show_panel();
     } else if (strncmp(msg, "hide", 4) == 0) {
         hide_panel();
@@ -576,6 +1315,10 @@ int main(void)
     wl_registry_add_listener(reg, &registry_listener, NULL);
     wl_display_roundtrip(g_dpy);
     if (!g_comp || !g_shm || !g_shell) return 1;
+    if (g_seat) {
+        wl_seat_add_listener(g_seat, &seat_listener, NULL);
+        wl_display_roundtrip(g_dpy);
+    }
 
     lv_init();
     lv_tick_set_cb(tick_cb);
@@ -600,7 +1343,7 @@ int main(void)
         int rc = poll(fds, 2, timeout);
         if (rc < 0 && errno != EINTR) break;
         if (fds[0].revents & POLLIN) {
-            char msg[8192];
+            char msg[32768];
             ssize_t n = recv(g_sock, msg, sizeof(msg) - 1, 0);
             if (n > 0) { msg[n] = 0; handle(msg); }
         }
@@ -618,6 +1361,7 @@ int main(void)
     wl_display_disconnect(g_dpy);
     if (g_sock >= 0) close(g_sock);
     unlink(g_sock_path);
+    if (g_cmd_fd >= 0) close(g_cmd_fd);
     free(g_buf);
     return 0;
 }

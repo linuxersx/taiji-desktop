@@ -35,6 +35,7 @@
 #include <sys/wait.h>
 
 static void modal_app_input(App *app, InputAction action);
+static void control_volume_pane_input(App *app, InputAction action);
 
 /* Move the app-grid focus one row up/down by geometry: pick the card in the
  * next row whose horizontal centre is closest to the current one.  Independent
@@ -1776,6 +1777,113 @@ static void overlay_field(char *dst, size_t cap, const char *src)
     dst[o] = '\0';
 }
 
+static size_t overlay_append(char *buf, size_t cap, size_t off,
+                             const char *fmt, ...)
+{
+    if (off >= cap) return off;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + off, cap - off, fmt, ap);
+    va_end(ap);
+    if (n < 0) return off;
+    off += (size_t)n;
+    if (off >= cap) off = cap - 1;
+    return off;
+}
+
+static void overlay_add_volume_rows(App *app, char *msg, size_t cap, size_t *off)
+{
+    VolRow rows[64];
+    int n = app_volume_rows(app, rows, 64);
+    const AudioGraph *g = &app->audio;
+    int def_src = 0;
+    for (int i = 0; i < g->source_count; i++)
+        if (g->sources[i].is_default) { def_src = i; break; }
+
+    for (int i = 0; i < n; i++) {
+        VolRow vr = rows[i];
+        char label[96] = "";
+        char value[96] = "";
+        int pct = -1;
+        int muted = 0, selected = 0, expandable = 0, expanded = 0;
+        switch (vr.kind) {
+        case VOL_ROW_MASTER:
+            snprintf(label, sizeof(label), "主音量");
+            pct = app->sysvol.percent;
+            muted = app->sysvol.muted;
+            break;
+        case VOL_ROW_OUTPUT:
+            snprintf(label, sizeof(label), "输出设备");
+            if (g->sink_count == 0) {
+                snprintf(value, sizeof(value), "无");
+            } else {
+                for (int k = 0; k < g->sink_count; k++)
+                    if (g->sinks[k].is_default) {
+                        snprintf(value, sizeof(value), "%s", g->sinks[k].name);
+                        break;
+                    }
+            }
+            expandable = g->sink_count > 0;
+            expanded = app->vol_out_open;
+            break;
+        case VOL_ROW_SINK: {
+            int si = vr.index;
+            if (si >= 0 && si < g->sink_count) {
+                snprintf(label, sizeof(label), "%s", g->sinks[si].name);
+                pct = g->sinks[si].percent;
+                muted = g->sinks[si].muted;
+                selected = g->sinks[si].is_default;
+            }
+            break;
+        }
+        case VOL_ROW_INPUT:
+            snprintf(label, sizeof(label), "输入设备");
+            if (g->source_count == 0)
+                snprintf(value, sizeof(value), "无");
+            else
+                snprintf(value, sizeof(value), "%s", g->sources[def_src].name);
+            expandable = g->source_count > 0;
+            expanded = app->vol_in_open;
+            break;
+        case VOL_ROW_SOURCE: {
+            int si = vr.index;
+            if (si >= 0 && si < g->source_count) {
+                snprintf(label, sizeof(label), "%s", g->sources[si].name);
+                pct = g->sources[si].percent;
+                muted = g->sources[si].muted;
+                selected = g->sources[si].is_default;
+            }
+            break;
+        }
+        case VOL_ROW_APPS:
+            snprintf(label, sizeof(label), "应用程序");
+            if (g->app_count == 0) snprintf(value, sizeof(value), "无");
+            else snprintf(value, sizeof(value), "%d 个", g->app_count);
+            expandable = g->app_count > 0;
+            expanded = app->vol_apps_open;
+            break;
+        case VOL_ROW_APP: {
+            int ai = vr.index;
+            if (ai >= 0 && ai < g->app_count) {
+                snprintf(label, sizeof(label), "%s", g->apps[ai].name);
+                pct = g->apps[ai].percent;
+                muted = g->apps[ai].muted;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+        char lfield[128], vfield[128];
+        overlay_field(lfield, sizeof(lfield), label);
+        overlay_field(vfield, sizeof(vfield), value);
+        *off = overlay_append(msg, cap, *off,
+            "V\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%s\x1f%s\n",
+            (int)vr.kind, vr.index, pct, muted, selected, expandable,
+            expanded, lfield, vfield);
+    }
+}
+
 void app_control_overlay_update(App *app)
 {
     if (!app || app->modal != MODAL_CONTROL) return;
@@ -1786,9 +1894,6 @@ void app_control_overlay_update(App *app)
     else if (app->control_row == 1) total = app->bt.count;
     if (total < 0) total = 0;
 
-    /* The overlay keeps a 24-row window.  Scroll it around the focused item
-     * so a long Bluetooth/Wi-Fi list stays usable without sending the whole
-     * scan result on every key press. */
     int first = 0;
     int count = total;
     if (count > OVERLAY_LIST_MAX) {
@@ -1804,9 +1909,41 @@ void app_control_overlay_update(App *app)
         if (first > total - count) first = total - count;
     }
 
-    char items[6144];
+    char wifi_ssid[128], bt_name[128];
+    overlay_field(wifi_ssid, sizeof(wifi_ssid),
+                  app->wifi.current_ssid[0] ? app->wifi.current_ssid : "");
+    const char *bn = "";
+    for (int i = 0; i < app->bt.count; i++)
+        if (app->bt.items[i].connected) { bn = app->bt.items[i].name; break; }
+    overlay_field(bt_name, sizeof(bt_name), bn);
+
+    char health_label[64];
+    overlay_field(health_label, sizeof(health_label),
+                  app->sys.battery_health_label);
+
+    char msg[32768];
     size_t off = 0;
-    items[0] = '\0';
+    off = overlay_append(msg, sizeof(msg), off,
+        "H\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d"
+        "\x1f%d\x1f%d\x1f%s\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d"
+        "\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d"
+        "\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%s\x1f%s\n",
+        app->control_row, app->control_col, app->control_focus,
+        control_overlay_connected_wifi(app),
+        control_overlay_connected_bt(app),
+        app->sys.battery, app->sysvol.percent, first, count,
+        app->sys.charging ? 1 : 0, app->sys.battery_health, health_label,
+        system_brightness_get(), system_brightness_available() ? 1 : 0,
+        app->fan.available ? 1 : 0, app->fan.manual ? 1 : 0,
+        app->fan.percent, app->fan.temp_c, app->config.fan_persist ? 1 : 0,
+        app->perf.available ? 1 : 0, app->perf.mode,
+        perf_mode_count(&app->perf), app->gpu.available ? 1 : 0,
+        app->gpu.mode, gpu_mode_count(&app->gpu),
+        app->power_module, app->power_row, app->power_adv_open ? 1 : 0,
+        app->adv_focus, app->config.freq_persist ? 1 : 0,
+        app->sysvol.available ? 1 : 0, app->sysvol.muted ? 1 : 0,
+        wifi_ssid, bt_name);
+
     int sent = 0;
     for (int i = 0; i < count; i++) {
         int idx = first + i;
@@ -1814,36 +1951,262 @@ void app_control_overlay_update(App *app)
         int flags = 0;
         int signal = 0;
         if (app->control_row == 0) {
-            const WifiNetwork *n = &app->wifi.items[idx];
+            const WifiNetwork *nw = &app->wifi.items[idx];
             overlay_field(name, sizeof(name),
-                          n->ssid[0] ? n->ssid : "(隐藏网络)");
-            if (n->active) flags |= 1;
-            if (n->secure) flags |= 2;
-            signal = n->signal;
+                          nw->ssid[0] ? nw->ssid : "(隐藏网络)");
+            if (nw->active) flags |= 1;
+            if (nw->secure) flags |= 2;
+            signal = nw->signal;
         } else {
             const BtDevice *d = &app->bt.items[idx];
-            /* An unnamed device must still be identifiable by its address;
-             * never show the old "(未命名)" placeholder. */
             const char *label = d->name[0] ? d->name :
                                 (d->address[0] ? d->address : "未知设备");
             overlay_field(name, sizeof(name), label);
             if (d->connected) flags |= 1;
             if (d->paired) flags |= 2;
         }
-        int w = snprintf(items + off, sizeof(items) - off, "%s%s\x1f%d\x1f%d",
-                         i ? "\x1e" : "", name, flags, signal);
-        if (w < 0 || (size_t)w >= sizeof(items) - off) break;
-        off += (size_t)w;
+        off = overlay_append(msg, sizeof(msg), off,
+                             "I\x1f%s\x1f%d\x1f%d\n", name, flags, signal);
         sent++;
     }
+    (void)sent;
 
-    char msg[7168];
-    snprintf(msg, sizeof(msg), "show %d %d %d %d %d %d %d %d %d %s",
-             app->control_row, app->control_col, app->control_focus,
-             control_overlay_connected_wifi(app),
-             control_overlay_connected_bt(app),
-             app->sys.battery, app->sysvol.percent, first, sent, items);
+    if (app->perf.available) {
+        off = overlay_append(msg, sizeof(msg), off, "P\x1f" "cpu");
+        int n = perf_mode_count(&app->perf);
+        for (int i = 0; i < n; i++) {
+            int mode = perf_mode_at(&app->perf, i);
+            char lab[48];
+            overlay_field(lab, sizeof(lab), perf_mode_label(mode));
+            off = overlay_append(msg, sizeof(msg), off, "\x1f%s\x1f%d",
+                                 lab, mode);
+        }
+        off = overlay_append(msg, sizeof(msg), off, "\n");
+    }
+    if (app->gpu.available) {
+        off = overlay_append(msg, sizeof(msg), off, "P\x1fgpu");
+        int n = gpu_mode_count(&app->gpu);
+        for (int i = 0; i < n; i++) {
+            int mode = gpu_mode_at(&app->gpu, i);
+            char lab[48];
+            overlay_field(lab, sizeof(lab), gpu_mode_label(mode));
+            off = overlay_append(msg, sizeof(msg), off, "\x1f%s\x1f%d",
+                                 lab, mode);
+        }
+        off = overlay_append(msg, sizeof(msg), off, "\n");
+    }
+
+    for (int i = 0; i < perf_cluster_count(&app->perf); i++) {
+        const PerfCluster *c = perf_cluster_at(&app->perf, i);
+        if (!c || c->freq_count <= 0) continue;
+        int cur = 0;
+        for (int k = 0; k < c->freq_count; k++)
+            if (c->freqs[k] <= c->max_freq) cur = k;
+        char lab[48];
+        overlay_field(lab, sizeof(lab), c->label);
+        off = overlay_append(msg, sizeof(msg), off,
+            "A\x1f" "0\x1f%d\x1f%s\x1f%d\x1f%d\x1f%ld\x1fmhz\n",
+            i, lab, cur, c->freq_count - 1, c->max_freq / 1000);
+    }
+    if (gpu_has_freq_control(&app->gpu)) {
+        int gc = gpu_freq_count(&app->gpu);
+        int gidx = gpu_freq_current_index(&app->gpu);
+        int disp;
+        const char *unit;
+        if (gpu_freq_is_level(&app->gpu)) {
+            disp = gidx + 1;
+            unit = "level";
+        } else {
+            disp = (int)(gpu_freq_at(&app->gpu, gidx) / 1000000);
+            unit = "mhz";
+        }
+        off = overlay_append(msg, sizeof(msg), off,
+            "A\x1f" "1\x1f0\x1f%s\x1f%d\x1f%d\x1f%d\x1f%s\n",
+            "GPU 最高", gidx, gc - 1, disp, unit);
+    }
+
+    if (app->control_row == 3)
+        overlay_add_volume_rows(app, msg, sizeof(msg), &off);
+
     control_overlay_send(msg);
+}
+
+/* ── touch/pointer commands from the overlay ─────────────────────────────── */
+
+static int g_control_cmd_fd = -1;
+
+static void control_cmd_open(void)
+{
+    if (g_control_cmd_fd >= 0) return;
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (!rt || !*rt) return;
+    char dir[512], path[600];
+    snprintf(dir, sizeof(dir), "%s/taiji", rt);
+    mkdir(dir, 0700);
+    snprintf(path, sizeof(path), "%s/control-cmd.sock", dir);
+    unlink(path);
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return;
+    }
+    chmod(path, 0600);
+    g_control_cmd_fd = fd;
+}
+
+static void control_volume_set_row(App *app, VolRow row, int pct)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    if (row.kind == VOL_ROW_MASTER) {
+        if (!app->sysvol.available) system_volume_poll(&app->sysvol);
+        if (app->sysvol.available) system_volume_apply(&app->sysvol, pct);
+        return;
+    }
+    int id = -1;
+    if (row.kind == VOL_ROW_SINK && row.index >= 0 &&
+        row.index < app->audio.sink_count)
+        id = app->audio.sinks[row.index].id;
+    else if (row.kind == VOL_ROW_SOURCE && row.index >= 0 &&
+             row.index < app->audio.source_count)
+        id = app->audio.sources[row.index].id;
+    else if (row.kind == VOL_ROW_APP && row.index >= 0 &&
+             row.index < app->audio.app_count)
+        id = app->audio.apps[row.index].id;
+    if (id >= 0 && audio_set_node_volume(id, pct))
+        audio_graph_poll(&app->audio);
+}
+
+static void control_cmd_dispatch(App *app, char *cmd)
+{
+    if (!app || app->modal != MODAL_CONTROL) return;
+    char word[32] = "";
+    int a = -1, b = -1;
+    if (sscanf(cmd, "%31s %d %d", word, &a, &b) < 1) return;
+
+    if (strcmp(word, "row") == 0 && a >= 0) {
+        app_control_open_section(app, a);
+    } else if (strcmp(word, "wifi") == 0) {
+        app_control_connect(app, a);
+    } else if (strcmp(word, "bt") == 0) {
+        app_control_connect_bluetooth(app, a);
+    } else if (strcmp(word, "cmode") == 0) {
+        app->control_row = 2;
+        app->control_col = 1;
+        app->power_row = 0;
+        app_control_set_perf(app, a);
+    } else if (strcmp(word, "gmode") == 0) {
+        app->control_row = 2;
+        app->control_col = 1;
+        app->power_row = 1;
+        app_control_set_gpu(app, a);
+    } else if (strcmp(word, "bright") == 0) {
+        app_brightness_set(app, a);
+    } else if (strcmp(word, "fan") == 0) {
+        char err[160] = {0};
+        if (a < 5) a = 5;
+        if (a > 100) a = 100;
+        if (!fan_set_percent(&app->fan, a, err, sizeof(err)) && err[0])
+            ui_toast(app, err);
+        if (app->config.fan_persist) {
+            app->config.fan_percent = app->fan.percent;
+            app->config.fan_auto = !app->fan.manual;
+            config_save(&app->config);
+        }
+    } else if (strcmp(word, "fantoggle") == 0) {
+        char err[160] = {0};
+        if (app->fan.manual) {
+            if (!fan_set_auto(&app->fan, err, sizeof(err)) && err[0])
+                ui_toast(app, err);
+        } else {
+            int pct = app->fan.percent >= 5 ? app->fan.percent : 30;
+            if (!fan_set_percent(&app->fan, pct, err, sizeof(err)) && err[0])
+                ui_toast(app, err);
+        }
+        if (app->config.fan_persist) {
+            app->config.fan_percent = app->fan.percent;
+            app->config.fan_auto = !app->fan.manual;
+            config_save(&app->config);
+        }
+    } else if (strcmp(word, "fanpersist") == 0) {
+        app->config.fan_persist = !app->config.fan_persist;
+        if (app->config.fan_persist) {
+            app->config.fan_percent = app->fan.available ? app->fan.percent : 30;
+            app->config.fan_auto = app->fan.available ? !app->fan.manual : false;
+        }
+        config_save(&app->config);
+    } else if (strcmp(word, "advtoggle") == 0) {
+        app->power_adv_open = !app->power_adv_open;
+        app->adv_focus = -1;
+    } else if (strcmp(word, "advcpu") == 0 && a >= 0 && b >= 0) {
+        const PerfCluster *c = perf_cluster_at(&app->perf, a);
+        if (c && b >= 0 && b < c->freq_count) {
+            char err[160] = {0};
+            if (!perf_set_cluster_max(&app->perf, a, c->freqs[b],
+                                      err, sizeof(err)) && err[0])
+                ui_toast(app, err);
+            if (app->config.freq_persist) app_save_tuning_config(app);
+        }
+    } else if (strcmp(word, "advgpu") == 0 && a >= 0) {
+        char err[160] = {0};
+        if (!gpu_set_max_freq(&app->gpu, a, err, sizeof(err)) && err[0])
+            ui_toast(app, err);
+        if (app->config.freq_persist) app_save_tuning_config(app);
+    } else if (strcmp(word, "advrestore") == 0) {
+        char err[160] = {0};
+        bool ok = true;
+        for (int i = 0; i < perf_cluster_count(&app->perf); i++)
+            if (!perf_restore_cluster_max(&app->perf, i, err, sizeof(err)))
+                ok = false;
+        if (gpu_has_freq_control(&app->gpu))
+            if (!gpu_restore_max_freq(&app->gpu, err, sizeof(err))) ok = false;
+        if (!ok && err[0]) ui_toast(app, err);
+        app->config.freq_limits[0] = '\0';
+        if (app->config.freq_persist) app_save_tuning_config(app);
+        else config_save(&app->config);
+    } else if (strcmp(word, "freqpersist") == 0) {
+        app->config.freq_persist = !app->config.freq_persist;
+        if (app->config.freq_persist) app_save_tuning_config(app);
+        else {
+            app->config.freq_limits[0] = '\0';
+            config_save(&app->config);
+        }
+    } else if (strcmp(word, "volact") == 0 && a >= 0) {
+        app->control_row = 3;
+        app->control_col = 1;
+        app->control_focus = a;
+        control_volume_pane_input(app, IN_CONFIRM);
+    } else if (strcmp(word, "volset") == 0 && a >= 0 && b >= 0) {
+        VolRow rows[64];
+        int n = app_volume_rows(app, rows, 64);
+        if (a >= 0 && a < n) {
+            app->control_focus = a;
+            control_volume_set_row(app, rows[a], b);
+        }
+    } else {
+        return;
+    }
+
+    /* Opening a password/confirm dialog changes the modal type; do not
+     * rebuild the control centre over that child modal. */
+    if (app->modal == MODAL_CONTROL) ui_refresh_control_modal(app);
+}
+
+static void control_cmd_poll(App *app)
+{
+    if (g_control_cmd_fd < 0) return;
+    for (;;) {
+        char buf[256];
+        ssize_t n = recv(g_control_cmd_fd, buf, sizeof(buf) - 1, 0);
+        if (n <= 0) break;
+        buf[n] = 0;
+        control_cmd_dispatch(app, buf);
+    }
 }
 
 void app_control_overlay_hide(void)
@@ -7498,11 +7861,13 @@ void app_run(App *app)
     uint32_t last_power_poll = 0;
     uint32_t last_desktop_watch = 0;
     desktop_watch_init();
+    control_cmd_open();
     app->desktop_recheck_at = lv_tick_get() + 3000;
     bluetooth_scan_async(false);
     while (app->backend.running) {
         backend_poll(&app->backend);
         external_osk_poll(app);
+        control_cmd_poll(app);
         {
             static long cmd_off;
             const char *cmdfile = getenv("TAIJI_TEST_CMDS");
