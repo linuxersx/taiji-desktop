@@ -147,9 +147,15 @@ void main()
     vec2 uv = clamp(sp / u_screen, vec2(0.001), vec2(0.999));
     vec3 wall = texture(u_wall, uv).bgr;
     vec3 col = wall;
-    if (u_dialog > 0.5) {
-        float dl = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = mix(vec3(dl), col, 0.72);
+    if (u_dialog > 0.5 && u_modal <= 0.5) {
+        /* Home dialogs: only a touch of blur, no white body. */
+        vec2 bd = 1.5 / u_screen;
+        wall = texture(u_wall, uv).bgr;
+        wall += texture(u_wall, uv + vec2(bd.x, 0.0)).bgr;
+        wall += texture(u_wall, uv - vec2(bd.x, 0.0)).bgr;
+        wall += texture(u_wall, uv + vec2(0.0, bd.y)).bgr;
+        wall += texture(u_wall, uv - vec2(0.0, bd.y)).bgr;
+        col = wall / 5.0;
     }
     if (u_modal > 0.5) {
         /* Captured page backdrop: frost the page content in the shader and
@@ -157,17 +163,13 @@ void main()
          * the page texture fall back to the wallpaper. */
         vec2 puv = vec2(uv.x, 1.0 - uv.y);
         vec4 pg = texture(u_page, puv);
-        vec2 d = 2.5 / u_screen;
+        vec2 d = 1.5 / u_screen;
         vec3 pb = texture(u_page, puv).rgb;
         pb += texture(u_page, puv + vec2(d.x, 0.0)).rgb;
         pb += texture(u_page, puv - vec2(d.x, 0.0)).rgb;
         pb += texture(u_page, puv + vec2(0.0, d.y)).rgb;
         pb += texture(u_page, puv - vec2(0.0, d.y)).rgb;
-        pb += texture(u_page, puv + d).rgb;
-        pb += texture(u_page, puv - d).rgb;
-        pb += texture(u_page, puv + vec2(d.x, -d.y)).rgb;
-        pb += texture(u_page, puv + vec2(-d.x, d.y)).rgb;
-        pb /= 9.0;
+        pb /= 5.0;
         float pl = dot(pb, vec3(0.2126, 0.7152, 0.0722));
         pb = mix(vec3(pl), pb, 0.80);
         col = mix(wall, pb * 0.72, pg.a);
@@ -180,8 +182,10 @@ void main()
     /* Wide, short rectangles are the sidebar pills.  Give them a little more
      * body so their shape reads clearly over a busy wallpaper. */
     float pill = step(220.0, u_rect.z) * step(u_rect.w, 150.0);
-    col = mix(col, vec3(0.58, 0.64, 0.74), 0.10 + 0.10 * small + 0.02 * pill);
-    col = mix(col, u_tint, u_tint_amt * (1.0 - 0.40 * small));
+    if (u_dialog <= 0.5) {
+        col = mix(col, vec3(0.58, 0.64, 0.74), 0.10 + 0.10 * small + 0.02 * pill);
+        col = mix(col, u_tint, u_tint_amt * (1.0 - 0.40 * small));
+    }
     if (u_active > 0.5) col = mix(col, vec3(0.20, 0.62, 0.98), 0.12);
     /* Visible 1px rim (white top, softer sides) keeps the pill/card shape
      * readable, which the baked material provided. */

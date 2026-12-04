@@ -205,6 +205,20 @@ static lv_obj_t *control_badge(lv_obj_t *parent, int x, int y, int d,
     return b;
 }
 
+static void control_badge_icon(lv_obj_t *badge, const char *symbol)
+{
+    if (!badge) return;
+    lv_obj_t *l = lv_label_create(badge);
+    lv_obj_remove_style_all(l);
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_text(l, symbol ? symbol : "");
+    lv_obj_set_style_text_font(l, FONT_MD, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(0xEAF2FF), 0);
+    /* Center the label object itself, not just its text alignment, so the
+     * glyph sits exactly in the middle of the circle. */
+    lv_obj_center(l);
+}
+
 static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
                               int w, int h, bool bt, float cs,
                               bool compact, bool tiny)
@@ -244,8 +258,7 @@ static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
     if (badge_d > 34) badge_d = 34;
     int badge_y = (h - badge_d) / 2;
     lv_obj_t *badge = control_badge(row, pad, badge_y, badge_d, 0x0A84FF);
-    ui_label_center(badge, bt ? LV_SYMBOL_BLUETOOTH : LV_SYMBOL_WIFI,
-                    FONT_MD, 0xFFFFFFFF, 0, 0, badge_d, badge_d);
+    control_badge_icon(badge, bt ? LV_SYMBOL_BLUETOOTH : LV_SYMBOL_WIFI);
     int title_y = (h - 48) / 2;
     if (title_y < 6) title_y = 6;
     int sub_y = title_y + 24;
@@ -963,7 +976,7 @@ static void control_option_row(App *app, lv_obj_t *panel, int x, int y,
     uint32_t badge_col = power ? (pct >= 0 && app->sys.charging ? 0x30D158 : 0x8E8E93)
                                : 0x0A84FF;
     lv_obj_t *badge = control_badge(r, pad, badge_y, badge_d, badge_col);
-    ui_label_center(badge, sym, FONT_MD, 0xFFFFFFFF, 0, 0, badge_d, badge_d);
+    control_badge_icon(badge, sym);
     int title_x = pad + badge_d + 12;
     int chev_w = 14;
     int title_y = (h - 48) / 2;

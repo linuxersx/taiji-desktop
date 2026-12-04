@@ -1022,9 +1022,8 @@ void backdrop_push_glass(void)
         g->tint = (rr << 16) | (gg << 8) | bb;
         g->tint_amt = s->kind == GLASS_BAR ? 0.05f : 0.08f;
         if (s->modal) {
-            /* Neutral dialog glass: do not inherit the blue page tint. */
-            g->tint = 0xB6BCC6u;
-            g->tint_amt = 0.30f;
+            /* Dialog glass is body-less: just blur + rim. */
+            g->tint_amt = 0.0f;
         }
         g->alpha = s->active ? 0.95f : 0.92f;
         g->active = s->active ? 1 : 0;
