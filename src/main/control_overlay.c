@@ -8,6 +8,7 @@
  */
 #define _GNU_SOURCE
 #include "protocol/wlr-layer-shell-unstable-v1-client-protocol.h"
+#include "src/libs/tiny_ttf/lv_tiny_ttf.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -54,9 +55,60 @@ static lv_obj_t *g_title;
 static lv_obj_t *g_list_title;
 static lv_obj_t *g_list;
 static lv_obj_t *g_list_rows[8];
+static lv_font_t *g_font_title;
+static lv_font_t *g_font_name;
+static lv_font_t *g_font_small;
 static int g_focus;
 static int g_col;
 static char g_state[4][64];
+
+/* The overlay is a separate binary and does not initialise the theme's font
+ * cache, so load the bundled CJK face here.  LVGL's lv_tiny_ttf file API goes
+ * through the lv_fs drive layer, which has no plain-path driver in this build,
+ * so read the asset ourselves and hand tiny_ttf the data. */
+static void *g_cjk_data;
+static size_t g_cjk_size;
+
+static bool load_cjk_data(void)
+{
+    static const char *paths[] = {
+        "/usr/share/taiji/assets/fonts/TaijiCJK.ttf",
+        "/usr/local/share/taiji/assets/fonts/TaijiCJK.ttf",
+        "assets/fonts/TaijiCJK.ttf",
+        NULL,
+    };
+    for (int i = 0; paths[i]; i++) {
+        int fd = open(paths[i], O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        struct stat st;
+        if (fstat(fd, &st) != 0 || st.st_size <= 0) { close(fd); continue; }
+        void *data = malloc((size_t)st.st_size);
+        if (!data) { close(fd); continue; }
+        size_t got = 0;
+        while (got < (size_t)st.st_size) {
+            ssize_t n = read(fd, (char *)data + got, (size_t)st.st_size - got);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            got += (size_t)n;
+        }
+        close(fd);
+        if (got != (size_t)st.st_size) { free(data); continue; }
+        g_cjk_data = data;
+        g_cjk_size = got;
+        return true;
+    }
+    return false;
+}
+
+static lv_font_t *load_cjk_font(int px, lv_font_t *fallback)
+{
+    if (!g_cjk_data && !load_cjk_data()) return fallback;
+    lv_font_t *f = lv_tiny_ttf_create_data_ex(g_cjk_data, g_cjk_size, px,
+                                              LV_FONT_KERNING_NONE, 512);
+    if (!f) return fallback;
+    f->fallback = fallback;
+    return f;
+}
 
 struct shm_buf {
     struct wl_buffer *buffer;
@@ -167,6 +219,10 @@ static void update_ui(void)
 
 static void build_ui(void)
 {
+    g_font_title = load_cjk_font(28, (lv_font_t *)&lv_font_montserrat_28);
+    g_font_name = load_cjk_font(20, (lv_font_t *)&lv_font_montserrat_20);
+    g_font_small = load_cjk_font(16, (lv_font_t *)&lv_font_montserrat_16);
+
     lv_obj_t *scr = lv_obj_create(NULL);
     lv_obj_remove_style_all(scr);
     lv_obj_set_size(scr, CTRL_W, CTRL_H);
@@ -189,12 +245,12 @@ static void build_ui(void)
     lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
 
     g_title = lv_label_create(panel);
-    lv_label_set_text(g_title, "Control Center");
-    lv_obj_set_style_text_font(g_title, &lv_font_montserrat_28, 0);
+    lv_label_set_text(g_title, "控制中心");
+    lv_obj_set_style_text_font(g_title, g_font_title, 0);
     lv_obj_set_style_text_color(g_title, lv_color_hex(0xEAF2FF), 0);
     lv_obj_set_pos(g_title, 30, 22);
 
-    static const char *names[CTRL_ROWS] = {"Wi-Fi", "Bluetooth", "Power", "Volume"};
+    static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量"};
     static const char *syms[CTRL_ROWS] = {
         LV_SYMBOL_WIFI, LV_SYMBOL_BLUETOOTH, LV_SYMBOL_CHARGE,
         LV_SYMBOL_VOLUME_MAX
@@ -233,13 +289,13 @@ static void build_ui(void)
 
         lv_obj_t *name = lv_label_create(c);
         lv_label_set_text(name, names[i]);
-        lv_obj_set_style_text_font(name, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_font(name, g_font_name, 0);
         lv_obj_set_style_text_color(name, lv_color_hex(0xEAF2FF), 0);
         lv_obj_set_pos(name, 86, 18);
 
         lv_obj_t *val = lv_label_create(c);
         lv_label_set_text(val, "");
-        lv_obj_set_style_text_font(val, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_font(val, g_font_small, 0);
         lv_obj_set_style_text_color(val, lv_color_hex(0xAEB8C8), 0);
         lv_obj_set_pos(val, 86, 50);
         g_values[i] = val;
@@ -264,8 +320,8 @@ static void build_ui(void)
     lv_obj_remove_flag(lp, LV_OBJ_FLAG_SCROLLABLE);
 
     g_list_title = lv_label_create(lp);
-    lv_label_set_text(g_list_title, "Wi-Fi");
-    lv_obj_set_style_text_font(g_list_title, &lv_font_montserrat_20, 0);
+    lv_label_set_text(g_list_title, "可用网络");
+    lv_obj_set_style_text_font(g_list_title, g_font_name, 0);
     lv_obj_set_style_text_color(g_list_title, lv_color_hex(0xEAF2FF), 0);
     lv_obj_set_pos(g_list_title, 18, 12);
 
@@ -359,7 +415,7 @@ static void list_add(int idx, const char *text, bool focused)
     lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *l = lv_label_create(r);
     lv_label_set_text(l, text);
-    lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(l, g_font_small, 0);
     lv_obj_set_style_text_color(l, lv_color_hex(focused ? 0xEAF2FF : 0xC2CCDA), 0);
     lv_obj_set_pos(l, 16, 12);
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
@@ -375,8 +431,8 @@ static void parse_state(const char *s)
     if (n < 8) return;
     g_focus = row < 0 ? 0 : (row > 3 ? 3 : row);
     g_col = col;
-    snprintf(g_state[0], sizeof(g_state[0]), "%s", wifi ? "Connected" : "Not connected");
-    snprintf(g_state[1], sizeof(g_state[1]), "%s", bt ? "Connected" : "Not connected");
+    snprintf(g_state[0], sizeof(g_state[0]), "%s", wifi ? "已连接" : "未连接");
+    snprintf(g_state[1], sizeof(g_state[1]), "%s", bt ? "已连接" : "未连接");
     snprintf(g_state[2], sizeof(g_state[2]), "%d%%", batt);
     snprintf(g_state[3], sizeof(g_state[3]), "%d%%", vol);
     update_ui();
@@ -384,15 +440,15 @@ static void parse_state(const char *s)
     list_clear();
     if (!g_list_title) return;
     if (g_focus == 2) {
-        lv_label_set_text(g_list_title, "Battery");
+        lv_label_set_text(g_list_title, "电源");
         char b[32]; snprintf(b, sizeof(b), "%d%%", batt);
         list_add(0, b, false);
     } else if (g_focus == 3) {
-        lv_label_set_text(g_list_title, "Volume");
+        lv_label_set_text(g_list_title, "音量");
         char b[32]; snprintf(b, sizeof(b), "%d%%", vol);
         list_add(0, b, false);
     } else {
-        lv_label_set_text(g_list_title, g_focus == 0 ? "Wi-Fi networks" : "Bluetooth devices");
+        lv_label_set_text(g_list_title, g_focus == 0 ? "可用网络" : "蓝牙设备");
         if (count > 8) count = 8;
         const char *p = s + used;
         for (int i = 0; i < count; i++) {
@@ -402,7 +458,7 @@ static void parse_state(const char *s)
             if (len >= sizeof(item)) len = sizeof(item) - 1;
             memcpy(item, p, len);
             item[len] = 0;
-            list_add(i, item[0] ? item : "(unnamed)", col == 1 && focus == i);
+            list_add(i, item[0] ? item : "(未命名)", col == 1 && focus == i);
             if (!bar) break;
             p = bar + 1;
         }

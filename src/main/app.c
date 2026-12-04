@@ -1731,14 +1731,14 @@ void app_control_overlay_update(App *app)
         for (int i = 0; i < count && n < (int)sizeof(msg) - 2; i++) {
             const char *ssid = app->wifi.items[i].ssid;
             n += snprintf(msg + n, sizeof(msg) - (size_t)n, "%s%s",
-                          i ? "|" : "", ssid && *ssid ? ssid : "(hidden)");
+                          i ? "|" : "", ssid && *ssid ? ssid : "(隐藏)");
         }
     } else if (app->control_row == 1) {
         count = app->bt.count > 8 ? 8 : app->bt.count;
         for (int i = 0; i < count && n < (int)sizeof(msg) - 2; i++) {
             const char *name = app->bt.items[i].name;
             n += snprintf(msg + n, sizeof(msg) - (size_t)n, "%s%s",
-                          i ? "|" : "", name && *name ? name : "(unnamed)");
+                          i ? "|" : "", name && *name ? name : "(未命名)");
         }
     }
     if (count == 0 && n < (int)sizeof(msg) - 8)
@@ -1758,13 +1758,13 @@ void app_control_overlay_update(App *app)
                     off += snprintf(items + off, sizeof(items) - off, "%s%s",
                                     i ? "|" : "",
                                     app->wifi.items[i].ssid[0] ?
-                                    app->wifi.items[i].ssid : "(hidden)");
+                                    app->wifi.items[i].ssid : "(隐藏)");
             } else if (app->control_row == 1) {
                 for (int i = 0; i < count; i++)
                     off += snprintf(items + off, sizeof(items) - off, "%s%s",
                                     i ? "|" : "",
                                     app->bt.items[i].name[0] ?
-                                    app->bt.items[i].name : "(unnamed)");
+                                    app->bt.items[i].name : "(未命名)");
             }
             snprintf(msg, sizeof(msg), "show %d %d %d %d %d %d %d %d %s",
                      app->control_row, app->control_col, app->control_focus,
@@ -7503,6 +7503,8 @@ void app_run(App *app)
             if (lv_tick_get() - last_wifi_poll > 100) {
                 last_wifi_poll = lv_tick_get();
                 bool changed = false;
+                int old_count = app->control_radio == 1 ? app->bt.count
+                                                        : app->wifi.count;
                 WifiState ws;
                 if (network_wifi_scan_take(&ws)) {
                     app->wifi = ws;
@@ -7533,6 +7535,14 @@ void app_run(App *app)
                         app->control_view == STATUS_WIFI &&
                         app->control_col == 0)
                         ui_refresh_control_modal(app);
+                    else if (app->modal == MODAL_CONTROL && !app->modal_closing &&
+                             app->control_view == STATUS_WIFI &&
+                             app->control_col == 1 && app->control_row < 2 &&
+                             old_count == 0 && count > 0)
+                        /* The list was empty when the user entered it; fill
+                         * the overlay now that the async scan has results,
+                         * without rebuilding the hidden in-app modal. */
+                        app_control_overlay_update(app);
                     ui_update_status(app);
                 }
                 if (app->modal == MODAL_CONTROL && !app->modal_closing &&
