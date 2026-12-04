@@ -1719,13 +1719,60 @@ void app_control_overlay_update(App *app)
 {
     if (!app || app->modal != MODAL_CONTROL) return;
     g_control_overlay_active = true;
-    char msg[160];
-    snprintf(msg, sizeof(msg), "show %d %d %d %d %d",
-             app->control_row,
-             control_overlay_connected_wifi(app),
-             control_overlay_connected_bt(app),
-             app->sys.battery,
-             app->sysvol.percent);
+    char msg[1400];
+    int n = snprintf(msg, sizeof(msg), "show %d %d %d %d %d %d %d ",
+                     app->control_row, app->control_col, app->control_focus,
+                     control_overlay_connected_wifi(app),
+                     control_overlay_connected_bt(app),
+                     app->sys.battery, app->sysvol.percent);
+    int count = 0;
+    if (app->control_row == 0) {
+        count = app->wifi.count > 8 ? 8 : app->wifi.count;
+        for (int i = 0; i < count && n < (int)sizeof(msg) - 2; i++) {
+            const char *ssid = app->wifi.items[i].ssid;
+            n += snprintf(msg + n, sizeof(msg) - (size_t)n, "%s%s",
+                          i ? "|" : "", ssid && *ssid ? ssid : "(hidden)");
+        }
+    } else if (app->control_row == 1) {
+        count = app->bt.count > 8 ? 8 : app->bt.count;
+        for (int i = 0; i < count && n < (int)sizeof(msg) - 2; i++) {
+            const char *name = app->bt.items[i].name;
+            n += snprintf(msg + n, sizeof(msg) - (size_t)n, "%s%s",
+                          i ? "|" : "", name && *name ? name : "(unnamed)");
+        }
+    }
+    if (count == 0 && n < (int)sizeof(msg) - 8)
+        snprintf(msg + n, sizeof(msg) - (size_t)n, "0");
+    else {
+        /* Prefix the item count before the first item. */
+        char head[32];
+        int hn = snprintf(head, sizeof(head), "%d", count);
+        if (hn > 0) {
+            /* The header already ends with a space; append count then items. */
+            /* Rebuild: header + count + space + items is easier in place. */
+            char items[1200];
+            items[0] = 0;
+            size_t off = 0;
+            if (app->control_row == 0) {
+                for (int i = 0; i < count; i++)
+                    off += snprintf(items + off, sizeof(items) - off, "%s%s",
+                                    i ? "|" : "",
+                                    app->wifi.items[i].ssid[0] ?
+                                    app->wifi.items[i].ssid : "(hidden)");
+            } else if (app->control_row == 1) {
+                for (int i = 0; i < count; i++)
+                    off += snprintf(items + off, sizeof(items) - off, "%s%s",
+                                    i ? "|" : "",
+                                    app->bt.items[i].name[0] ?
+                                    app->bt.items[i].name : "(unnamed)");
+            }
+            snprintf(msg, sizeof(msg), "show %d %d %d %d %d %d %d %d %s",
+                     app->control_row, app->control_col, app->control_focus,
+                     control_overlay_connected_wifi(app),
+                     control_overlay_connected_bt(app),
+                     app->sys.battery, app->sysvol.percent, count, items);
+        }
+    }
     control_overlay_send(msg);
 }
 

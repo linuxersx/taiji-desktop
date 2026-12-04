@@ -1161,6 +1161,14 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 	} else {
 		wlr_scene_buffer_set_buffer(server->blur_node, &blur->base);
 	}
+	/* Put the blurred backdrop above the page but below every overlay
+	 * layer surface (OSD and control centre). */
+	if (server->layer_overlay_tree != NULL &&
+			server->blur_node->node.parent != &server->layer_overlay_tree->node) {
+		wlr_scene_node_reparent(&server->blur_node->node,
+			server->layer_overlay_tree);
+		wlr_scene_node_lower_to_bottom(&server->blur_node->node);
+	}
 	wlr_scene_node_set_position(&server->blur_node->node, lx, ly);
 	wlr_scene_buffer_set_dest_size(server->blur_node, lw, lh);
 	wlr_scene_node_set_enabled(&server->blur_node->node, true);

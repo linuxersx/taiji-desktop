@@ -15,7 +15,8 @@
 
 static bool layer_is_glass(struct wlr_layer_surface_v1 *surface) {
 	return surface != NULL && surface->namespace != NULL &&
-		strcmp(surface->namespace, "taiji-osd") == 0;
+		(strcmp(surface->namespace, "taiji-osd") == 0 ||
+		 strcmp(surface->namespace, "taiji-control") == 0);
 }
 
 static struct wlr_scene_tree *layer_tree(struct taiji_server *server,

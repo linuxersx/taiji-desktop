@@ -28,7 +28,7 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
-#define CTRL_W 620
+#define CTRL_W 1000
 #define CTRL_H 520
 #define CTRL_MARGIN 24
 #define CTRL_ROWS 4
@@ -51,7 +51,11 @@ static size_t g_buf_size;
 static lv_obj_t *g_cards[CTRL_ROWS];
 static lv_obj_t *g_values[CTRL_ROWS];
 static lv_obj_t *g_title;
+static lv_obj_t *g_list_title;
+static lv_obj_t *g_list;
+static lv_obj_t *g_list_rows[8];
 static int g_focus;
+static int g_col;
 static char g_state[4][64];
 
 struct shm_buf {
@@ -177,7 +181,8 @@ static void build_ui(void)
     lv_obj_set_pos(panel, 0, 0);
     lv_obj_set_size(panel, CTRL_W, CTRL_H);
     lv_obj_set_style_radius(panel, 30, 0);
-    lv_obj_set_style_bg_opa(panel, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(0x0A0F18), 0);
+    lv_obj_set_style_bg_opa(panel, 70, 0);
     lv_obj_set_style_border_width(panel, 1, 0);
     lv_obj_set_style_border_color(panel, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_border_opa(panel, 36, 0);
@@ -201,9 +206,10 @@ static void build_ui(void)
         lv_obj_t *c = lv_obj_create(panel);
         lv_obj_remove_style_all(c);
         lv_obj_set_pos(c, 30, 76 + i * 104);
-        lv_obj_set_size(c, CTRL_W - 60, 92);
+        lv_obj_set_size(c, 400, 92);
         lv_obj_set_style_radius(c, 46, 0);
-        lv_obj_set_style_bg_opa(c, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_color(c, lv_color_hex(0x0A0F18), 0);
+        lv_obj_set_style_bg_opa(c, 40, 0);
         lv_obj_set_style_border_width(c, 1, 0);
         lv_obj_set_style_border_color(c, lv_color_hex(0xFFFFFF), 0);
         lv_obj_set_style_border_opa(c, 28, 0);
@@ -242,8 +248,33 @@ static void build_ui(void)
         lv_label_set_text(chev, LV_SYMBOL_RIGHT);
         lv_obj_set_style_text_font(chev, &lv_font_montserrat_16, 0);
         lv_obj_set_style_text_color(chev, lv_color_hex(0x9AA6B8), 0);
-        lv_obj_set_pos(chev, CTRL_W - 60 - 34, 34);
+        lv_obj_set_pos(chev, 400 - 34, 34);
     }
+    /* Right-hand detail/list pane. */
+    lv_obj_t *lp = lv_obj_create(panel);
+    lv_obj_remove_style_all(lp);
+    lv_obj_set_pos(lp, 450, 76);
+    lv_obj_set_size(lp, CTRL_W - 480, CTRL_H - 106);
+    lv_obj_set_style_radius(lp, 24, 0);
+    lv_obj_set_style_bg_color(lp, lv_color_hex(0x0A0F18), 0);
+    lv_obj_set_style_bg_opa(lp, 40, 0);
+    lv_obj_set_style_border_width(lp, 1, 0);
+    lv_obj_set_style_border_color(lp, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(lp, 22, 0);
+    lv_obj_remove_flag(lp, LV_OBJ_FLAG_SCROLLABLE);
+
+    g_list_title = lv_label_create(lp);
+    lv_label_set_text(g_list_title, "Wi-Fi");
+    lv_obj_set_style_text_font(g_list_title, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(g_list_title, lv_color_hex(0xEAF2FF), 0);
+    lv_obj_set_pos(g_list_title, 18, 12);
+
+    g_list = lv_obj_create(lp);
+    lv_obj_remove_style_all(g_list);
+    lv_obj_set_pos(g_list, 10, 48);
+    lv_obj_set_size(g_list, CTRL_W - 500, CTRL_H - 170);
+    lv_obj_set_style_bg_opa(g_list, LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(g_list, LV_OBJ_FLAG_SCROLLABLE);
     update_ui();
 }
 
@@ -305,17 +336,77 @@ static void hide_panel(void)
     wl_display_flush(g_dpy);
 }
 
+static void list_clear(void)
+{
+    if (!g_list) return;
+    lv_obj_clean(g_list);
+    for (int i = 0; i < 8; i++) g_list_rows[i] = NULL;
+}
+
+static void list_add(int idx, const char *text, bool focused)
+{
+    if (!g_list || idx >= 8) return;
+    lv_obj_t *r = lv_obj_create(g_list);
+    lv_obj_remove_style_all(r);
+    lv_obj_set_pos(r, 0, idx * 48);
+    lv_obj_set_size(r, CTRL_W - 520, 42);
+    lv_obj_set_style_radius(r, 21, 0);
+    lv_obj_set_style_bg_color(r, lv_color_hex(0x0A0F18), 0);
+    lv_obj_set_style_bg_opa(r, 35, 0);
+    lv_obj_set_style_border_width(r, 1, 0);
+    lv_obj_set_style_border_color(r, lv_color_hex(focused ? 0x0A84FF : 0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(r, focused ? 235 : 22, 0);
+    lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *l = lv_label_create(r);
+    lv_label_set_text(l, text);
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(focused ? 0xEAF2FF : 0xC2CCDA), 0);
+    lv_obj_set_pos(l, 16, 12);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(l, CTRL_W - 560);
+    g_list_rows[idx] = r;
+}
+
 static void parse_state(const char *s)
 {
-    int focus = 0, wifi = 0, bt = 0, batt = 0, vol = 0;
-    int n = sscanf(s, "%d %d %d %d %d", &focus, &wifi, &bt, &batt, &vol);
-    if (n < 1) return;
-    g_focus = focus < 0 ? 0 : (focus > 3 ? 3 : focus);
+    int row = 0, col = 0, focus = 0, wifi = 0, bt = 0, batt = 0, vol = 0, count = 0, used = 0;
+    int n = sscanf(s, "%d %d %d %d %d %d %d %d %n",
+                   &row, &col, &focus, &wifi, &bt, &batt, &vol, &count, &used);
+    if (n < 8) return;
+    g_focus = row < 0 ? 0 : (row > 3 ? 3 : row);
+    g_col = col;
     snprintf(g_state[0], sizeof(g_state[0]), "%s", wifi ? "Connected" : "Not connected");
     snprintf(g_state[1], sizeof(g_state[1]), "%s", bt ? "Connected" : "Not connected");
     snprintf(g_state[2], sizeof(g_state[2]), "%d%%", batt);
     snprintf(g_state[3], sizeof(g_state[3]), "%d%%", vol);
     update_ui();
+
+    list_clear();
+    if (!g_list_title) return;
+    if (g_focus == 2) {
+        lv_label_set_text(g_list_title, "Battery");
+        char b[32]; snprintf(b, sizeof(b), "%d%%", batt);
+        list_add(0, b, false);
+    } else if (g_focus == 3) {
+        lv_label_set_text(g_list_title, "Volume");
+        char b[32]; snprintf(b, sizeof(b), "%d%%", vol);
+        list_add(0, b, false);
+    } else {
+        lv_label_set_text(g_list_title, g_focus == 0 ? "Wi-Fi networks" : "Bluetooth devices");
+        if (count > 8) count = 8;
+        const char *p = s + used;
+        for (int i = 0; i < count; i++) {
+            const char *bar = strchr(p, '|');
+            size_t len = bar ? (size_t)(bar - p) : strlen(p);
+            char item[96];
+            if (len >= sizeof(item)) len = sizeof(item) - 1;
+            memcpy(item, p, len);
+            item[len] = 0;
+            list_add(i, item[0] ? item : "(unnamed)", col == 1 && focus == i);
+            if (!bar) break;
+            p = bar + 1;
+        }
+    }
 }
 
 static int open_socket(void)
