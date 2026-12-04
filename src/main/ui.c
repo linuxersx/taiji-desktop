@@ -2965,15 +2965,20 @@ void ui_build_modal(App *app)
     if (app->ui.modal == NULL) g_modal_return_focus = g_focus_obj;
     g_focus_obj = NULL;
     if (app->ui.modal == NULL) {
-        /* Capture first (GPU page backdrop + bake fallback), then hide the
-         * page so the presenter can draw the dialog glass in real time
-         * without page text bleeding through. */
-        /* Always show the live page layer through the dialog glass. */
-        backdrop_modal_page_texture(true);
-        /* Freeze the page texture at the last normal frame. */
-        present_set_page_live(false);
-        ui_glass_snapshot_begin();
-        ui_modal_page_hide(app);
+        if (app->modal == MODAL_CONTROL) {
+            /* The control centre is a separate compositor layer
+             * (taiji-control).  The page must stay untouched: do not capture
+             * a page texture and do not hide the page.  The compositor blurs
+             * the live scene behind the overlay instead. */
+        } else {
+            /* In-app dialogs: capture first (GPU page backdrop + bake
+             * fallback), then hide the page so their glass does not take
+             * page text from the live UI layer. */
+            backdrop_modal_page_texture(true);
+            present_set_page_live(false);
+            ui_glass_snapshot_begin();
+            ui_modal_page_hide(app);
+        }
     }
     ui_close_modal_visual(app);
     UiLayout *L = &app->layout;
