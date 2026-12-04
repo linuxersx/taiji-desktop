@@ -5472,6 +5472,24 @@ static void control_volume_pane_input(App *app, InputAction action)
 
     if (action == IN_LEFT || action == IN_RIGHT) {
         int delta = action == IN_RIGHT ? 5 : -5;
+        /* Container rows have no slider: RIGHT expands their list, LEFT
+         * collapses it. */
+        if (row.kind == VOL_ROW_OUTPUT || row.kind == VOL_ROW_APPS ||
+            row.kind == VOL_ROW_INPUT) {
+            bool *open = row.kind == VOL_ROW_OUTPUT ? &app->vol_out_open :
+                         row.kind == VOL_ROW_APPS ? &app->vol_apps_open
+                                                   : &app->vol_in_open;
+            if (action == IN_RIGHT && !*open) {
+                *open = true;
+                control_volume_focus_kind(app, row.kind);
+                ui_refresh_control_modal(app);
+            } else if (action == IN_LEFT && *open) {
+                *open = false;
+                control_volume_focus_kind(app, row.kind);
+                ui_refresh_control_modal(app);
+            }
+            return;
+        }
         if (row.kind == VOL_ROW_MASTER) {
             system_volume_delta(&app->sysvol, delta);
         } else if (row.kind == VOL_ROW_MIC) {

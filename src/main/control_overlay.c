@@ -79,6 +79,7 @@ static lv_obj_t *g_values[CTRL_ROWS];
 static lv_obj_t *g_title;
 static lv_obj_t *g_panel;
 static lv_obj_t *g_detail;
+static lv_obj_t *g_list_obj;
 static uint8_t *g_base;
 static int64_t g_render_until;
 static lv_obj_t *g_focus_obj;
@@ -373,9 +374,47 @@ static void pointer_leave(void *data, struct wl_pointer *p, uint32_t serial,
 static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time,
                            wl_fixed_t x, wl_fixed_t y)
 { (void)data; (void)p; (void)time; (void)x; (void)y; }
+static void render_for(int ms);
+static int g_ptr_x, g_ptr_y;
+static bool g_touch_drag;
+static int g_touch_id = -1;
+static int g_touch_start_x, g_touch_start_y, g_touch_last_y;
+
+static bool point_in_detail(int x, int y)
+{
+    return g_detail && x >= CTRL_PANE_X - 10 &&
+           x <= CTRL_PANE_X + CTRL_PANE_W + 10 &&
+           y >= CTRL_PANE_Y - 10 && y <= CTRL_PANE_Y + CTRL_PANE_H + 10;
+}
+
+static lv_obj_t *g_drag_scroll_obj;
+
+static lv_obj_t *scroll_target_at(int x, int y)
+{
+    if (point_in_obj(g_list_obj, x, y)) return g_list_obj;
+    if (g_detail && point_in_detail(x, y)) return g_detail;
+    return NULL;
+}
+
+static void detail_scroll_by(int dy)
+{
+    lv_obj_t *o = g_drag_scroll_obj ? g_drag_scroll_obj : g_detail;
+    if (!o || dy == 0) return;
+    int cur = lv_obj_get_scroll_y(o);
+    lv_obj_scroll_to_y(o, cur - dy, LV_ANIM_OFF);
+    render_for(200);
+}
+
 static void pointer_axis(void *data, struct wl_pointer *p, uint32_t time,
                          uint32_t axis, wl_fixed_t value)
-{ (void)data; (void)p; (void)time; (void)axis; (void)value; }
+{
+    (void)data; (void)p; (void)time;
+    if (axis != 0) return;
+    if (!point_in_detail(g_ptr_x, g_ptr_y)) return;
+    int d = wl_fixed_to_int(value) * 6;
+    g_drag_scroll_obj = scroll_target_at(g_ptr_x, g_ptr_y);
+    detail_scroll_by(-d);
+}
 static void pointer_frame(void *data, struct wl_pointer *p)
 { (void)data; (void)p; }
 static void pointer_axis_source(void *data, struct wl_pointer *p, uint32_t s)
@@ -385,7 +424,6 @@ static void pointer_axis_stop(void *data, struct wl_pointer *p, uint32_t t, uint
 static void pointer_axis_discrete(void *data, struct wl_pointer *p, uint32_t a, int32_t d)
 { (void)data; (void)p; (void)a; (void)d; }
 
-static int g_ptr_x, g_ptr_y;
 static void pointer_motion_abs(void *data, struct wl_pointer *p, uint32_t time,
                                wl_fixed_t x, wl_fixed_t y)
 {
@@ -416,15 +454,42 @@ static void touch_down(void *data, struct wl_touch *t, uint32_t serial,
                        uint32_t time, struct wl_surface *surface, int32_t id,
                        wl_fixed_t x, wl_fixed_t y)
 {
-    (void)data; (void)t; (void)serial; (void)time; (void)surface; (void)id;
-    activate_at(wl_fixed_to_int(x), wl_fixed_to_int(y));
+    (void)data; (void)t; (void)serial; (void)time; (void)surface;
+    g_touch_id = id;
+    g_touch_drag = false;
+    g_touch_start_x = wl_fixed_to_int(x);
+    g_touch_start_y = wl_fixed_to_int(y);
+    g_touch_last_y = g_touch_start_y;
+    g_drag_scroll_obj = scroll_target_at(g_touch_start_x, g_touch_start_y);
+    /* Outside the scrolling pane a tap can fire immediately; inside it wait
+     * for the release so a drag does not also activate a row. */
+    if (!point_in_detail(g_touch_start_x, g_touch_start_y)) {
+        activate_at(g_touch_start_x, g_touch_start_y);
+        g_touch_drag = true;
+    }
 }
 static void touch_up(void *data, struct wl_touch *t, uint32_t serial,
                      uint32_t time, int32_t id)
-{ (void)data; (void)t; (void)serial; (void)time; (void)id; }
+{
+    (void)data; (void)t; (void)serial; (void)time;
+    if (id != g_touch_id) return;
+    g_touch_id = -1;
+    if (!g_touch_drag) activate_at(g_touch_start_x, g_touch_start_y);
+}
 static void touch_motion(void *data, struct wl_touch *t, uint32_t time,
                          int32_t id, wl_fixed_t x, wl_fixed_t y)
-{ (void)data; (void)t; (void)time; (void)id; (void)x; (void)y; }
+{
+    (void)data; (void)t; (void)time; (void)x;
+    if (id != g_touch_id) return;
+    int yy = wl_fixed_to_int(y);
+    if (!g_touch_drag) {
+        if (abs(yy - g_touch_start_y) < 12) return;
+        g_touch_drag = true;
+    }
+    if (g_drag_scroll_obj)
+        detail_scroll_by(yy - g_touch_last_y);
+    g_touch_last_y = yy;
+}
 static void touch_frame(void *data, struct wl_touch *t)
 { (void)data; (void)t; }
 static void touch_cancel(void *data, struct wl_touch *t)
@@ -848,9 +913,10 @@ static void update_ui(void)
 
 /* ── detail panes ───────────────────────────────────────────────────────── */
 
+static void detail_ensure_visible(lv_obj_t *obj);
+
 static int g_detail_viewkey = -1;
 static int g_last_section = -1;
-static lv_obj_t *g_list_obj;
 static int g_restore_list_y = -1;
 static int g_restore_detail_y = -1;
 static lv_obj_t *g_dev_rows[CTRL_LIST_MAX];
@@ -1179,21 +1245,12 @@ static void build_power_pane(void)
     }
     /* Keep the focused control visible when the advanced list is expanded,
      * but never yank the pane back to the top on every key press. */
-    if (g_col == 1) {
-        int target_y = 0;
-        if (g_power_row == 2) target_y = 160;
-        else if (g_power_row == 3) target_y = 250;
-        else if (g_power_row == 4) {
-            target_y = g_adv_open ? 330 + (g_adv_focus > 0 ? g_adv_focus * 70 : 0)
-                                  : 310;
-        }
-        if (target_y > 0 && (target_y < cur || target_y > cur + CTRL_PANE_H - 90)) {
-            lv_obj_scroll_to_y(g_detail, target_y, LV_ANIM_ON);
-            g_focus_scroll_pending = true;
-        }
-    } else {
+    if (g_col == 1 && g_focus_obj) {
+        detail_ensure_visible(g_focus_obj);
+    } else if (g_col != 1) {
         lv_obj_scroll_to_y(g_detail, 0, LV_ANIM_OFF);
     }
+    (void)cur;
 }
 
 static void build_volume_pane(void)
@@ -1288,12 +1345,30 @@ static void build_volume_pane(void)
     }
 }
 
+/* Scroll the detail pane just enough to bring obj into view. */
+static void detail_ensure_visible(lv_obj_t *obj)
+{
+    if (!obj || !lv_obj_is_valid(obj) || !g_detail) return;
+    lv_area_t oa, da;
+    lv_obj_get_coords(obj, &oa);
+    lv_obj_get_coords(g_detail, &da);
+    int dy = 0;
+    if (oa.y1 < da.y1 + 10) dy = oa.y1 - (da.y1 + 10);
+    else if (oa.y2 > da.y2 - 10) dy = oa.y2 - (da.y2 - 10);
+    if (dy == 0) return;
+    int cur = lv_obj_get_scroll_y(g_detail);
+    lv_obj_scroll_to_y(g_detail, cur + dy, LV_ANIM_ON);
+    g_focus_scroll_pending = true;
+    render_for(420);
+}
+
 /* Focus-only state update: reuse the widgets built for the current section
  * instead of destroying and rebuilding the whole pane on every D-pad step.
  * Avoids both the relayout spike and the visible content blink. */
 static void update_focus_only(void)
 {
     bool scroll_pending = false;
+    g_focus_scroll_pending = false;
     g_damage_full = true;
     g_focus_obj = NULL;
     g_focus_radius = 0;
@@ -1341,7 +1416,6 @@ static void update_focus_only(void)
                 lv_obj_set_style_text_color(g_power_labels[1],
                     lv_color_hex(g_power_row == 1 ? 0x64D2FF : 0xEAF2FF), 0);
 
-            int target_y = 0;
             if (g_power_row == 0 || g_power_row == 1) {
                 int m = g_power_row;
                 if (g_item_focus >= 0 && g_item_focus < 4 &&
@@ -1349,32 +1423,24 @@ static void update_focus_only(void)
                     g_focus_obj = g_pill_nodes[m][g_item_focus];
                     g_focus_radius = 23;
                 }
-                target_y = m == 0 ? 140 : 200;
             } else if (g_power_row == 2) {
                 g_focus_obj = g_power_mark[0];
                 g_focus_radius = 12;
-                target_y = 160;
             } else if (g_power_row == 3) {
                 g_focus_obj = g_power_mark[1];
                 g_focus_radius = 10;
-                target_y = 260;
             } else if (g_power_row == 4) {
                 if (g_adv_open && g_adv_focus >= 0 && g_adv_focus < g_adv_count) {
                     g_focus_obj = g_adv_mark[g_adv_focus];
                     g_focus_radius = 8;
-                    target_y = 330 + g_adv_focus * 70;
                 } else {
                     g_focus_obj = g_power_mark[2];
                     g_focus_radius = 10;
-                    target_y = g_adv_open ? 330 : 310;
                 }
             }
-            if (target_y > 0) {
-                int cur = lv_obj_get_scroll_y(g_detail);
-                if (target_y < cur || target_y > cur + CTRL_PANE_H - 90) {
-                    lv_obj_scroll_to_y(g_detail, target_y, LV_ANIM_ON);
-                    scroll_pending = true;
-                }
+            if (g_focus_obj) {
+                detail_ensure_visible(g_focus_obj);
+                scroll_pending = g_focus_scroll_pending;
             }
         }
     }
