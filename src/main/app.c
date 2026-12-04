@@ -1713,6 +1713,49 @@ static int control_overlay_connected_bt(App *app)
     return 0;
 }
 
+/* Scans can return devices in a different order.  Keep the rows the user is
+ * already looking at in place and append new devices at the end, so moving
+ * the focus in the list does not silently select a different device. */
+static void wifi_preserve_order(WifiState *next, const WifiState *prev)
+{
+    WifiNetwork out[64];
+    bool used[64] = {false};
+    int n = 0;
+    for (int i = 0; i < prev->count && n < 64; i++) {
+        for (int j = 0; j < next->count && j < 64; j++) {
+            if (!used[j] && strcmp(prev->items[i].ssid, next->items[j].ssid) == 0) {
+                out[n++] = next->items[j];
+                used[j] = true;
+                break;
+            }
+        }
+    }
+    for (int j = 0; j < next->count && j < 64 && n < 64; j++)
+        if (!used[j]) out[n++] = next->items[j];
+    memcpy(next->items, out, (size_t)n * sizeof(out[0]));
+    next->count = n;
+}
+
+static void bt_preserve_order(BtState *next, const BtState *prev)
+{
+    BtDevice out[64];
+    bool used[64] = {false};
+    int n = 0;
+    for (int i = 0; i < prev->count && n < 64; i++) {
+        for (int j = 0; j < next->count && j < 64; j++) {
+            if (!used[j] && strcmp(prev->items[i].address, next->items[j].address) == 0) {
+                out[n++] = next->items[j];
+                used[j] = true;
+                break;
+            }
+        }
+    }
+    for (int j = 0; j < next->count && j < 64 && n < 64; j++)
+        if (!used[j]) out[n++] = next->items[j];
+    memcpy(next->items, out, (size_t)n * sizeof(out[0]));
+    next->count = n;
+}
+
 bool g_control_overlay_active;
 
 void app_control_overlay_update(App *app)
@@ -7507,11 +7550,13 @@ void app_run(App *app)
                                                         : app->wifi.count;
                 WifiState ws;
                 if (network_wifi_scan_take(&ws)) {
+                    wifi_preserve_order(&ws, &app->wifi);
                     app->wifi = ws;
                     changed = true;
                 }
                 BtState bs;
                 if (bluetooth_scan_take(&bs)) {
+                    bt_preserve_order(&bs, &app->bt);
                     if (memcmp(&app->bt, &bs, sizeof(bs)) != 0) {
                         app->bt = bs;
                         changed = true;
