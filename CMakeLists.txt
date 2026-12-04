@@ -162,6 +162,7 @@ add_executable(taiji
   src/main/ui_games.c
   src/main/ui_apps.c
   src/main/ui_control.c
+  src/main/ui_kit.c
   src/main/ui_settings.c
   src/main/ui_modal.c
   src/main/ui_keyboard.c
@@ -293,6 +294,7 @@ install(TARGETS taiji-osd RUNTIME DESTINATION libexec/taiji)
 
 add_executable(taiji-control
   src/main/control_overlay.c
+  src/main/ui_kit.c
   src/protocol/wlr-layer-shell-unstable-v1-protocol.c
   src/protocol/xdg-shell-protocol.c
 )

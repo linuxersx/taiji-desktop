@@ -36,6 +36,8 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+#include "ui_kit.h"
+
 #define CTRL_W 960
 #define CTRL_H 740
 #define CTRL_MARGIN 24
@@ -532,37 +534,18 @@ static const struct wl_seat_listener seat_listener = {
     .name = seat_name,
 };
 
-/* ── drawing helpers ────────────────────────────────────────────────────── */
+/* ── drawing helpers (thin aliases over the shared UI kit) ─────────────── */
 
 static lv_obj_t *pane_label(lv_obj_t *parent, const char *text, lv_font_t *font,
                             uint32_t color, int x, int y, int w, int h)
 {
-    lv_obj_t *l = lv_label_create(parent);
-    lv_obj_remove_style_all(l);
-    lv_label_set_text(l, text ? text : "");
-    lv_obj_set_style_text_font(l, font, 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
-    lv_obj_set_pos(l, x, y);
-    lv_obj_set_size(l, w, h);
-    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-    lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
-    return l;
+    return uik_label(parent, text, font, color, x, y, w, h);
 }
 
 static lv_obj_t *pane_box(lv_obj_t *parent, int x, int y, int w, int h,
                           int radius, uint32_t color, int opa)
 {
-    lv_obj_t *o = lv_obj_create(parent);
-    lv_obj_remove_style_all(o);
-    lv_obj_set_pos(o, x, y);
-    lv_obj_set_size(o, w, h);
-    lv_obj_set_style_radius(o, radius, 0);
-    lv_obj_set_style_bg_color(o, lv_color_hex(color), 0);
-    lv_obj_set_style_bg_opa(o, opa, 0);
-    lv_obj_set_style_border_width(o, 0, 0);
-    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
-    return o;
+    return uik_box(parent, x, y, w, h, radius, color, opa);
 }
 
 /* Faint static base under the animated rainbow frame used by the power pane.
@@ -570,22 +553,12 @@ static lv_obj_t *pane_box(lv_obj_t *parent, int x, int y, int w, int h,
 static lv_obj_t *pane_focus_marker(lv_obj_t *parent, int x, int y, int w, int h,
                                    int radius)
 {
-    lv_obj_t *f = lv_obj_create(parent);
-    lv_obj_remove_style_all(f);
-    lv_obj_set_pos(f, x, y);
-    lv_obj_set_size(f, w, h);
-    lv_obj_set_style_radius(f, radius, 0);
-    lv_obj_set_style_bg_opa(f, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(f, 0, 0);
-    lv_obj_remove_flag(f, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(f, LV_OBJ_FLAG_CLICKABLE);
-    return f;
+    return uik_focus_marker(parent, x, y, w, h, radius);
 }
 
 static void pane_divider(lv_obj_t *parent, int x, int y, int w)
 {
-    lv_obj_t *d = pane_box(parent, x, y, w, 1, 0, 0xFFFFFF, 28);
-    (void)d;
+    (void)uik_divider(parent, x, y, w);
 }
 
 /* A slider track with fill and knob.  Returns a transparent hit object on top
@@ -593,52 +566,9 @@ static void pane_divider(lv_obj_t *parent, int x, int y, int w)
 static lv_obj_t *pane_slider(lv_obj_t *parent, int x, int y, int w,
                              int pct, const char *cmd, int vmin, int vmax)
 {
-    int bar_h = 6;
-    int knob = 18;
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
-    pane_box(parent, x, y, w, bar_h, bar_h / 2, 0xFFFFFF, 36);
-    int fw = w * pct / 100;
-    if (fw < 2) fw = 2;
-    pane_box(parent, x, y, fw, bar_h, bar_h / 2, 0x0A84FF, 235);
-    lv_obj_t *k = pane_box(parent, x + fw - knob / 2,
-                           y + bar_h / 2 - knob / 2, knob, knob,
-                           knob / 2, 0xFFFFFF, 255);
-    lv_obj_set_style_shadow_width(k, 8, 0);
-    lv_obj_set_style_shadow_color(k, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_shadow_opa(k, 70, 0);
-
-    lv_obj_t *hit = lv_obj_create(parent);
-    lv_obj_remove_style_all(hit);
-    lv_obj_set_pos(hit, x - 8, y - 10);
-    lv_obj_set_size(hit, w + 16, bar_h + 20);
-    lv_obj_set_style_bg_opa(hit, LV_OPA_TRANSP, 0);
-    lv_obj_remove_flag(hit, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(hit, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *hit = uik_slider(parent, x, y, w, pct);
     if (cmd && *cmd) add_tap(hit, cmd, vmin, vmax);
     return hit;
-}
-
-static void card_glass(lv_obj_t *c)
-{
-    /* Body: dark glass over the compositor's live backdrop.  The rim is made
-     * from a hairline border plus a bright top edge and a darker bottom edge;
-     * this is a local approximation of the per-card material (the compositor
-     * still supplies one panel-wide blur). */
-    int w = lv_obj_get_width(c);
-    int h = lv_obj_get_height(c);
-    lv_obj_set_style_bg_color(c, lv_color_hex(0x15202E), 0);
-    lv_obj_set_style_bg_grad_color(c, lv_color_hex(0x060A10), 0);
-    lv_obj_set_style_bg_grad_dir(c, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_bg_opa(c, 66, 0);
-    lv_obj_set_style_border_width(c, 1, 0);
-    lv_obj_set_style_border_color(c, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(c, 26, 0);
-
-    lv_obj_t *top = pane_box(c, 20, 1, w - 40, 1, 1, 0xFFFFFF, 70);
-    (void)top;
-    lv_obj_t *bot = pane_box(c, 24, h - 3, w - 48, 1, 1, 0x000000, 105);
-    (void)bot;
 }
 
 /* ── flowing focus frame ────────────────────────────────────────────────── */
@@ -1817,17 +1747,8 @@ static void build_ui(void)
 
     /* The compositor supplies the frosted backdrop; only a faint rim and the
      * text are drawn here. */
-    lv_obj_t *panel = lv_obj_create(scr);
-    lv_obj_remove_style_all(panel);
-    lv_obj_set_pos(panel, 0, 0);
-    lv_obj_set_size(panel, CTRL_W, CTRL_H);
-    lv_obj_set_style_radius(panel, 34, 0);
-    lv_obj_set_style_bg_color(panel, lv_color_hex(0x0A0F18), 0);
-    lv_obj_set_style_bg_opa(panel, 62, 0);
-    lv_obj_set_style_border_width(panel, 1, 0);
-    lv_obj_set_style_border_color(panel, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(panel, 36, 0);
-    lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *panel = uik_glass_panel(scr, 0, 0, CTRL_W, CTRL_H,
+                                      uik.radius_panel, 62);
     g_panel = panel;
 
     g_title = lv_label_create(panel);
@@ -1845,71 +1766,29 @@ static void build_ui(void)
         0x0A84FF, 0x0A84FF, 0x30D158, 0x0A84FF
     };
     for (int i = 0; i < CTRL_ROWS; i++) {
-        lv_obj_t *c = lv_obj_create(panel);
-        lv_obj_remove_style_all(c);
-        lv_obj_set_pos(c, CTRL_CARD_X,
-                       CTRL_CARD_Y + i * (CTRL_CARD_H + CTRL_CARD_GAP));
-        lv_obj_set_size(c, CTRL_CARD_W, CTRL_CARD_H);
-        lv_obj_set_style_radius(c, 28, 0);
-        lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
-        card_glass(c);
+        lv_obj_t *c = uik_glass_card(panel, CTRL_CARD_X,
+            CTRL_CARD_Y + i * (CTRL_CARD_H + CTRL_CARD_GAP),
+            CTRL_CARD_W, CTRL_CARD_H);
         g_cards[i] = c;
 
-        lv_obj_t *badge = lv_obj_create(c);
-        lv_obj_remove_style_all(badge);
-        lv_obj_set_pos(badge, 16, 31);
-        lv_obj_set_size(badge, 60, 60);
-        lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(badge, lv_color_hex(colors[i]), 0);
-        lv_obj_set_style_bg_opa(badge, 235, 0);
-        lv_obj_remove_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
+        (void)uik_badge(c, 16, 31, 60, colors[i], syms[i],
+                        &lv_font_montserrat_20);
 
-        lv_obj_t *icon = lv_label_create(badge);
-        lv_label_set_text(icon, syms[i]);
-        lv_obj_set_style_text_font(icon, &lv_font_montserrat_20, 0);
-        lv_obj_set_style_text_color(icon, lv_color_hex(0xFFFFFF), 0);
-        lv_obj_center(icon);
+        lv_obj_t *name = uik_label(c, names[i], g_font_name, uik.text,
+                                   88, 20, CTRL_CARD_W - 120, 42);
+        (void)name;
 
-        lv_obj_t *name = lv_label_create(c);
-        lv_label_set_text(name, names[i]);
-        lv_obj_set_style_text_font(name, g_font_name, 0);
-        lv_obj_set_style_text_color(name, lv_color_hex(0xEAF2FF), 0);
-        lv_obj_set_pos(name, 88, 20);
-
-        lv_obj_t *val = lv_label_create(c);
-        lv_label_set_text(val, "");
-        lv_obj_set_style_text_font(val, g_font_small, 0);
-        lv_obj_set_style_text_color(val, lv_color_hex(0xAEB8C8), 0);
-        lv_obj_set_pos(val, 88, 72);
-        lv_obj_set_width(val, 196);
-        lv_label_set_long_mode(val, LV_LABEL_LONG_DOT);
+        lv_obj_t *val = uik_label(c, "", g_font_small, uik.subtext,
+                                  88, 72, 196, 36);
         g_values[i] = val;
 
-        lv_obj_t *chev = lv_label_create(c);
-        lv_label_set_text(chev, LV_SYMBOL_RIGHT);
-        lv_obj_set_style_text_font(chev, &lv_font_montserrat_16, 0);
-        lv_obj_set_style_text_color(chev, lv_color_hex(0x9AA6B8), 0);
-        lv_obj_set_pos(chev, CTRL_CARD_W - 38, 52);
+        (void)uik_chevron(c, CTRL_CARD_W - 48, 52, &lv_font_montserrat_16);
         add_tap(c, "row %d", i, i);
     }
 
     /* Right-hand detail pane. */
-    g_detail = lv_obj_create(panel);
-    lv_obj_remove_style_all(g_detail);
-    lv_obj_set_pos(g_detail, CTRL_PANE_X, CTRL_PANE_Y);
-    lv_obj_set_size(g_detail, CTRL_PANE_W, CTRL_PANE_H);
-    lv_obj_set_style_radius(g_detail, 24, 0);
-    lv_obj_set_style_bg_color(g_detail, lv_color_hex(0x0A0F18), 0);
-    lv_obj_set_style_bg_opa(g_detail, 38, 0);
-    lv_obj_set_style_border_width(g_detail, 1, 0);
-    lv_obj_set_style_border_color(g_detail, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(g_detail, 22, 0);
-    lv_obj_set_style_pad_left(g_detail, 16, 0);
-    lv_obj_set_style_pad_right(g_detail, 10, 0);
-    lv_obj_set_style_pad_top(g_detail, 14, 0);
-    lv_obj_set_scroll_dir(g_detail, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(g_detail, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_add_flag(g_detail, LV_OBJ_FLAG_SCROLLABLE);
+    g_detail = uik_detail_pane(panel, CTRL_PANE_X, CTRL_PANE_Y,
+                               CTRL_PANE_W, CTRL_PANE_H);
 
     /* The ring is the topmost child of the panel: it follows cards and rows
      * without being clipped by the scrolling detail pane. */
