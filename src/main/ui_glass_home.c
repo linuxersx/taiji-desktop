@@ -2141,6 +2141,49 @@ int ui_screen_side_index(int screen)
 /* Shared liquid-glass page frame: backdrop + sidebar + title/search/status
  * components (theme slots) + a content rect. Every screen except HOME uses
  * this, so the chrome never falls back to the old topbar/footer. */
+/* Overview owns the whole screen: wallpaper + title/search/status, no content
+ * panel (the panel's glass sheet showed up as a black box behind the cards).
+ * The task cards and their footer are built by ui_build_overview(). */
+lv_obj_t *ui_overview_frame(App *app)
+{
+    if (!app) return NULL;
+    g_app = app;
+    g_frame_title = "多任务";
+    W = app->backend.width > 0 ? app->backend.width : app->layout.w;
+    H = app->backend.height > 0 ? app->backend.height : app->layout.h;
+    {
+        float zoom = app ? (float)app_effective_ui_scale(app) / 150.0f : 1.0f;
+        if (zoom < 0.60f) zoom = 0.60f;
+        if (zoom > 2.0f) zoom = 2.0f;
+        FS = clamp_f(fmaxf((float)H / 1080.0f, 0.60f), 0.60f, 2.6f) * zoom;
+    }
+    ROOT = app->ui.root;
+    lv_obj_clean(ROOT);
+    if (backdrop_compositor_wallpaper()) {
+        lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
+    } else {
+        lv_obj_set_style_bg_opa(ROOT, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(ROOT, lv_color_hex(PAL.bg), 0);
+    }
+    if (W != g_bg_w || H != g_bg_h || PAL.bg != g_last_bg ||
+        PAL.bg_bottom != g_last_bgb) {
+        backdrop_build(W, H);
+        g_bg_w = W;
+        g_bg_h = H;
+        g_last_bg = PAL.bg;
+        g_last_bgb = PAL.bg_bottom;
+    }
+    backdrop_draw(ROOT);
+    compute_layout();
+    resolve_components();
+    app->desk_side = ui_screen_side_index(app->screen);
+    app->desk_on_side = false;
+    build_title(R_title);
+    build_search(R_search);
+    build_status(R_status);
+    return ROOT;
+}
+
 lv_obj_t *ui_page_frame(App *app, const char *title)
 {
     if (!app) return NULL;

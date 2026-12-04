@@ -2257,8 +2257,7 @@ void ui_build(App *app)
             break;
         }
         case SCREEN_OVERVIEW: {
-            lv_obj_t *c = ui_page_frame(app, "多任务");
-            ui_embed_page(app, c, ui_build_overview);
+            if (ui_overview_frame(app)) ui_build_overview(app);
             break;
         }
         case SCREEN_HOME: {
