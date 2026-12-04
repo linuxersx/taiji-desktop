@@ -8459,7 +8459,16 @@ void app_run(App *app)
         }
         if (prev_ov_active && !ov_active) {
             ov_hide_retry_at = lv_tick_get() + 250;
-            ui_focus_rearm(app);
+            /* The overlay can be dismissed by paths that never call
+             * app_close_modal (controller B through the legacy modal).  If it
+             * is gone while the control modal is still active, close that
+             * modal properly so the page, glass and ring are restored. */
+            if (app->modal == MODAL_CONTROL) {
+                app->control_closing = false;
+                app_close_modal(app);
+            } else {
+                ui_focus_rearm(app);
+            }
         }
         if (ov_hide_retry_at && (int32_t)(lv_tick_get() - ov_hide_retry_at) >= 0) {
             if (!ov_active) control_overlay_send("hide");
