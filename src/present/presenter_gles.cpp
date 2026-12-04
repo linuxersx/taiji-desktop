@@ -163,7 +163,7 @@ void main()
          * the page texture fall back to the wallpaper. */
         vec2 puv = vec2(uv.x, 1.0 - uv.y);
         vec4 pg = texture(u_page, puv);
-        vec2 d = 1.5 / u_screen;
+        vec2 d = 3.0 / u_screen;
         vec3 pb = texture(u_page, puv).rgb;
         pb += texture(u_page, puv + vec2(d.x, 0.0)).rgb;
         pb += texture(u_page, puv - vec2(d.x, 0.0)).rgb;
@@ -172,7 +172,7 @@ void main()
         pb /= 5.0;
         float pl = dot(pb, vec3(0.2126, 0.7152, 0.0722));
         pb = mix(vec3(pl), pb, 0.80);
-        col = mix(wall, pb * 0.72, pg.a);
+        col = mix(wall, pb * 0.85, pg.a);
     }
     /* Neutral frosted lift so tiles/pills never read as a black hole over
      * darker wallpaper areas. */

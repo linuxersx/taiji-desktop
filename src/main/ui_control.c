@@ -145,12 +145,9 @@ typedef struct {
 static void control_card_glow(App *app, lv_obj_t *obj, bool active, float cs)
 {
     if (!obj) return;
-    lv_obj_set_style_border_width(obj, 1, 0);
-    lv_obj_set_style_border_color(obj, lv_color_hex(
-        active ? PAL.accent : PAL.border_focus), 0);
-    lv_obj_set_style_border_opa(obj, active ? 180 : 110, 0);
-    /* No outer glow: depth comes from the glass bevel/rim, like macOS. */
-    (void)app; (void)cs;
+    /* No hard outline and no glow: only the glass rim/focus frame. */
+    (void)app; (void)cs; (void)active;
+    lv_obj_set_style_border_width(obj, 0, 0);
     lv_obj_set_style_shadow_width(obj, 0, 0);
     lv_obj_set_style_shadow_opa(obj, 0, 0);
     lv_obj_set_style_shadow_spread(obj, 0, 0);
@@ -233,10 +230,7 @@ static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
     lv_obj_t *row = ui_rect(panel, x, y, w, h, 12,
                             expanded ? PAL.accent : PAL.card);
     lv_obj_set_style_bg_opa(row, expanded ? 34 : (selected ? 65 : 45), 0);
-    lv_obj_set_style_border_width(row, 1, 0);
-    lv_obj_set_style_border_color(row, lv_color_hex(
-        selected ? PAL.accent : PAL.border), 0);
-    lv_obj_set_style_border_opa(row, selected ? 150 : 55, 0);
+    lv_obj_set_style_border_width(row, 0, 0);
     control_card_glow(app, row, expanded, cs * 0.8f);
     /* Raised card material: deeper bevel, stronger top rim and inner bottom
      * shade carry the depth.  No outer drop shadow. */
@@ -378,10 +372,7 @@ static void control_volume_pane(App *app, lv_obj_t *panel, int x, int y,
         lv_obj_t *row = ui_rect(list, rx, cy, rw, row_h, 10,
                                 focused ? PAL.accent : PAL.card);
         lv_obj_set_style_bg_opa(row, focused ? 58 : (sub ? 30 : 42), 0);
-        lv_obj_set_style_border_width(row, 1, 0);
-        lv_obj_set_style_border_color(row,
-            lv_color_hex(focused ? PAL.accent : PAL.border), 0);
-        lv_obj_set_style_border_opa(row, focused ? 150 : 55, 0);
+        lv_obj_set_style_border_width(row, 0, 0);
         ui_glass_attach(row, 10, false);
         if (focused) {
             ui_set_focus_ring(row, true, PAL.accent);
@@ -948,10 +939,7 @@ static void control_option_row(App *app, lv_obj_t *panel, int x, int y,
     lv_obj_t *r = ui_rect(panel, x, y, w, h, 12,
                           selected ? PAL.accent : PAL.card);
     lv_obj_set_style_bg_opa(r, selected ? 65 : 45, 0);
-    lv_obj_set_style_border_width(r, 1, 0);
-    lv_obj_set_style_border_color(r, lv_color_hex(
-        selected ? PAL.accent : PAL.border), 0);
-    lv_obj_set_style_border_opa(r, selected ? 150 : 55, 0);
+    lv_obj_set_style_border_width(r, 0, 0);
     control_card_glow(app, r, false, cs * 0.8f);
     ui_glass_attach_kind(r, h / 2, false, GLASS_CARD);
     lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
@@ -1623,9 +1611,7 @@ void ui_build_modal_control(App *app)
     control_option_row(app, panel, inner, row_y, side_w, radio_h, 3,
                        false, cs, compact, tiny);
 
-    lv_obj_t *divider = ui_rect(panel, inner + side_w + gap / 2, y, 1,
-                                area_bottom - y, 0, PAL.text);
-    lv_obj_set_style_bg_opa(divider, 190, 0);
+    /* no divider: the dialog is a transparent sheet */
 
     /* Power is an inline right-hand section, just like the Wi-Fi/Bluetooth
      * device list.  CPU, GPU and brightness all live here. */

@@ -2967,8 +2967,8 @@ void ui_build_modal(App *app)
         /* Capture first (GPU page backdrop + bake fallback), then hide the
          * page so the presenter can draw the dialog glass in real time
          * without page text bleeding through. */
-        backdrop_modal_page_texture(app->screen != SCREEN_HOME &&
-                                    app->screen != SCREEN_OVERVIEW);
+        /* Always show the live page layer through the dialog glass. */
+        backdrop_modal_page_texture(true);
         /* Freeze the page texture at the last normal frame. */
         present_set_page_live(false);
         ui_glass_snapshot_begin();
