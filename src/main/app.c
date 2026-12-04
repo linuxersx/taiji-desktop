@@ -8449,8 +8449,10 @@ void app_run(App *app)
          * and re-map the layer.  Send one delayed hide to win that race. */
         static bool prev_ov_active;
         static uint32_t ov_hide_retry_at;
-        if (prev_ov_active && !ov_active)
+        if (prev_ov_active && !ov_active) {
             ov_hide_retry_at = lv_tick_get() + 250;
+            ui_focus_rearm(app);
+        }
         if (ov_hide_retry_at && (int32_t)(lv_tick_get() - ov_hide_retry_at) >= 0) {
             if (!ov_active) control_overlay_send("hide");
             ov_hide_retry_at = 0;
@@ -8458,17 +8460,21 @@ void app_run(App *app)
         prev_ov_active = ov_active;
         if (!app->ui_suspended && ov_active) {
             /* The control centre is its own compositor layer and covers the
-             * page completely.  Stop rendering/presenting the 1080p page here:
-             * a full software redraw every frame is what heated the device and
-             * forced the compositor to rebuild the glass backdrop.  Only push
-             * the lightweight state model to the overlay. */
-            static uint32_t last_ov_push;
+             * page completely.  Keep the page nearly idle (12 fps) instead of
+             * rendering every frame, but never stop it entirely: if any state
+             * gets stuck the UI must still repaint and accept input. */
+            static uint32_t last_ov_push, last_ov_frame;
             if (lv_tick_get() - last_ov_push > 500) {
                 last_ov_push = lv_tick_get();
                 app_control_overlay_update(app);
             }
-            /* Nothing below blocks while the page is idle; without a short
-             * sleep this loop would spin a core for no reason. */
+            if (lv_tick_get() - last_ov_frame > 80) {
+                last_ov_frame = lv_tick_get();
+                lv_timer_handler();
+                lv_refr_now(NULL);
+                ui_tick(app);
+                backend_present(&app->backend);
+            }
             usleep(8000);
         } else if (!app->ui_suspended) {
             ui_modal_render_tick(app);

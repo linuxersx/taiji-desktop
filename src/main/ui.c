@@ -476,6 +476,17 @@ bool ui_focus_return_available(void)
     return g_modal_return_focus != NULL && lv_obj_is_valid(g_modal_return_focus);
 }
 
+void ui_focus_rearm(App *app)
+{
+    if (!app || app->modal != MODAL_NONE) return;
+    if (g_focus_obj && lv_obj_is_valid(g_focus_obj) &&
+        !focus_obj_hidden(g_focus_obj))
+        return;
+    /* No valid ring target survived the overlay: rebuild the page so its
+     * normal focus frame comes back instead of leaving a blank selection. */
+    app_rebuild(app);
+}
+
 void ui_focus_rainbow_animate(lv_obj_t *obj)
 {
     if (!obj || !lv_obj_is_valid(obj)) return;
@@ -2989,9 +3000,10 @@ void ui_build_modal(App *app)
     backdrop_set_modal_build(true);
     /* A modal owns the screen: remember which page widget had the ring so it
      * can be restored when the dialog is dismissed. */
-    if (app->ui.modal == NULL)
-        g_modal_return_focus = (g_focus_obj && !focus_obj_hidden(g_focus_obj))
-                                   ? g_focus_obj : NULL;
+    /* The page may already be hidden at this point (the modal owns the
+     * screen), so do not reject the saved widget as "hidden" here; the close
+     * path checks visibility again after the page is shown. */
+    if (app->ui.modal == NULL) g_modal_return_focus = g_focus_obj;
     g_focus_obj = NULL;
     if (app->ui.modal == NULL) {
         if (app->modal == MODAL_CONTROL) {
