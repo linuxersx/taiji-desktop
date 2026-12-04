@@ -201,10 +201,11 @@ static struct taiji_layer_surface *find_osd_layer(
 		if (surface->output != output) {
 			continue;
 		}
-		if (surface->namespace == NULL ||
-				strcmp(surface->namespace, "taiji-osd") != 0) {
+		if (surface->namespace == NULL)
 			continue;
-		}
+		if (strcmp(surface->namespace, "taiji-osd") != 0 &&
+				strcmp(surface->namespace, "taiji-control") != 0)
+			continue;
 		found = layer;
 	}
 	return found;
@@ -897,7 +898,15 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 	int card_x = 0, card_y = 0;
 	int full_w = lw, full_h = lh;
 	int radius_override = 0;
-	if (osd_card_bbox(server, layer, full_w, full_h, &card_x, &card_y, &lw, &lh)) {
+	bool control = surface->namespace != NULL &&
+		strcmp(surface->namespace, "taiji-control") == 0;
+	if (control) {
+		/* The control-centre layer is sized to the panel itself: blur the
+		 * whole surface and give it the panel's rounded corners. */
+		card_x = 0;
+		card_y = 0;
+		radius_override = 30;
+	} else if (osd_card_bbox(server, layer, full_w, full_h, &card_x, &card_y, &lw, &lh)) {
 		/* glass matches the card, not the transparent layer padding */
 	} else {
 		/* The OSD keeps a proportional transparent pad around the card for
