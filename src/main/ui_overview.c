@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app.h"
+#include "ui_glass_backdrop.h"
 #include "theme.h"
 #include "ui_glass_components.h"
 #include "util.h"
@@ -729,6 +730,16 @@ void ui_build_overview(App *app)
         }
     }
 
+    /* The compositor wallpaper lives behind the Taiji window, so a
+     * translucent stage would reveal whatever app is still mapped below it.
+     * Draw Taiji's own wallpaper copy first; the dim stage then keeps the
+     * desktop look without leaking the app underneath. */
+    if (!backdrop_compositor_wallpaper()) {
+        /* baked wallpaper is already drawn by the page frame */
+    } else {
+        lv_obj_t *wall = backdrop_snapshot_wallpaper(app->ui.root);
+        if (wall) lv_obj_move_background(wall);
+    }
     lv_obj_t *stage = lv_obj_create(app->ui.root);
     lv_obj_remove_style_all(stage);
     lv_obj_set_pos(stage, 0, 0);
