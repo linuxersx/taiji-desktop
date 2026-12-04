@@ -2955,6 +2955,12 @@ static bool modal_has_text(lv_obj_t *o)
 
 void ui_build_modal(App *app)
 {
+    /* The control centre is drawn by a separate layer-shell client.  Every
+     * in-app modal (power menu, text input, confirm, choice, …) owns the
+     * screen, so retract that layer before building anything else.  Coming
+     * back to MODAL_CONTROL re-shows it in the update at the bottom. */
+    if (app->modal != MODAL_CONTROL && g_control_overlay_active)
+        app_control_overlay_hide();
     /* Mark the whole modal construction, including the outer panel created
      * below, so its glass keeps a real canvas.  Presenter glass samples the
      * wallpaper, not the page behind, so a presenter-drawn modal panel would

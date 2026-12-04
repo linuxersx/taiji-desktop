@@ -33,6 +33,10 @@
 #define CTRL_H 520
 #define CTRL_MARGIN 24
 #define CTRL_ROWS 4
+#define CTRL_LIST_MAX 24
+#define CTRL_LIST_ROW_H 48
+#define CTRL_ITEM_FS 0x1f
+#define CTRL_ITEM_RS 0x1e
 
 static volatile sig_atomic_t g_stop;
 static struct wl_display *g_dpy;
@@ -54,12 +58,14 @@ static lv_obj_t *g_values[CTRL_ROWS];
 static lv_obj_t *g_title;
 static lv_obj_t *g_list_title;
 static lv_obj_t *g_list;
-static lv_obj_t *g_list_rows[8];
+static lv_obj_t *g_list_rows[CTRL_LIST_MAX];
 static lv_font_t *g_font_title;
 static lv_font_t *g_font_name;
 static lv_font_t *g_font_small;
 static int g_focus;
 static int g_col;
+static int g_item_focus;
+static int g_item_first;
 static char g_state[4][64];
 
 /* The overlay is a separate binary and does not initialise the theme's font
@@ -330,7 +336,9 @@ static void build_ui(void)
     lv_obj_set_pos(g_list, 10, 48);
     lv_obj_set_size(g_list, CTRL_W - 500, CTRL_H - 170);
     lv_obj_set_style_bg_opa(g_list, LV_OPA_TRANSP, 0);
-    lv_obj_remove_flag(g_list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(g_list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(g_list, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_flag(g_list, LV_OBJ_FLAG_SCROLLABLE);
     update_ui();
 }
 
@@ -396,41 +404,62 @@ static void list_clear(void)
 {
     if (!g_list) return;
     lv_obj_clean(g_list);
-    for (int i = 0; i < 8; i++) g_list_rows[i] = NULL;
+    for (int i = 0; i < CTRL_LIST_MAX; i++) g_list_rows[i] = NULL;
+    g_item_first = 0;
 }
 
-static void list_add(int idx, const char *text, bool focused)
+static void list_add(int idx, const char *name, const char *meta,
+                     bool focused, bool connected)
 {
-    if (!g_list || idx >= 8) return;
+    if (!g_list || idx < 0 || idx >= CTRL_LIST_MAX) return;
     lv_obj_t *r = lv_obj_create(g_list);
     lv_obj_remove_style_all(r);
-    lv_obj_set_pos(r, 0, idx * 48);
+    lv_obj_set_pos(r, 0, idx * CTRL_LIST_ROW_H);
     lv_obj_set_size(r, CTRL_W - 520, 42);
     lv_obj_set_style_radius(r, 21, 0);
     lv_obj_set_style_bg_color(r, lv_color_hex(0x0A0F18), 0);
-    lv_obj_set_style_bg_opa(r, 35, 0);
+    lv_obj_set_style_bg_opa(r, connected ? 55 : 35, 0);
     lv_obj_set_style_border_width(r, 1, 0);
-    lv_obj_set_style_border_color(r, lv_color_hex(focused ? 0x0A84FF : 0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(r, focused ? 235 : 22, 0);
+    lv_obj_set_style_border_color(r,
+        lv_color_hex(focused ? 0x0A84FF :
+                     (connected ? 0x30D158 : 0xFFFFFF)), 0);
+    lv_obj_set_style_border_opa(r, focused ? 235 : (connected ? 110 : 22), 0);
     lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+
     lv_obj_t *l = lv_label_create(r);
-    lv_label_set_text(l, text);
+    lv_label_set_text(l, name ? name : "");
     lv_obj_set_style_text_font(l, g_font_small, 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(focused ? 0xEAF2FF : 0xC2CCDA), 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(
+        focused ? 0xEAF2FF : (connected ? 0xB8F5CE : 0xC2CCDA)), 0);
     lv_obj_set_pos(l, 16, 12);
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(l, CTRL_W - 560);
+    lv_obj_set_width(l, CTRL_W - 680);
+
+    if (meta && *meta) {
+        lv_obj_t *m = lv_label_create(r);
+        lv_label_set_text(m, meta);
+        lv_obj_set_style_text_font(m, g_font_small, 0);
+        lv_obj_set_style_text_color(m, lv_color_hex(
+            connected ? 0x30D158 : 0x9AA6B8), 0);
+        lv_obj_set_pos(m, CTRL_W - 680, 12);
+        lv_obj_set_width(m, 140);
+        lv_obj_set_style_text_align(m, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_label_set_long_mode(m, LV_LABEL_LONG_DOT);
+    }
     g_list_rows[idx] = r;
 }
 
 static void parse_state(const char *s)
 {
-    int row = 0, col = 0, focus = 0, wifi = 0, bt = 0, batt = 0, vol = 0, count = 0, used = 0;
-    int n = sscanf(s, "%d %d %d %d %d %d %d %d %n",
-                   &row, &col, &focus, &wifi, &bt, &batt, &vol, &count, &used);
-    if (n < 8) return;
+    int row = 0, col = 0, focus = 0, wifi = 0, bt = 0;
+    int batt = 0, vol = 0, first = 0, count = 0, used = 0;
+    int n = sscanf(s, "%d %d %d %d %d %d %d %d %d %n",
+                   &row, &col, &focus, &wifi, &bt, &batt, &vol,
+                   &first, &count, &used);
+    if (n < 9) return;
     g_focus = row < 0 ? 0 : (row > 3 ? 3 : row);
     g_col = col;
+    g_item_focus = focus;
     snprintf(g_state[0], sizeof(g_state[0]), "%s", wifi ? "已连接" : "未连接");
     snprintf(g_state[1], sizeof(g_state[1]), "%s", bt ? "已连接" : "未连接");
     snprintf(g_state[2], sizeof(g_state[2]), "%d%%", batt);
@@ -442,25 +471,66 @@ static void parse_state(const char *s)
     if (g_focus == 2) {
         lv_label_set_text(g_list_title, "电源");
         char b[32]; snprintf(b, sizeof(b), "%d%%", batt);
-        list_add(0, b, false);
+        list_add(0, b, "", false, false);
     } else if (g_focus == 3) {
         lv_label_set_text(g_list_title, "音量");
         char b[32]; snprintf(b, sizeof(b), "%d%%", vol);
-        list_add(0, b, false);
+        list_add(0, b, "", false, false);
     } else {
-        lv_label_set_text(g_list_title, g_focus == 0 ? "可用网络" : "蓝牙设备");
-        if (count > 8) count = 8;
+        bool is_bt = g_focus == 1;
+        lv_label_set_text(g_list_title, is_bt ? "蓝牙设备" : "可用网络");
+        if (count > CTRL_LIST_MAX) count = CTRL_LIST_MAX;
+        if (count < 0) count = 0;
+        g_item_first = first < 0 ? 0 : first;
         const char *p = s + used;
         for (int i = 0; i < count; i++) {
-            const char *bar = strchr(p, '|');
-            size_t len = bar ? (size_t)(bar - p) : strlen(p);
-            char item[96];
+            const char *end = strchr(p, CTRL_ITEM_RS);
+            size_t len = end ? (size_t)(end - p) : strlen(p);
+            char item[512];
             if (len >= sizeof(item)) len = sizeof(item) - 1;
             memcpy(item, p, len);
-            item[len] = 0;
-            list_add(i, item[0] ? item : "(未命名)", col == 1 && focus == i);
-            if (!bar) break;
-            p = bar + 1;
+            item[len] = '\0';
+
+            char *f1 = strchr(item, CTRL_ITEM_FS);
+            int flags = 0, signal = 0;
+            if (f1) {
+                *f1 = '\0';
+                char *f2 = strchr(f1 + 1, CTRL_ITEM_FS);
+                if (f2) {
+                    *f2 = '\0';
+                    signal = atoi(f2 + 1);
+                }
+                flags = atoi(f1 + 1);
+            }
+            bool connected = (flags & 1) != 0;
+            char meta[48] = "";
+            if (is_bt) {
+                if (connected) snprintf(meta, sizeof(meta), "已连接");
+                else if (flags & 2) snprintf(meta, sizeof(meta), "已配对");
+            } else {
+                if (connected) {
+                    if (signal > 0)
+                        snprintf(meta, sizeof(meta), "%d%%  已连接", signal);
+                    else
+                        snprintf(meta, sizeof(meta), "已连接");
+                } else if (signal > 0) {
+                    snprintf(meta, sizeof(meta), "%d%%", signal);
+                }
+            }
+            bool focused = (g_col == 1 && g_item_focus == g_item_first + i);
+            list_add(i, item[0] ? item : (is_bt ? "未知设备" : "隐藏网络"),
+                     meta, focused, connected);
+            if (!end) break;
+            p = end + 1;
+        }
+        if (count == 0)
+            list_add(0, is_bt ? "未发现设备" : "未发现网络", "", false, false);
+        /* Keep the focused row inside the viewport as the window advances. */
+        int frow = g_item_focus - g_item_first;
+        if (g_col == 1 && frow >= 0 && frow < count && g_list_rows[frow]) {
+            lv_obj_update_layout(g_list);
+            lv_obj_scroll_to_view(g_list_rows[frow], LV_ANIM_OFF);
+            lv_obj_update_layout(g_list);
         }
     }
 }
@@ -530,7 +600,7 @@ int main(void)
         int rc = poll(fds, 2, timeout);
         if (rc < 0 && errno != EINTR) break;
         if (fds[0].revents & POLLIN) {
-            char msg[256];
+            char msg[8192];
             ssize_t n = recv(g_sock, msg, sizeof(msg) - 1, 0);
             if (n > 0) { msg[n] = 0; handle(msg); }
         }

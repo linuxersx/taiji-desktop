@@ -1758,64 +1758,91 @@ static void bt_preserve_order(BtState *next, const BtState *prev)
 
 bool g_control_overlay_active;
 
+/* The overlay protocol is a single datagram.  Device names may contain the
+ * separators we use, so scrub them on the way out; ASCII 0x1f separates the
+ * fields of one item (name / flags / signal) and 0x1e separates items. */
+#define OVERLAY_LIST_MAX 24
+
+static void overlay_field(char *dst, size_t cap, const char *src)
+{
+    if (!src) src = "";
+    size_t o = 0;
+    for (; *src && o + 1 < cap; src++) {
+        unsigned char c = (unsigned char)*src;
+        if (c == 0x1e || c == 0x1f || c == '\n' || c == '\r' || c == '\t')
+            c = ' ';
+        dst[o++] = (char)c;
+    }
+    dst[o] = '\0';
+}
+
 void app_control_overlay_update(App *app)
 {
     if (!app || app->modal != MODAL_CONTROL) return;
     g_control_overlay_active = true;
-    char msg[1400];
-    int n = snprintf(msg, sizeof(msg), "show %d %d %d %d %d %d %d ",
-                     app->control_row, app->control_col, app->control_focus,
-                     control_overlay_connected_wifi(app),
-                     control_overlay_connected_bt(app),
-                     app->sys.battery, app->sysvol.percent);
-    int count = 0;
-    if (app->control_row == 0) {
-        count = app->wifi.count > 8 ? 8 : app->wifi.count;
-        for (int i = 0; i < count && n < (int)sizeof(msg) - 2; i++) {
-            const char *ssid = app->wifi.items[i].ssid;
-            n += snprintf(msg + n, sizeof(msg) - (size_t)n, "%s%s",
-                          i ? "|" : "", ssid && *ssid ? ssid : "(隐藏)");
-        }
-    } else if (app->control_row == 1) {
-        count = app->bt.count > 8 ? 8 : app->bt.count;
-        for (int i = 0; i < count && n < (int)sizeof(msg) - 2; i++) {
-            const char *name = app->bt.items[i].name;
-            n += snprintf(msg + n, sizeof(msg) - (size_t)n, "%s%s",
-                          i ? "|" : "", name && *name ? name : "(未命名)");
-        }
+
+    int total = 0;
+    if (app->control_row == 0) total = app->wifi.count;
+    else if (app->control_row == 1) total = app->bt.count;
+    if (total < 0) total = 0;
+
+    /* The overlay keeps a 24-row window.  Scroll it around the focused item
+     * so a long Bluetooth/Wi-Fi list stays usable without sending the whole
+     * scan result on every key press. */
+    int first = 0;
+    int count = total;
+    if (count > OVERLAY_LIST_MAX) {
+        count = OVERLAY_LIST_MAX;
+        first = app->control_focus - count / 2;
+        if (first < 0) first = 0;
+        if (first > total - count) first = total - count;
     }
-    if (count == 0 && n < (int)sizeof(msg) - 8)
-        snprintf(msg + n, sizeof(msg) - (size_t)n, "0");
-    else {
-        /* Prefix the item count before the first item. */
-        char head[32];
-        int hn = snprintf(head, sizeof(head), "%d", count);
-        if (hn > 0) {
-            /* The header already ends with a space; append count then items. */
-            /* Rebuild: header + count + space + items is easier in place. */
-            char items[1200];
-            items[0] = 0;
-            size_t off = 0;
-            if (app->control_row == 0) {
-                for (int i = 0; i < count; i++)
-                    off += snprintf(items + off, sizeof(items) - off, "%s%s",
-                                    i ? "|" : "",
-                                    app->wifi.items[i].ssid[0] ?
-                                    app->wifi.items[i].ssid : "(隐藏)");
-            } else if (app->control_row == 1) {
-                for (int i = 0; i < count; i++)
-                    off += snprintf(items + off, sizeof(items) - off, "%s%s",
-                                    i ? "|" : "",
-                                    app->bt.items[i].name[0] ?
-                                    app->bt.items[i].name : "(未命名)");
-            }
-            snprintf(msg, sizeof(msg), "show %d %d %d %d %d %d %d %d %s",
-                     app->control_row, app->control_col, app->control_focus,
-                     control_overlay_connected_wifi(app),
-                     control_overlay_connected_bt(app),
-                     app->sys.battery, app->sysvol.percent, count, items);
-        }
+    if (app->control_focus >= 0 && app->control_focus < total &&
+        (app->control_focus < first || app->control_focus >= first + count)) {
+        first = app->control_focus - count / 2;
+        if (first < 0) first = 0;
+        if (first > total - count) first = total - count;
     }
+
+    char items[6144];
+    size_t off = 0;
+    items[0] = '\0';
+    int sent = 0;
+    for (int i = 0; i < count; i++) {
+        int idx = first + i;
+        char name[192];
+        int flags = 0;
+        int signal = 0;
+        if (app->control_row == 0) {
+            const WifiNetwork *n = &app->wifi.items[idx];
+            overlay_field(name, sizeof(name),
+                          n->ssid[0] ? n->ssid : "(隐藏网络)");
+            if (n->active) flags |= 1;
+            if (n->secure) flags |= 2;
+            signal = n->signal;
+        } else {
+            const BtDevice *d = &app->bt.items[idx];
+            /* An unnamed device must still be identifiable by its address;
+             * never show the old "(未命名)" placeholder. */
+            const char *label = d->name[0] ? d->name :
+                                (d->address[0] ? d->address : "未知设备");
+            overlay_field(name, sizeof(name), label);
+            if (d->connected) flags |= 1;
+            if (d->paired) flags |= 2;
+        }
+        int w = snprintf(items + off, sizeof(items) - off, "%s%s\x1f%d\x1f%d",
+                         i ? "\x1e" : "", name, flags, signal);
+        if (w < 0 || (size_t)w >= sizeof(items) - off) break;
+        off += (size_t)w;
+        sent++;
+    }
+
+    char msg[7168];
+    snprintf(msg, sizeof(msg), "show %d %d %d %d %d %d %d %d %d %s",
+             app->control_row, app->control_col, app->control_focus,
+             control_overlay_connected_wifi(app),
+             control_overlay_connected_bt(app),
+             app->sys.battery, app->sysvol.percent, first, sent, items);
     control_overlay_send(msg);
 }
 
@@ -2875,7 +2902,13 @@ void app_control_connect_bluetooth(App *app, int index)
 void app_control_activate(App *app)
 {
     if (app->control_col == 0) {
-        app_control_open_section(app, app->control_row);
+        /* A on 电源 opens the system power menu (sleep/reboot/power off/log
+         * out).  Right/X still enters the inline tuning pane for CPU, GPU,
+         * brightness and fan. */
+        if (app->control_row == 2)
+            app_open_power_menu(app);
+        else
+            app_control_open_section(app, app->control_row);
     } else if (app->control_radio == 1) {
         app_control_connect_bluetooth(app, app->control_focus);
     } else {
