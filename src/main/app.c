@@ -7443,8 +7443,14 @@ void app_input(App *app, InputAction action, const char *text)
             return;
         }
     }
-    /* R2 opens the control centre from every page.  Modals and OOBE keep
-     * priority so R2 never closes an unfinished dialog. */
+    /* R2 opens the control centre from every page.  If the control modal is
+     * stuck while its overlay is gone (a close path missed it), R2 recovers
+     * the app first so the shortcut never becomes dead. */
+    if (action == IN_RT && app->modal == MODAL_CONTROL &&
+        !g_control_overlay_active && !app->oobe) {
+        app_control_overlay_hide();
+        ui_recover_control_overlay(app);
+    }
     if (action == IN_RT && app->modal == MODAL_NONE && !app->oobe) {
         app_open_control_center_view(app, STATUS_WIFI);
         audio_play(SND_ENTER);
@@ -8475,6 +8481,16 @@ void app_run(App *app)
             ov_hide_retry_at = 0;
         }
         prev_ov_active = ov_active;
+        /* Keep a ring on the page: some dismissal paths clear the focus
+         * target without restoring it.  Re-arm at most once per second. */
+        {
+            static uint32_t last_ring_check;
+            if (!ov_active && app->modal == MODAL_NONE &&
+                lv_tick_get() - last_ring_check > 1000) {
+                last_ring_check = lv_tick_get();
+                if (ui_focus_ring_missing()) ui_focus_rearm(app);
+            }
+        }
         if (!app->ui_suspended && ov_active) {
             /* The control centre is its own compositor layer and covers the
              * page completely.  Keep the page nearly idle (12 fps) instead of

@@ -256,6 +256,8 @@ void ui_focus_rainbow(lv_obj_t *obj, bool focused, int width);
 void ui_focus_rainbow_animate(lv_obj_t *obj);
 bool ui_focus_return_available(void);
 void ui_focus_rearm(struct App *app);
+bool ui_focus_ring_missing(void);
+void ui_recover_control_overlay(struct App *app);
 uint32_t ui_focus_accent(int index);
 void ui_set_card_focus(lv_obj_t *obj, bool focused, uint32_t accent);
 /* Scroll obj into view only when it is actually outside the parent's content

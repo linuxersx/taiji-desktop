@@ -15,6 +15,7 @@ bool ui_embedded_compact(void) { return g_embed_compact; }
 #include "../present/present_glass.h"
 
 static void ui_modal_page_reset(void);
+static void ui_modal_page_show(void);
 #include "ui_glass_art.h"
 #include "ui_glass_components.h"
 #include "util.h"
@@ -469,6 +470,12 @@ static bool focus_obj_hidden(lv_obj_t *o)
     return false;
 }
 
+bool ui_focus_ring_missing(void)
+{
+    return !(g_focus_obj && lv_obj_is_valid(g_focus_obj) &&
+             !focus_obj_hidden(g_focus_obj));
+}
+
 bool ui_focus_return_available(void)
 {
     /* The page is intentionally hidden while a modal is up, so do not treat
@@ -491,6 +498,18 @@ void ui_focus_rearm(App *app)
     /* No valid ring target survived the overlay: rebuild the page so its
      * normal focus frame comes back instead of leaving a blank selection. */
     app_rebuild(app);
+}
+
+void ui_recover_control_overlay(struct App *app)
+{
+    if (!app) return;
+    app->modal = MODAL_NONE;
+    app->modal_closing = false;
+    app->control_closing = false;
+    ui_modal_page_show();
+    present_set_page_live(true);
+    ui_glass_snapshot_clear();
+    ui_focus_rearm(app);
 }
 
 void ui_focus_rainbow_animate(lv_obj_t *obj)
