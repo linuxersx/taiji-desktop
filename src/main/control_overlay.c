@@ -36,16 +36,16 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
-#define CTRL_W 1000
-#define CTRL_H 520
+#define CTRL_W 1150
+#define CTRL_H 610
 #define CTRL_MARGIN 24
 #define CTRL_ROWS 4
 #define CTRL_LIST_MAX 24
-#define CTRL_LIST_ROW_H 44
-#define CTRL_PANE_X 450
-#define CTRL_PANE_Y 76
-#define CTRL_PANE_W 520
-#define CTRL_PANE_H 414
+#define CTRL_LIST_ROW_H 50
+#define CTRL_PANE_X 520
+#define CTRL_PANE_Y 84
+#define CTRL_PANE_W 600
+#define CTRL_PANE_H 500
 #define CTRL_SEP "\x1f"
 #define CTRL_TAP_MAX 160
 
@@ -1165,11 +1165,11 @@ static void hide_panel(void)
 
 static void build_ui(void)
 {
-    g_font_title = load_cjk_font(28, (lv_font_t *)&lv_font_montserrat_28);
-    g_font_name = load_cjk_font(20, (lv_font_t *)&lv_font_montserrat_20);
-    g_font_small = load_cjk_font(16, (lv_font_t *)&lv_font_montserrat_16);
-    g_font_tiny = load_cjk_font(14, (lv_font_t *)&lv_font_montserrat_16);
-    g_font_big = load_cjk_font(40, (lv_font_t *)&lv_font_montserrat_28);
+    g_font_title = load_cjk_font(32, (lv_font_t *)&lv_font_montserrat_28);
+    g_font_name = load_cjk_font(22, (lv_font_t *)&lv_font_montserrat_20);
+    g_font_small = load_cjk_font(18, (lv_font_t *)&lv_font_montserrat_16);
+    g_font_tiny = load_cjk_font(16, (lv_font_t *)&lv_font_montserrat_16);
+    g_font_big = load_cjk_font(46, (lv_font_t *)&lv_font_montserrat_28);
 
     lv_obj_t *scr = lv_obj_create(NULL);
     lv_obj_remove_style_all(scr);
@@ -1184,7 +1184,7 @@ static void build_ui(void)
     lv_obj_remove_style_all(panel);
     lv_obj_set_pos(panel, 0, 0);
     lv_obj_set_size(panel, CTRL_W, CTRL_H);
-    lv_obj_set_style_radius(panel, 30, 0);
+    lv_obj_set_style_radius(panel, 34, 0);
     lv_obj_set_style_bg_color(panel, lv_color_hex(0x0A0F18), 0);
     lv_obj_set_style_bg_opa(panel, 62, 0);
     lv_obj_set_style_border_width(panel, 1, 0);
@@ -1196,7 +1196,7 @@ static void build_ui(void)
     lv_label_set_text(g_title, "控制中心");
     lv_obj_set_style_text_font(g_title, g_font_title, 0);
     lv_obj_set_style_text_color(g_title, lv_color_hex(0xEAF2FF), 0);
-    lv_obj_set_pos(g_title, 30, 22);
+    lv_obj_set_pos(g_title, 34, 24);
 
     static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量"};
     static const char *syms[CTRL_ROWS] = {
@@ -1209,17 +1209,17 @@ static void build_ui(void)
     for (int i = 0; i < CTRL_ROWS; i++) {
         lv_obj_t *c = lv_obj_create(panel);
         lv_obj_remove_style_all(c);
-        lv_obj_set_pos(c, 30, 76 + i * 104);
-        lv_obj_set_size(c, 400, 92);
-        lv_obj_set_style_radius(c, 24, 0);
+        lv_obj_set_pos(c, 34, 84 + i * 122);
+        lv_obj_set_size(c, 460, 108);
+        lv_obj_set_style_radius(c, 28, 0);
         lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
         card_glass(c);
         g_cards[i] = c;
 
         lv_obj_t *badge = lv_obj_create(c);
         lv_obj_remove_style_all(badge);
-        lv_obj_set_pos(badge, 14, 18);
-        lv_obj_set_size(badge, 56, 56);
+        lv_obj_set_pos(badge, 16, 22);
+        lv_obj_set_size(badge, 64, 64);
         lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(badge, lv_color_hex(colors[i]), 0);
         lv_obj_set_style_bg_opa(badge, 235, 0);
@@ -1235,14 +1235,14 @@ static void build_ui(void)
         lv_label_set_text(name, names[i]);
         lv_obj_set_style_text_font(name, g_font_name, 0);
         lv_obj_set_style_text_color(name, lv_color_hex(0xEAF2FF), 0);
-        lv_obj_set_pos(name, 86, 18);
+        lv_obj_set_pos(name, 98, 20);
 
         lv_obj_t *val = lv_label_create(c);
         lv_label_set_text(val, "");
         lv_obj_set_style_text_font(val, g_font_small, 0);
         lv_obj_set_style_text_color(val, lv_color_hex(0xAEB8C8), 0);
-        lv_obj_set_pos(val, 86, 50);
-        lv_obj_set_width(val, 270);
+        lv_obj_set_pos(val, 98, 60);
+        lv_obj_set_width(val, 310);
         lv_label_set_long_mode(val, LV_LABEL_LONG_DOT);
         g_values[i] = val;
 
@@ -1250,7 +1250,7 @@ static void build_ui(void)
         lv_label_set_text(chev, LV_SYMBOL_RIGHT);
         lv_obj_set_style_text_font(chev, &lv_font_montserrat_16, 0);
         lv_obj_set_style_text_color(chev, lv_color_hex(0x9AA6B8), 0);
-        lv_obj_set_pos(chev, 400 - 34, 34);
+        lv_obj_set_pos(chev, 460 - 40, 40);
         add_tap(c, "row %d", i, i);
     }
 
