@@ -2381,10 +2381,21 @@ void ui_modal_render_tick(App *app)
         present_set_page_pass(false);
         return;
     }
-    bool page_pass = !app->modal_closing && ((toggle++ & 1) == 0);
-    ui_modal_page_visible(page_pass);
-    ui_modal_children_visible(app, !page_pass);
-    present_set_page_pass(page_pass);
+    /* Render the live page into the page texture on every other tick.  This
+     * pass is not presented; the dialog pass below still runs every frame so
+     * the panel itself stays at the full output rate and does not blink. */
+    if (!app->modal_closing && (toggle++ & 1) == 0) {
+        ui_modal_page_visible(true);
+        ui_modal_children_visible(app, false);
+        present_set_page_pass(true);
+        if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
+        backend_request_full_redraw(&app->backend);
+        lv_refr_now(NULL);
+        backend_present(&app->backend);
+    }
+    ui_modal_page_visible(false);
+    ui_modal_children_visible(app, true);
+    present_set_page_pass(false);
     if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
     backend_request_full_redraw(&app->backend);
 }

@@ -117,6 +117,7 @@ in vec2 v_uv;
 uniform sampler2D u_wall;
 uniform sampler2D u_page;
 uniform float u_modal;
+uniform float u_dialog;
 uniform vec2 u_screen;
 uniform vec4 u_rect;
 uniform float u_radius;
@@ -146,6 +147,10 @@ void main()
     vec2 uv = clamp(sp / u_screen, vec2(0.001), vec2(0.999));
     vec3 wall = texture(u_wall, uv).bgr;
     vec3 col = wall;
+    if (u_dialog > 0.5) {
+        float dl = dot(col, vec3(0.2126, 0.7152, 0.0722));
+        col = mix(vec3(dl), col, 0.72);
+    }
     if (u_modal > 0.5) {
         /* Captured page backdrop: frost the page content in the shader and
          * dim it so dialog text stays readable.  Transparent glass holes in
@@ -163,7 +168,9 @@ void main()
         pb += texture(u_page, puv + vec2(d.x, -d.y)).rgb;
         pb += texture(u_page, puv + vec2(-d.x, d.y)).rgb;
         pb /= 9.0;
-        col = mix(wall, pb * 0.56, pg.a);
+        float pl = dot(pb, vec3(0.2126, 0.7152, 0.0722));
+        pb = mix(vec3(pl), pb, 0.80);
+        col = mix(wall, pb * 0.72, pg.a);
     }
     /* Neutral frosted lift so tiles/pills never read as a black hole over
      * darker wallpaper areas. */
@@ -527,6 +534,8 @@ public:
                             g->active ? 1.0f : 0.0f);
                 glUniform1f(glGetUniformLocation(glass_prog_, "u_modal"),
                             (g->use_page && page_tex_ && page_w_ > 0) ? 1.0f : 0.0f);
+                glUniform1f(glGetUniformLocation(glass_prog_, "u_dialog"),
+                            g->modal ? 1.0f : 0.0f);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
             }
             glDisable(GL_SCISSOR_TEST);
@@ -569,7 +578,7 @@ public:
             glUniform4f(glGetUniformLocation(prog_, "u_focus"),
                         focus_[0], focus_[1], focus_[2], focus_[3]);
             glUniform1f(glGetUniformLocation(prog_, "u_focus_on"),
-                        focus_on_ ? 1.0f : 0.0f);
+                        (!page_pass_ && focus_on_) ? 1.0f : 0.0f);
             glUniform1f(glGetUniformLocation(prog_, "u_focus_r"), focus_r_);
             double now = (double)SDL_GetTicks() / 1000.0;
             glUniform1f(glGetUniformLocation(prog_, "u_phase"),

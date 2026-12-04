@@ -274,13 +274,13 @@ static void slab_material(int kind, bool liquid, float *amt, uint32_t *color)
 {
     (void)liquid;
     float a;
-    if (kind == GLASS_BAR) a = 0.130f;
-    else if (kind == GLASS_PANEL) a = 0.110f;
-    else if (kind == GLASS_CARD) a = 0.220f;
-    else a = 0.090f;
+    if (kind == GLASS_BAR) a = 0.085f;
+    else if (kind == GLASS_PANEL) a = 0.080f;
+    else if (kind == GLASS_CARD) a = 0.120f;
+    else a = 0.075f;
     if (PAL.is_light) a *= 0.50f;
     *amt = a;
-    *color = PAL.is_light ? 0xFFFFFFu : 0xA0A8B6u;
+    *color = PAL.is_light ? 0xFFFFFFu : 0xB4BAC4u;
 }
 
 static inline uint32_t hash_u32(uint32_t x)
@@ -1020,7 +1020,12 @@ void backdrop_push_glass(void)
         uint32_t gg = (((base >> 8) & 0xFF) + ((elev >> 8) & 0xFF)) / 2;
         uint32_t bb = ((base & 0xFF) + (elev & 0xFF)) / 2;
         g->tint = (rr << 16) | (gg << 8) | bb;
-        g->tint_amt = s->kind == GLASS_BAR ? 0.12f : 0.16f;
+        g->tint_amt = s->kind == GLASS_BAR ? 0.05f : 0.08f;
+        if (s->modal) {
+            /* Neutral dialog glass: do not inherit the blue page tint. */
+            g->tint = 0xB6BCC6u;
+            g->tint_amt = 0.30f;
+        }
         g->alpha = s->active ? 0.95f : 0.92f;
         g->active = s->active ? 1 : 0;
         g->modal = s->modal ? 1 : 0;

@@ -193,8 +193,8 @@ static lv_obj_t *control_badge(lv_obj_t *parent, int x, int y, int d,
 {
     lv_obj_t *b = lv_obj_create(parent);
     lv_obj_remove_style_all(b);
-    lv_obj_set_pos(b, x, y);
-    lv_obj_set_size(b, d, d);
+    lv_obj_set_pos(b, ui_scale_x(x), ui_scale_y(y));
+    lv_obj_set_size(b, ui_scale_x(d), ui_scale_y(d));
     lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(b, lv_color_hex(color), 0);
     lv_obj_set_style_bg_opa(b, 235, 0);
