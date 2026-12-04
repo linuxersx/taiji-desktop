@@ -8481,6 +8481,15 @@ void app_run(App *app)
             ov_hide_retry_at = 0;
         }
         prev_ov_active = ov_active;
+        /* If the external close helper died or never finished, complete the
+         * overview close locally instead of leaving its cover/screenshot on
+         * screen forever. */
+        if (g_overview_close_covered &&
+            lv_tick_get() - g_overview_close_covered_at > 1500) {
+            g_overview_close_covered = false;
+            if (app->screen == SCREEN_OVERVIEW)
+                app_close_overview_finish(app, true, true);
+        }
         {
             static uint32_t last_ovz;
             if (app->screen == SCREEN_OVERVIEW &&
