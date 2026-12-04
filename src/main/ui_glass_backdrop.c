@@ -261,6 +261,7 @@ static void slab_material(int kind, bool liquid, float *amt, uint32_t *color)
     float a;
     if (kind == GLASS_BAR) a = 0.130f;
     else if (kind == GLASS_PANEL) a = 0.110f;
+    else if (kind == GLASS_CARD) a = 0.220f;
     else a = 0.090f;
     if (PAL.is_light) a *= 0.50f;
     *amt = a;
@@ -1446,8 +1447,11 @@ static void bake_surface(GlassSurface *s)
     /* 2x is enough with the analytic silhouette coverage; 4x quadrupled
      * preview rebuild time when a page contains many cards. */
     bool chrome = s->liquid || s->kind == GLASS_PILL ||
-                  s->kind == GLASS_PILL_BAR || s->kind == GLASS_BAR;
-    int ss = chrome ? 2 : 1;
+                  s->kind == GLASS_PILL_BAR || s->kind == GLASS_BAR ||
+                  s->kind == GLASS_CARD;
+    /* Raised cards need 4x for the capsule silhouette; the large sheet and
+     * other chrome stay at 2x to bound rebuild time. */
+    int ss = chrome ? (s->kind == GLASS_CARD ? 4 : 2) : 1;
     int w2 = w * ss, h2 = h * ss;
     float inv_ss = 1.0f / (float)ss;
     uint32_t *tmp = malloc((size_t)w2 * (size_t)h2 * 4u);
@@ -1483,11 +1487,10 @@ static void bake_surface(GlassSurface *s)
         A = 6.0f;
         R = (float)h * 0.55f;
     } else if (s->kind == GLASS_CARD) {
-        /* Raised card: a shallow bevel lens that does not fisheye the whole
-         * surface like a pill. */
+        /* Raised card: a deeper bevel lens for a Mac-Control-Centre edge. */
         mag = 1.03f;
-        A = 5.0f;
-        R = (float)h * 0.38f;
+        A = 9.0f;
+        R = (float)h * 0.45f;
     } else {
         /* Cards/panels: no lens displacement.  They already sit on the
          * blurred wallpaper; skipping the normal/lens path removes four SDF
@@ -1614,7 +1617,7 @@ static void bake_surface(GlassSurface *s)
                 /* Cards get a stronger top-lit / bottom-shaded falloff so
                  * the bevel reads even on a flat backdrop. */
                 float vg = s->kind == GLASS_CARD
-                               ? 1.05f - 0.14f * vy
+                               ? 1.12f - 0.24f * vy
                                : 1.00f - 0.04f * vy;
                 cr *= vg;
                 cg *= vg;
@@ -1673,7 +1676,7 @@ static void bake_surface(GlassSurface *s)
                  * thin bright line, sides medium. */
                 float ra = rl * (0.95f * topw + 0.55f * sidew +
                                  0.82f * botw);
-                if (s->kind == GLASS_CARD) ra *= 1.25f;
+                if (s->kind == GLASS_CARD) ra *= 1.70f;
                 if (ra > 1.0f) ra = 1.0f;
                 if (active) ra += 0.03f;
                 if (ra > 0.94f) ra = 0.94f;
@@ -1689,7 +1692,7 @@ static void bake_surface(GlassSurface *s)
                 if (gw > 10.0f) gw = 10.0f;
                 float t = (dc - 1.2f) / gw;
                 if (t < 1.0f) {
-                    float a = (s->kind == GLASS_CARD ? 0.12f : 0.06f) *
+                    float a = (s->kind == GLASS_CARD ? 0.22f : 0.06f) *
                               topw * (1.0f - t) * (1.0f - t);
                     cr = lerpf(cr, 247.0f, a);
                     cg = lerpf(cg, 249.0f, a);
@@ -1698,7 +1701,7 @@ static void bake_surface(GlassSurface *s)
             }
             /* Bottom lip: only a darkening, never a rim. */
             if (dc > 1.0f && dc < 5.0f && botw > 0.0f) {
-                float lip = s->kind == GLASS_CARD ? 0.07f : 0.02f;
+                float lip = s->kind == GLASS_CARD ? 0.13f : 0.02f;
                 float a = lip * botw * (1.0f - (dc - 1.0f) / 4.0f);
                 cr = lerpf(cr, 0.0f, a);
                 cg = lerpf(cg, 0.0f, a);

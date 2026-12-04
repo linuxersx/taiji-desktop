@@ -149,12 +149,11 @@ static void control_card_glow(App *app, lv_obj_t *obj, bool active, float cs)
     lv_obj_set_style_border_color(obj, lv_color_hex(
         active ? PAL.accent : PAL.border_focus), 0);
     lv_obj_set_style_border_opa(obj, active ? 180 : 110, 0);
-    int sw = app->config.low_power ? 0 : (int)((active ? 16.0f : 10.0f) * cs);
-    lv_obj_set_style_shadow_width(obj, sw, 0);
-    lv_obj_set_style_shadow_color(obj, lv_color_hex(
-        active ? PAL.accent : PAL.border_focus), 0);
-    lv_obj_set_style_shadow_opa(obj, active ? 55 : 28, 0);
-    lv_obj_set_style_shadow_spread(obj, sw > 0 ? 1 : 0, 0);
+    /* No outer glow: depth comes from the glass bevel/rim, like macOS. */
+    (void)app; (void)cs;
+    lv_obj_set_style_shadow_width(obj, 0, 0);
+    lv_obj_set_style_shadow_opa(obj, 0, 0);
+    lv_obj_set_style_shadow_spread(obj, 0, 0);
 }
 
 static void ctx_free(lv_event_t *e)
@@ -208,7 +207,7 @@ static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
     control_card_glow(app, row, expanded, cs * 0.8f);
     /* Raised card material: deeper bevel, stronger top rim and inner bottom
      * shade carry the depth.  No outer drop shadow. */
-    ui_glass_attach_kind(row, 14, false, GLASS_CARD);
+    ui_glass_attach_kind(row, h / 2, false, GLASS_CARD);
     lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
     RadioClickCtx *rowctx = xmalloc(sizeof(*rowctx));
     rowctx->app = app;
@@ -219,18 +218,22 @@ static void control_radio_row(App *app, lv_obj_t *panel, int x, int y,
         ui_set_focus_ring(row, true, PAL.accent);
 
     int pad = 8;
-    int icon = compact ? 18 : 20;
     int chev_w = 14;
-    /* Text/icon use exactly the power/volume layout.  On/off state is shown
-     * only in the status line (e.g. "已关闭"). */
+    /* macOS Control Centre-style round icon badge. */
+    int badge_d = h - 20;
+    if (badge_d < 22) badge_d = 22;
+    if (badge_d > 34) badge_d = 34;
+    int badge_y = (h - badge_d) / 2;
+    lv_obj_t *badge = ui_rect(row, pad, badge_y, badge_d, badge_d,
+                              LV_RADIUS_CIRCLE, bt ? 0x0A84FF : 0x0A84FF);
+    lv_obj_set_style_bg_opa(badge, 235, 0);
+    lv_obj_set_style_border_width(badge, 0, 0);
+    ui_label_center(badge, bt ? LV_SYMBOL_BLUETOOTH : LV_SYMBOL_WIFI,
+                    FONT_MD, 0xFFFFFFFF, 0, 0, badge_d, badge_d);
     int title_y = (h - 48) / 2;
     if (title_y < 6) title_y = 6;
     int sub_y = title_y + 24;
-    int title_x = pad + icon + 12;
-    int icon_h = icon + 4;
-    ui_label(row, bt ? LV_SYMBOL_BLUETOOTH : LV_SYMBOL_WIFI,
-             compact ? FONT_SM : FONT_MD, PAL.text,
-             pad, title_y, icon, icon_h);
+    int title_x = pad + badge_d + 12;
     ui_label(row, bt ? "蓝牙" : "Wi-Fi",
              compact ? FONT_SM : FONT_MD, PAL.text,
              title_x, title_y, w - title_x - chev_w - pad, 22);
@@ -921,7 +924,7 @@ static void control_option_row(App *app, lv_obj_t *panel, int x, int y,
         selected ? PAL.accent : PAL.border), 0);
     lv_obj_set_style_border_opa(r, selected ? 150 : 55, 0);
     control_card_glow(app, r, false, cs * 0.8f);
-    ui_glass_attach_kind(r, 14, false, GLASS_CARD);
+    ui_glass_attach_kind(r, h / 2, false, GLASS_CARD);
     lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
     SectionClickCtx *ctx = xmalloc(sizeof(*ctx));
     ctx->app = app;
@@ -932,19 +935,27 @@ static void control_option_row(App *app, lv_obj_t *panel, int x, int y,
         ui_set_focus_ring(r, true, PAL.accent);
 
     int pad = 8;
-    int icon = compact ? 18 : 20;
     int pct = app->sys.battery;
     int vol = app->sysvol.percent;
     bool muted = !app->sysvol.available || app->sysvol.muted || vol <= 0;
     const char *sym = power ? (pct >= 0 ? battery_icon(pct) : LV_SYMBOL_CHARGE)
                             : volume_symbol(vol, muted);
-    int title_x = pad + icon + 12;
+    int badge_d = h - 20;
+    if (badge_d < 22) badge_d = 22;
+    if (badge_d > 34) badge_d = 34;
+    int badge_y = (h - badge_d) / 2;
+    uint32_t badge_col = power ? (pct >= 0 && app->sys.charging ? 0x30D158 : 0x8E8E93)
+                               : 0x0A84FF;
+    lv_obj_t *badge = ui_rect(r, pad, badge_y, badge_d, badge_d,
+                              LV_RADIUS_CIRCLE, badge_col);
+    lv_obj_set_style_bg_opa(badge, 235, 0);
+    lv_obj_set_style_border_width(badge, 0, 0);
+    ui_label_center(badge, sym, FONT_MD, 0xFFFFFFFF, 0, 0, badge_d, badge_d);
+    int title_x = pad + badge_d + 12;
     int chev_w = 14;
     int title_y = (h - 48) / 2;
     if (title_y < 6) title_y = 6;
     int sub_y = title_y + 24;
-    ui_label(r, sym, compact ? FONT_SM : FONT_MD, PAL.text,
-             pad, title_y, icon, icon + 4);
     ui_label(r, power ? "电源" : "音量", compact ? FONT_SM : FONT_MD, PAL.text,
              title_x, title_y, w - title_x - chev_w - pad, 22);
     ui_label(r, LV_SYMBOL_RIGHT, FONT_XS, selected ? PAL.accent2 : PAL.text,
