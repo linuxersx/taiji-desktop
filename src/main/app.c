@@ -8468,13 +8468,12 @@ void app_run(App *app)
                 last_ov_push = lv_tick_get();
                 app_control_overlay_update(app);
             }
-            if (lv_tick_get() - last_ov_frame > 80) {
-                last_ov_frame = lv_tick_get();
-                lv_timer_handler();
-                lv_refr_now(NULL);
-                ui_tick(app);
-                backend_present(&app->backend);
-            }
+            (void)last_ov_frame;
+            /* Do not repaint or upload the page while the overlay is up: the
+             * page's liquid-glass elements are presenter-composited, and
+             * re-uploading the frame underneath the overlay makes them blink
+             * out.  Input is still handled above and the overlay keeps its
+             * own 60 fps layer. */
             usleep(8000);
         } else if (!app->ui_suspended) {
             ui_modal_render_tick(app);
