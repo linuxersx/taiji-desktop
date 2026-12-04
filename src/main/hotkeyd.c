@@ -152,6 +152,9 @@ static bool device_roles(int fd, const char *name, bool *is_pad,
                bit_is_set(keybit, KEY_POWER) ||
                bit_is_set(keybit, BTN_TRIGGER_HAPPY1) ||
                bit_is_set(keybit, BTN_DPAD_UP) ||
+               bit_is_set(keybit, KEY_SYSRQ) ||
+               bit_is_set(keybit, KEY_RECORD) ||
+               bit_is_set(keybit, KEY_CAMERA) ||
                bit_is_set(absbit, ABS_HAT0Y);
     bool touchpad = false;
     if (name && (strcasestr(name, "touchpad") || strcasestr(name, "trackpad")))
@@ -211,7 +214,8 @@ static int find_pad_for(const Device *d)
 static bool is_share_code(const Device *d, int code)
 {
     if (d->is_touchpad) return code == BTN_LEFT;
-    if (code == KEY_RECORD) return true;
+    if (code == KEY_RECORD || code == KEY_SYSRQ || code == KEY_CAMERA)
+        return true;
     if (code != BTN_TRIGGER_HAPPY1) return false;
     /* Some xpad versions map the d-pad to HAPPY1..HAPPY4.  Only treat HAPPY1
      * as Share when the pad has a separate hat d-pad, or is a Switch pad. */
@@ -536,9 +540,24 @@ static void handle_event(const struct input_event *ev, const Device *d)
                 } else {
                     if (source_grabbed)
                         ioctl(d->fd, EVIOCGRAB, 0);
-                    fprintf(stderr,
-                            "[taiji-hotkeyd] share grab failed %s: %s\n",
-                            d->path, pad_fd < 0 ? "no paired pad" : strerror(errno));
+                    /* Capture key on a standalone device (e.g. SYSRQ on a
+                     * keyboard): keep the held state so any pad's d-pad can
+                     * still drive brightness. */
+                    if (pad_fd < 0) {
+                        g_share_held = true;
+                        g_share_down_at = now_ms();
+                        g_share_fn_used = false;
+                        g_share_source_fd = d->fd;
+                        g_share_source_grabbed = false;
+                        g_share_grab_fd = -1;
+                        fprintf(stderr,
+                                "[taiji-hotkeyd] capture held via %s (no pad grab)\n",
+                                d->path);
+                    } else {
+                        fprintf(stderr,
+                                "[taiji-hotkeyd] share grab failed %s: %s\n",
+                                d->path, strerror(errno));
+                    }
                 }
             }
         } else if (ev->value == 0 && g_share_held &&
@@ -570,7 +589,7 @@ static void handle_event(const struct input_event *ev, const Device *d)
 
     /* While the share key is held the paired pad is grabbed so the foreground
      * game does not also receive the d-pad presses. */
-    if (g_share_held && d->fd == g_share_grab_fd) {
+    if (g_share_held && (d->fd == g_share_grab_fd || d->is_pad)) {
         if (ev->code == BTN_DPAD_UP && ev->value == 1) {
             g_share_fn_used = true;
             trigger_brightness_request(BRIGHTNESS_STEP);

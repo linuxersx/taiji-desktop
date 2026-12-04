@@ -90,13 +90,16 @@ static int control_required_content_h(App *app, int cw, int base_content_h)
                modules_total + bright_h + 2 + card_y + 10;
     } else if (app->control_view == STATUS_VOLUME) {
         bool compact = base_card_h < 180;
-        lv_font_t *big = compact ? FONT_XL : FONT_XXL;
-        int h_big = ui_text_height(big);
+        int row_h = compact ? 30 : 34;
         const char *hint = !app->sysvol.available ? "系统音量不可用（需要 PipeWire / wpctl）" :
                            "拖动滑块 / 左右键调节";
         int hint_h = control_text_height(hint, FONT_XS, cw - 8);
-        int value_h = (compact ? 0 : 4) + h_big + 2 + h_big + 4;
-        need = value_h + 8 + 24 + 8 + hint_h + 8;
+        /* Count every volume row (master/output/apps/inputs); the old
+         * estimate only reserved two lines, so the input group was clipped. */
+        int rows = app_volume_rows(app, NULL, 0);
+        if (rows < 1) rows = 4;
+        int rows_h = rows * (row_h + 6) - 6 + 12;
+        need = header_h + 6 + rows_h + 8 + hint_h + 12;
     } else if (app->control_view == STATUS_CLOCK) {
         time_t now = time(NULL);
         struct tm tmv;

@@ -28,7 +28,10 @@ static int read_int_file(const char *path)
 
 static bool probe(void)
 {
-    if (g_probed) return g_dir[0] != '\0';
+    /* Only cache a successful probe.  At session start the sysfs backlight
+     * node can appear slightly after Taiji, and caching that first failure
+     * made every later brightness request (capture key + d-pad) do nothing. */
+    if (g_probed && g_dir[0]) return true;
     g_probed = true;
     const char *base = getenv("TAIJI_BACKLIGHT_DIR");
     if (!base || !*base) base = "/sys/class/backlight";

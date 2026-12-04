@@ -3422,7 +3422,7 @@ void ui_build_files(App *app)
 
     int header_y = toolbar_y + toolbar_h + 4;
     int list_y = header_y + ui_text_height(FONT_XS) + 6;
-    int list_h = L->footer_y - list_y - ui_unscale_y(4);
+    int list_h = L->footer_y - list_y - ui_unscale_y(12);
     if (list_h < 40) list_h = 40;
     int row_h = ui_clamp(L->h * 11 / 100, 40, 76);
     int gap_row = 3;

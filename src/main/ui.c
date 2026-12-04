@@ -2114,6 +2114,18 @@ void ui_build(App *app)
     ui_layout_update(app);
     int64_t p1 = lv_tick_get();
 
+    /* The overview is full-screen: the previous page's cached root must not
+     * stay visible under it, or its header/footer text bleeds through the
+     * overview background. */
+    if ((int)app->screen == SCREEN_OVERVIEW) {
+        for (int i = 0; i < PAGE_CACHE_SLOTS; i++) {
+            if (!g_page_cache[i].valid) continue;
+            lv_obj_t *r = g_page_cache[i].root;
+            if (r && lv_obj_is_valid(r))
+                lv_obj_add_flag(r, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
     lv_obj_t *root = lv_obj_create(scr);
     lv_obj_remove_style_all(root);
     lv_obj_set_pos(root, 0, 0);
