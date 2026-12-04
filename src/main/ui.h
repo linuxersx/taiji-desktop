@@ -324,6 +324,7 @@ void gallery_raise_overlays(void);
 /* SWAP_OUT of the overlay that is still on screen (called before a shelf tab
  * switch rebuilds it).  Returns false when there is nothing to animate. */
 void ui_build_overview(struct App *app);
+void ui_overview_cleanup(void);
 lv_obj_t *ui_overview_frame(struct App *app);
 void ui_build_overview_focus(struct App *app);
 void ui_overview_play_zoom(struct App *app);

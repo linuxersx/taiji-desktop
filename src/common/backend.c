@@ -1036,6 +1036,17 @@ void backend_request_full_redraw(Backend *b)
     b->needs_present = true;
 }
 
+/* Transparent screens never repaint their background, so widgets from the
+ * previous screen survive in the framebuffer and show through the new page.
+ * Clear it before a full page rebuild. */
+void backend_clear_frame(Backend *b)
+{
+    if (!b || !b->framebuffer || b->width <= 0 || b->height <= 0) return;
+    memset(b->framebuffer, 0,
+           (size_t)b->width * (size_t)b->height * sizeof(uint32_t));
+    backend_request_full_redraw(b);
+}
+
 void backend_present(Backend *b)
 {
     if (!b) return;

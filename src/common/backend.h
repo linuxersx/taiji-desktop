@@ -83,6 +83,7 @@ void backend_present(Backend *b);
 /* Force the next present to upload and redraw the entire overlay.  Used on
  * screen switches so no stale pixels from the previous page can survive. */
 void backend_request_full_redraw(Backend *b);
+void backend_clear_frame(Backend *b);
 void backend_set_focus_rect(Backend *b, int x, int y, int w, int h, int radius, bool on);
 void backend_shutdown(Backend *b);
 void backend_toggle_fullscreen(Backend *b);

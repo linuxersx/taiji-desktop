@@ -2159,6 +2159,8 @@ lv_obj_t *ui_overview_frame(App *app)
     }
     ROOT = app->ui.root;
     lv_obj_clean(ROOT);
+    /* transparent screen: stale widgets would otherwise show through */
+    backend_clear_frame(&app->backend);
     if (backdrop_compositor_wallpaper()) {
         lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
     } else {
@@ -2200,6 +2202,8 @@ lv_obj_t *ui_page_frame(App *app, const char *title)
 
     ROOT = app->ui.root;
     lv_obj_clean(ROOT);
+    /* transparent screen: stale widgets would otherwise show through */
+    backend_clear_frame(&app->backend);
     if (backdrop_compositor_wallpaper()) {
         lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
     } else {
@@ -2280,6 +2284,8 @@ void ui_build_glass_home(App *app)
      * framed page we came back from. */
     g_frame_title = NULL;
     lv_obj_clean(ROOT);
+    /* transparent screen: stale widgets would otherwise show through */
+    backend_clear_frame(&app->backend);
     /* Every sidebar item was just deleted; never let a stale pointer from the
      * previous build reach the focus frame. */
     g_side_focus_obj = NULL;

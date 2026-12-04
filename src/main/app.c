@@ -2796,6 +2796,10 @@ static void app_close_overview_finish(App *app, bool rebuild, bool restore_scale
             }
         }
     }
+    ui_overview_cleanup();
+    /* Transparent root: wipe every old widget so no overview chrome (title,
+     * footer pill, count) can survive into the returned page. */
+    if (app->ui.root) lv_obj_clean(app->ui.root);
     app->screen = app->overview_return_screen;
     app->status_on_bar = false;
     app->nav_on_bar = false;

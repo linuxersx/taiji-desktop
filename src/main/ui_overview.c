@@ -88,6 +88,7 @@ static bool g_overview_closing = false;
 /* Fullscreen screenshot overlay used for the summon transition: the captured
  * app frame is shown over the whole window and animated down into the focused
  * task card.  The real app window is never resized. */
+static lv_obj_t *g_overview_stage;
 static lv_obj_t *g_zoom_overlay;
 static lv_obj_t *g_zoom_card;
 static lv_obj_t *g_zoom_curtain;
@@ -745,6 +746,7 @@ void ui_build_overview(App *app)
         if (wall) lv_obj_move_background(wall);
     }
     lv_obj_t *stage = lv_obj_create(app->ui.root);
+    g_overview_stage = stage;
     lv_obj_remove_style_all(stage);
     lv_obj_set_pos(stage, 0, 0);
     lv_obj_set_size(stage, ui_scale_x(L->w), ui_scale_y(L->h));
@@ -925,6 +927,20 @@ void ui_build_overview(App *app)
 bool ui_overview_paging_active(void)
 {
     return g_overview_paging;
+}
+
+/* Explicitly tear the overview widgets down before returning to a page; the
+ * transparent screen can otherwise leave the card/footer as ghost widgets. */
+void ui_overview_cleanup(void)
+{
+    if (g_overview_stage && lv_obj_is_valid(g_overview_stage))
+        lv_obj_del(g_overview_stage);
+    g_overview_stage = NULL;
+    g_zoom_overlay = NULL;
+    g_zoom_card = NULL;
+    g_zoom_started = false;
+    g_zoom_curtain = NULL;
+    g_hold_curtain = NULL;
 }
 
 void ui_build_overview_focus(struct App *app)
