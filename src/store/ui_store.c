@@ -45,9 +45,12 @@ static int g_store_visible_rows;
 static int g_store_hero_block;
 static int g_store_scroll_y;
 static bool g_store_programmatic_scroll;
+static uint32_t g_store_scroll_ms;
+static bool g_store_icons_dirty;
 static void resolve_icon(App *app, StorePackage *p);
 static void rebuild_filter(App *app);
 static void store_refresh_start(App *app);
+static void store_refresh_visible_icons(App *app);
 static void store_task_start(App *app, int kind, int pkg_index);
 static void store_update_badge(App *app);
 
@@ -479,16 +482,19 @@ static void store_task_start(App *app, int kind, int pkg_index)
 
 void app_store_poll(App *app)
 {
-    if (g_icon_conv_done) {
+    if (g_icon_conv_done || app->store_icons_done) {
         g_icon_conv_done = false;
-        if (app->screen == SCREEN_STORE) app_rebuild(app);
-    }
-    if (app->store_icons_done) {
-        pthread_mutex_lock(&g_store_lock);
-        app->store_icons_done = false;
-        app->store_icons_building = false;
-        pthread_mutex_unlock(&g_store_lock);
-        if (app->screen == SCREEN_STORE) app_rebuild(app);
+        if (app->store_icons_done) {
+            pthread_mutex_lock(&g_store_lock);
+            app->store_icons_done = false;
+            app->store_icons_building = false;
+            pthread_mutex_unlock(&g_store_lock);
+            /* One refresh when the icon index is ready.  Per-icon conversions
+             * are deliberately not refreshed: rebuilding the row layer after
+             * each one flashed while the user was scrolling.  The next natural
+             * row rebuild picks up the converted paths. */
+            store_refresh_visible_icons(app);
+        }
     }
     if (app->store_refresh_done) {
         pthread_mutex_lock(&g_store_lock);
@@ -634,19 +640,6 @@ static int side_index_for_category(int category)
     for (int i = 0; i < STORE_SIDE_VIEWS; i++)
         if (side_views[i] == category) return i;
     return 0;
-}
-
-/* Preview the highlighted sidebar view immediately while browsing with the pad. */
-static void side_preview(App *app, int side_idx)
-{
-    if (side_idx < 0 || side_idx >= STORE_SIDE_VIEWS) return;
-    int category = side_views[side_idx];
-    if (app->store_category == category) return;
-    app->store_category = category;
-    app->store_focus = 0;
-    app->store_view_row = 0;
-    app->store_detail = false;
-    rebuild_filter(app);
 }
 
 typedef struct {
@@ -1089,6 +1082,12 @@ static void store_build_rows(int first_row, int last_row)
     }
 }
 
+static void store_scroll_activity(lv_event_t *e)
+{
+    (void)e;
+    g_store_scroll_ms = lv_tick_get();
+}
+
 static void store_scroll_settled(lv_event_t *e)
 {
     App *app = lv_event_get_user_data(e);
@@ -1131,7 +1130,37 @@ static void store_scroll_settled(lv_event_t *e)
     int last = top + g_store_visible_rows + STORE_SCROLL_BUFFER;
     if (first < 0) first = 0;
     if (last >= rows) last = rows - 1;
+    /* The buffer already covers +/-6 rows.  Recreating the row layer on every
+     * scroll settle made the store flash while the user scrolled; only do it
+     * when the visible window really leaves the current buffer, or when the
+     * background icon conversion changed something. */
+    if (first != g_store_win_first || last != g_store_win_last ||
+        g_store_icons_dirty) {
+        store_build_rows(first, last);
+        g_store_icons_dirty = false;
+    }
+}
+
+/* Background icon conversion used to call app_rebuild() for every single
+ * icon, which rebuilt the whole store page and flashed while scrolling.  Only
+ * refresh the visible row window, and defer that until the scroll has been
+ * idle for a moment. */
+static void store_refresh_visible_icons(App *app)
+{
+    if (!app || app->screen != SCREEN_STORE) return;
+    if (lv_tick_get() - g_store_scroll_ms < 350) {
+        g_store_icons_dirty = true;
+        return;
+    }
+    if (app->store_detail || app->store_settings || !g_store_rows_layer ||
+        g_store_row_step <= 0) {
+        app_rebuild(app);
+        return;
+    }
+    int first = g_store_win_first;
+    int last = g_store_win_last;
     store_build_rows(first, last);
+    g_store_icons_dirty = false;
 }
 
 static void store_search_btn_cb(lv_event_t *e)
@@ -1570,6 +1599,8 @@ void ui_build_store(App *app)
             if (rows_layer) store_build_rows(win_first, win_last);
             lv_obj_add_event_cb(viewport, store_scroll_settled,
                                 LV_EVENT_SCROLL_END, app);
+            lv_obj_add_event_cb(viewport, store_scroll_activity,
+                                LV_EVENT_SCROLL, app);
             lv_obj_update_layout(viewport);
             int scroll_y = 0;
             if (!(hero_h > 0 && app->store_focus == 0))
@@ -1995,9 +2026,19 @@ void input_store(App *app, InputAction action, const char *text)
         audio_play(SND_NAV);
         int first = app->store_first;
         if (app->store_on_sidebar) {
+            int old = app->store_side_focus;
             app->store_side_focus =
                 (app->store_side_focus + dir + STORE_SIDE_COUNT) % STORE_SIDE_COUNT;
-            side_preview(app, app->store_side_focus);
+            /* Moving through the category rail must not rebuild the whole
+             * store page (that was the occasional flash while scrolling the
+             * sidebar).  Move the ring; A applies the category. */
+            if (old >= 0 && old < 24 && g_side_rows[old])
+                ui_set_focus_ring(g_side_rows[old], false, 0);
+            if (app->store_side_focus >= 0 && app->store_side_focus < 24 &&
+                g_side_rows[app->store_side_focus])
+                ui_set_focus_ring(g_side_rows[app->store_side_focus], true,
+                                  PAL.accent);
+            return;
         } else if (app->store_filter_count > 0) {
             if (first && app->store_focus == 0) {
                 if (dir > 0) app->store_focus = first;

@@ -261,7 +261,7 @@ static void build_category_tabs(App *app, lv_obj_t *bar)
     UiLayout *L = &app->layout;
     int cats = apps_category_count();
     bool compact = ui_embedded_compact();
-    int gap = compact ? 6 : ui_clamp(L->w * 8 / 1000, 6, 14);
+    int gap = compact ? 3 : ui_clamp(L->w * 8 / 1000, 6, 14);
     int x = 0;
     lv_obj_t *focus_tab = NULL;
     lv_obj_t *selected_tab = NULL;
@@ -270,18 +270,20 @@ static void build_category_tabs(App *app, lv_obj_t *bar)
         const char *id = apps_category_id(i);
         bool selected = strcmp(app->app_cat, id) == 0;
         bool focused = app->app_on_categories && app->app_cat_focus == i;
-        /* Compact: one chip (the active category) plus the ZL/ZR paging
-         * controls. Rendering every label in a 300px-tall panel caused the
-         * overlapping text seen at 640x480. */
-        if (compact && !selected && !focused) continue;
+        /* Every category stays in the strip on every aspect ratio; the bar
+         * scrolls horizontally instead of dropping labels.  Compact panels
+         * simply use a smaller chip and tighter padding. */
         int count = category_count(app, id);
         char label[64];
         snprintf(label, sizeof(label), "%s %d", apps_category_label(i), count);
-        lv_font_t *cat_font = L->app_cat_h >= 60 ? FONT_MD : FONT_SM;
+        lv_font_t *cat_font = compact ? FONT_XS
+                                      : (L->app_cat_h >= 60 ? FONT_MD : FONT_SM);
         lv_point_t sz = {0, 0};
         lv_txt_get_size(&sz, label, cat_font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        int min_w = ui_clamp((int)(110.0f * (float)L->h / 1080.0f), 84, 170);
-        int tab_w = sz.x + 40;
+        int min_w = compact
+            ? ui_clamp((int)(70.0f * (float)L->h / 1080.0f), 48, 80)
+            : ui_clamp((int)(110.0f * (float)L->h / 1080.0f), 84, 170);
+        int tab_w = sz.x + (compact ? 16 : 40);
         if (tab_w < min_w) tab_w = min_w;
         /* Secondary menu options: one glass bar underneath, flat text on
          * top.  No per-chip glass boxes. */

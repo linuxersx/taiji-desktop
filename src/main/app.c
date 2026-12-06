@@ -591,6 +591,13 @@ void app_goto_screen(App *app, Screen screen)
         if (app->desk_platform < 0 ||
             app->desk_platform > app->library.platform_count)
             app->desk_platform = 0;
+        /* Entering Home starts in the content grid, not the sidebar.  The
+         * sidebar tier is entered with LEFT/B; inheriting desk_on_side from
+         * the previous page made the first D-pad press move the rail instead
+         * of the visible focus frame (and on an empty Home it moved nothing
+         * until B was pressed). */
+        app->desk_on_side = false;
+        app->menu_bar_focus = false;
     } else if (screen == SCREEN_APPS) {
         app->app_badge = false;
         app->apps_refresh_pending = false;
@@ -7715,6 +7722,8 @@ static void app_test_tokens(App *app, const char *tokens)
             else if (strcmp(tok, "tzpick") == 0)
                 app_open_choice(app, CHOICE_TIMEZONE, "选择时区");
             else if (strcmp(tok, "settings") == 0) app_goto_screen(app, SCREEN_SETTINGS);
+            else if (strcmp(tok, "apps") == 0) app_goto_screen(app, SCREEN_APPS);
+            else if (strcmp(tok, "store") == 0) app_goto_screen(app, SCREEN_STORE);
             else if (strcmp(tok, "favorites") == 0) app_goto_screen(app, SCREEN_FAVORITES);
             else if (strcmp(tok, "home") == 0) app_goto_screen(app, SCREEN_HOME);
         }

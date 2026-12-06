@@ -177,7 +177,12 @@ static size_t g_cjk_size;
 
 static bool load_cjk_data(void)
 {
-    static const char *paths[] = {
+    char env_path[512] = "";
+    const char *env = getenv("TAIJI_ASSETS");
+    if (env && *env)
+        snprintf(env_path, sizeof(env_path), "%s/fonts/TaijiCJK.ttf", env);
+    const char *paths[] = {
+        env_path[0] ? env_path : NULL,
         "/usr/share/taiji/assets/fonts/TaijiCJK.ttf",
         "/usr/local/share/taiji/assets/fonts/TaijiCJK.ttf",
         "assets/fonts/TaijiCJK.ttf",
@@ -305,11 +310,67 @@ static const struct zwlr_layer_surface_v1_listener layer_listener = {
     .closed = layer_closed,
 };
 
+/* Fallback output size.  The preferred source is output_live from the
+ * compositor; if that file is missing (stale compositor) read the wl_output
+ * mode so the panel can never fall back to a 1.0 scale on a small display. */
+static struct wl_output *g_out;
+static int g_out_mode_w, g_out_mode_h, g_out_transform = -1;
+
+static void out_geometry(void *d, struct wl_output *o, int32_t x, int32_t y,
+                         int32_t pw, int32_t ph, int32_t subpixel,
+                         const char *make, const char *model, int32_t transform)
+{
+    (void)d; (void)o; (void)x; (void)y; (void)pw; (void)ph;
+    (void)subpixel; (void)make; (void)model;
+    g_out_transform = transform;
+}
+
+static void out_mode(void *d, struct wl_output *o, uint32_t flags,
+                     int32_t w, int32_t h, int32_t refresh)
+{
+    (void)d; (void)o; (void)refresh;
+    if (flags & WL_OUTPUT_MODE_CURRENT) {
+        g_out_mode_w = w;
+        g_out_mode_h = h;
+    }
+}
+
+static void out_done(void *d, struct wl_output *o) { (void)d; (void)o; }
+static void out_scale(void *d, struct wl_output *o, int32_t f)
+{ (void)d; (void)o; (void)f; }
+
+static const struct wl_output_listener output_listener = {
+    .geometry = out_geometry,
+    .mode = out_mode,
+    .done = out_done,
+    .scale = out_scale,
+};
+
+static void output_fallback_size(int *w, int *h)
+{
+    if (!w || !h) return;
+    *w = 0; *h = 0;
+    if (g_out_mode_w <= 0 || g_out_mode_h <= 0) return;
+    *w = g_out_mode_w;
+    *h = g_out_mode_h;
+    if (g_out_transform == WL_OUTPUT_TRANSFORM_90 ||
+        g_out_transform == WL_OUTPUT_TRANSFORM_270 ||
+        g_out_transform == WL_OUTPUT_TRANSFORM_FLIPPED_90 ||
+        g_out_transform == WL_OUTPUT_TRANSFORM_FLIPPED_270) {
+        int t = *w;
+        *w = *h;
+        *h = t;
+    }
+}
+
 static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
                             const char *iface, uint32_t version)
 {
     (void)data; (void)version;
-    if (strcmp(iface, wl_compositor_interface.name) == 0)
+    if (strcmp(iface, wl_output_interface.name) == 0 && !g_out) {
+        g_out = wl_registry_bind(reg, name, &wl_output_interface, 2);
+        wl_output_add_listener(g_out, &output_listener, NULL);
+    } else if (strcmp(iface, wl_compositor_interface.name) == 0)
         g_comp = wl_registry_bind(reg, name, &wl_compositor_interface, 4);
     else if (strcmp(iface, wl_shm_interface.name) == 0)
         g_shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
@@ -1846,14 +1907,22 @@ static void compute_ui_scale(void)
                 fclose(f);
             }
         }
+        if (ow <= 200 || oh <= 200) {
+            output_fallback_size(&ow, &oh);
+            if (ow > 200 && oh > 200)
+                fprintf(stderr, "[control] output_live missing; wl_output %dx%d\n",
+                        ow, oh);
+        }
         if (ow > 200 && oh > 200) {
-            double sx = (double)ow * 0.50 / (double)CTRL_W;
-            double sy = (double)oh * 0.82 / (double)CTRL_H;
+            /* Fractions of the real output, never a fixed device resolution.
+             * The panel keeps its design proportions; size follows whatever
+             * panel is present (720p / 1080p / 1440p / 4K / 3:2 / 4:3). */
+            double sx = (double)ow * 0.60 / (double)CTRL_W;
+            double sy = (double)oh * 0.68 / (double)CTRL_H;
             sc = sx < sy ? sx : sy;
         }
     }
-    if (sc < 0.6) sc = 0.6;
-    if (sc > 1.6) sc = 1.6;
+    if (sc < 0.10) sc = 0.10;
     g_ui_scale = (float)sc;
     g_w = (int)lround((double)CTRL_W * sc);
     g_h = (int)lround((double)CTRL_H * sc);
@@ -1904,11 +1973,12 @@ static void build_ui(void)
                         colors[i], syms[i], sym_font(40));
 
         lv_obj_t *name = uik_label(c, names[i], g_font_name, uik.text,
-                                   88, 20, CTRL_CARD_W - 120, 42);
+                                   SC(88), SC(20), SC(CTRL_CARD_W - 120),
+                                   SC(42));
         (void)name;
 
         lv_obj_t *val = uik_label(c, "", g_font_small, uik.subtext,
-                                  88, 72, 196, 36);
+                                  SC(88), SC(72), SC(196), SC(36));
         g_values[i] = val;
 
         (void)uik_chevron(c, SC(CTRL_CARD_W - 48), SC(52), sym_font(16));
@@ -1964,6 +2034,9 @@ int main(void)
     if (!g_dpy) return 1;
     struct wl_registry *reg = wl_display_get_registry(g_dpy);
     wl_registry_add_listener(reg, &registry_listener, NULL);
+    wl_display_roundtrip(g_dpy);
+    /* Second roundtrip: wl_output was bound during the first one, so its
+     * geometry/mode events arrive here.  The centring fallback needs them. */
     wl_display_roundtrip(g_dpy);
     if (!g_comp || !g_shm || !g_shell) return 1;
     if (g_seat) {

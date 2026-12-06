@@ -877,8 +877,11 @@ void ui_layout_update(App *app)
     /* The app screen already has a top-bar tab; do not repeat a large title. */
     bool compact_page = (phys_h < 720);
     L->app_cat_y = L->content_y + (compact_page ? 8 : 14);
-    L->app_cat_h = ui_clamp((int)((float)phys_h * (compact_page ? 0.100f : 0.072f)),
-                            compact_page ? 32 : 40, 96);
+    /* The compact category strip was taller than the 16:9 one relative to
+     * the panel (64 px on a 640-high screen) and dominated the app page.
+     * Keep it proportional and slightly slimmer on short panels. */
+    L->app_cat_h = ui_clamp((int)((float)phys_h * (compact_page ? 0.075f : 0.072f)),
+                            compact_page ? 30 : 40, 96);
     /* The grid viewport starts at the category bar and its content is padded
      * down by the bar height, so scrolled icons slide *under* the floating
      * category chips instead of being clipped at a hard edge. */
@@ -899,9 +902,10 @@ void ui_layout_update(App *app)
     L->app_card_w = (L->app_grid_w - gap * (acols - 1)) / acols;
     /* Size the card so 2.45 rows fit the viewport: two complete rows and a
      * half-height third row are visible, which is the scroll hint. */
-    int app_pitch = (L->app_grid_h - gap * 2) * 100 / 245;
-    if (app_pitch < 70 + gap) app_pitch = 70 + gap;
-    L->app_card_h = app_pitch - gap;
+    /* Keep the same tile aspect on every panel.  Deriving the height from the
+     * available grid height made 3:2/4:3 tiles much taller than 16:9 ones and
+     * the app icons looked stretched inside them. */
+    L->app_card_h = L->app_card_w * 116 / 100;
     if (L->app_card_h < 64) L->app_card_h = 64;
 
     /* Settings */
@@ -1898,9 +1902,7 @@ void ui_embed_page(App *app, lv_obj_t *panel, void (*build)(App *app))
         E->app_grid_y = E->app_cat_y;
         E->app_grid_h = E->footer_y - E->app_grid_y - agap;
         if (E->app_grid_h < 60) E->app_grid_h = 60;
-        int app_pitch = (E->app_grid_h - agap * 2) * 100 / 245;
-        if (app_pitch < 70 + agap) app_pitch = 70 + agap;
-        E->app_card_h = app_pitch - agap;
+        E->app_card_h = E->app_card_w * 116 / 100;
         if (E->app_card_h < 64) E->app_card_h = 64;
         int ggap = ui_clamp(E->w * 10 / 1000, 4, 12);
         E->game_grid_h = E->footer_y - E->game_grid_y - ggap;
@@ -2021,6 +2023,10 @@ typedef struct {
 } PageCache;
 static PageCache g_page_cache[PAGE_CACHE_SLOTS];
 static lv_obj_t *g_cur_root;
+/* The setup wizard is not page-cached.  Remember its root so leaving setup
+ * can delete it instead of leaving the last wizard screen visible under the
+ * transparent home page. */
+static lv_obj_t *g_oobe_root;
 
 /* The page cache restores whole widget trees and overwrites g_focus_obj
  * with the cached page's target.  A page rebuild while a dialog is open
@@ -2285,6 +2291,21 @@ void ui_build(App *app)
         }
     }
 
+    /* The setup wizard rebuilds on every step.  Each build creates a fresh
+     * transparent root, so without dropping the previous one its labels stay
+     * visible under the new step.  Its root is not page-cached, so leaving
+     * setup must delete it explicitly; otherwise the final wizard screen keeps
+     * showing through the transparent home page. */
+    if (app->oobe) {
+        if (app->files_pick == FILES_PICK_NONE) {
+            lv_obj_clean(scr);
+            g_oobe_root = NULL;
+        }
+    } else if (g_oobe_root) {
+        if (lv_obj_is_valid(g_oobe_root)) lv_obj_del(g_oobe_root);
+        g_oobe_root = NULL;
+    }
+
     lv_obj_t *root = lv_obj_create(scr);
     lv_obj_remove_style_all(root);
     lv_obj_set_pos(root, 0, 0);
@@ -2294,6 +2315,7 @@ void ui_build(App *app)
     lv_obj_remove_flag(root, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_event_cb(root, ui_root_gesture, LV_EVENT_GESTURE, app);
     app->ui.root = root;
+    if (app->oobe) g_oobe_root = root;
     int64_t p2 = lv_tick_get();
 
     /* A full rebuild recreates every widget: drop cached OOBE clock labels so

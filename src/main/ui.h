@@ -327,6 +327,11 @@ void ui_draw_spinner_overlay(struct App *app, const char *title, const char *det
 void ui_build_glass_home(struct App *app);
 int ui_screen_side_index(int screen);
 lv_obj_t *ui_page_frame(struct App *app, const char *title);
+/* Shared page bootstrap: clears the frame buffer, rebuilds the baked
+ * wallpaper when size/theme changed and paints it under the page.  Home,
+ * framed pages, the overview and the setup wizard all use it so every glass
+ * surface samples the same material. */
+void ui_page_glass_backdrop(struct App *app);
 lv_obj_t *ui_glass_chip(lv_obj_t *parent, int x, int y, int w, int h, bool active);
 lv_obj_t *ui_glass_card(lv_obj_t *parent, int x, int y, int w, int h, int radius);
 void ui_embed_page(struct App *app, lv_obj_t *panel, void (*build)(struct App *app));

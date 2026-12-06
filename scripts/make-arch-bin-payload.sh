@@ -70,11 +70,23 @@ docker exec -w /work "$NAME" sh -c '
 docker cp "$NAME:/payload-stage/out/." "$PKGROOT" >/dev/null
 
 # Compositor binary is built separately (compositor/dist) and shipped in the
-# same payload as the UI/OSD.
+# same payload as the UI/OSD.  Rebuild it from source first: a stale dist
+# binary once missed the output_live publisher, which left the control centre
+# and dialogs unscaled on 3:2/4:3 panels.
+if docker inspect taiji-arch-build >/dev/null 2>&1; then
+  "$ROOT/compositor/scripts/build-in-container.sh"
+else
+  echo "warning: taiji-arch-build not found; using existing compositor/dist" >&2
+fi
 if [ -x "$ROOT/compositor/dist/taiji-compositor" ]; then
   mkdir -p "$PKGROOT/usr/bin"
   cp "$ROOT/compositor/dist/taiji-compositor" "$PKGROOT/usr/bin/taiji-compositor"
   chmod 755 "$PKGROOT/usr/bin/taiji-compositor"
+  if ! grep -a -q "output_live" "$PKGROOT/usr/bin/taiji-compositor"; then
+    echo "error: packaged compositor lacks the output_live publisher" >&2
+    echo "       (control centre / dialog scaling would fall back to 1.0)" >&2
+    exit 1
+  fi
 fi
 if [ -x "$ROOT/compositor/dist/taiji-compositor-ctl" ]; then
   mkdir -p "$PKGROOT/usr/bin"

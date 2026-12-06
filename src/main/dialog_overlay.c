@@ -71,7 +71,7 @@ static float g_ui_scale = 1.0f;
 static float g_built_scale;
 static inline int SC(int v) { return (int)lround((double)v * (double)g_ui_scale); }
 static size_t g_buf_cap;
-static int g_out_w = 1920, g_out_h = 1080;  /* compositor output */
+static int g_out_w = 0, g_out_h = 0;  /* compositor output */
 static int g_kb_offset;                     /* lift above the on-screen keyboard */
 static bool g_need_resize;    /* compositor reconfigured to a new size */
 static int g_layer_w, g_layer_h;
@@ -124,7 +124,12 @@ static uint32_t tick_cb(void) { return (uint32_t)now_ms(); }
 
 static bool load_cjk_data(void)
 {
-    static const char *paths[] = {
+    char env_path[512] = "";
+    const char *env = getenv("TAIJI_ASSETS");
+    if (env && *env)
+        snprintf(env_path, sizeof(env_path), "%s/fonts/TaijiCJK.ttf", env);
+    const char *paths[] = {
+        env_path[0] ? env_path : NULL,
         "/usr/share/taiji/assets/fonts/TaijiCJK.ttf",
         "/usr/local/share/taiji/assets/fonts/TaijiCJK.ttf",
         "assets/fonts/TaijiCJK.ttf",
@@ -249,12 +254,66 @@ static const struct zwlr_layer_surface_v1_listener layer_listener = {
     .closed = layer_closed,
 };
 
+/* Fallback output size for centring when output_live is unavailable. */
+static struct wl_output *g_out;
+static int g_out_mode_w, g_out_mode_h, g_out_transform = -1;
+
+static void out_geometry(void *d, struct wl_output *o, int32_t x, int32_t y,
+                         int32_t pw, int32_t ph, int32_t subpixel,
+                         const char *make, const char *model, int32_t transform)
+{
+    (void)d; (void)o; (void)x; (void)y; (void)pw; (void)ph;
+    (void)subpixel; (void)make; (void)model;
+    g_out_transform = transform;
+}
+
+static void out_mode(void *d, struct wl_output *o, uint32_t flags,
+                     int32_t w, int32_t h, int32_t refresh)
+{
+    (void)d; (void)o; (void)refresh;
+    if (flags & WL_OUTPUT_MODE_CURRENT) {
+        g_out_mode_w = w;
+        g_out_mode_h = h;
+    }
+}
+
+static void out_done(void *d, struct wl_output *o) { (void)d; (void)o; }
+static void out_scale(void *d, struct wl_output *o, int32_t f)
+{ (void)d; (void)o; (void)f; }
+
+static const struct wl_output_listener output_listener = {
+    .geometry = out_geometry,
+    .mode = out_mode,
+    .done = out_done,
+    .scale = out_scale,
+};
+
+static void output_fallback_size(int *w, int *h)
+{
+    if (!w || !h) return;
+    *w = 0; *h = 0;
+    if (g_out_mode_w <= 0 || g_out_mode_h <= 0) return;
+    *w = g_out_mode_w;
+    *h = g_out_mode_h;
+    if (g_out_transform == WL_OUTPUT_TRANSFORM_90 ||
+        g_out_transform == WL_OUTPUT_TRANSFORM_270 ||
+        g_out_transform == WL_OUTPUT_TRANSFORM_FLIPPED_90 ||
+        g_out_transform == WL_OUTPUT_TRANSFORM_FLIPPED_270) {
+        int t = *w;
+        *w = *h;
+        *h = t;
+    }
+}
+
 static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
                             const char *iface, uint32_t version)
 {
     (void)data;
     (void)version;
-    if (strcmp(iface, wl_compositor_interface.name) == 0)
+    if (strcmp(iface, wl_output_interface.name) == 0 && !g_out) {
+        g_out = wl_registry_bind(reg, name, &wl_output_interface, 2);
+        wl_output_add_listener(g_out, &output_listener, NULL);
+    } else if (strcmp(iface, wl_compositor_interface.name) == 0)
         g_comp = wl_registry_bind(reg, name, &wl_compositor_interface, 4);
     else if (strcmp(iface, wl_shm_interface.name) == 0)
         g_shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
@@ -289,8 +348,12 @@ static void layout_rows(void)
     int min_rh = (lh > vh ? lh : vh) + SC(24);
     if (rh < min_rh) rh = min_rh;
     int gap = SC(8);
-    int rw = g_list ? lv_obj_get_width(g_list) : g_w - 44;
-    if (rw < 10) rw = g_w - 44;
+    /* Derive the row width from the sheet, not lv_obj_get_width(g_list):
+     * on the first layout after a resize the list still reports its previous
+     * (larger) width, which pushed the right-hand value column outside the
+     * sheet and made descriptions disappear on small outputs. */
+    int rw = g_w - SC(44);
+    if (rw < 10) rw = (g_w > 54) ? g_w - 44 : g_w;
     for (int i = 0; i < g_row_count; i++) {
         lv_obj_t *r = g_rows[i];
         if (!r) continue;
@@ -321,8 +384,13 @@ static float dialog_scale_for(int sheet_w)
     } else {
         sc = (sheet_w > 200) ? (double)sheet_w / 998.0 : 1.0;
     }
-    if (sc < 0.8) sc = 0.8;
-    if (sc > 2.5) sc = 2.5;
+    /* The sheet width already comes from the resolution-independent app
+     * layout; do not pin it to a fixed minimum designed for 1080p. */
+    /* Readability floor for the smallest supported panel (640x480): below
+     * this the CJK hint text becomes too small to read.  The sheet itself
+     * still comes from the app layout, so this is a font floor, not a fixed
+     * device resolution. */
+    if (sc < 0.50) sc = 0.50;
     return (float)sc;
 }
 
@@ -954,6 +1022,9 @@ int main(void)
     struct wl_registry *reg = wl_display_get_registry(g_dpy);
     wl_registry_add_listener(reg, &registry_listener, NULL);
     wl_display_roundtrip(g_dpy);
+    /* Second roundtrip: wl_output was bound during the first one, so its
+     * geometry/mode events arrive here.  The centring fallback needs them. */
+    wl_display_roundtrip(g_dpy);
     if (!g_comp || !g_shm || !g_shell) return 1;
 
     {
@@ -971,6 +1042,16 @@ int main(void)
                 }
                 fclose(f);
             }
+        }
+    }
+    if (g_out_w <= 200 || g_out_h <= 200) {
+        int fw = 0, fh = 0;
+        output_fallback_size(&fw, &fh);
+        if (fw > 200 && fh > 200) {
+            g_out_w = fw;
+            g_out_h = fh;
+            fprintf(stderr, "[dialog] output_live missing; wl_output %dx%d\n",
+                    fw, fh);
         }
     }
     lv_init();

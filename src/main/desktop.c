@@ -229,12 +229,20 @@ static bool run_converter(const char *prog, const char *svg, const char *png)
     pid_t pid = fork();
     if (pid < 0) return false;
     if (pid == 0) {
+        /* Preserve the source aspect ratio: forcing -w 128 -h 128 stretched
+         * non-square app icons.  Pad to a square canvas instead so every icon
+         * keeps its proportions and still shares one cache format. */
         if (strcmp(prog, "rsvg-convert") == 0)
-            execlp(prog, prog, "-w", "128", "-h", "128", "-o", png, svg, (char *)NULL);
+            execlp(prog, prog, "-w", "128", "-h", "128", "-a",
+                   "-o", png, svg, (char *)NULL);
         else if (strcmp(prog, "magick") == 0)
-            execlp(prog, prog, "convert", "-background", "none", "-resize", "128x128", svg, png, (char *)NULL);
+            execlp(prog, prog, "convert", "-background", "none",
+                   "-resize", "128x128", "-gravity", "center",
+                   "-extent", "128x128", svg, png, (char *)NULL);
         else
-            execlp(prog, prog, "-background", "none", "-resize", "128x128", svg, png, (char *)NULL);
+            execlp(prog, prog, "-background", "none",
+                   "-resize", "128x128", "-gravity", "center",
+                   "-extent", "128x128", svg, png, (char *)NULL);
         _exit(127);
     }
     int status = 0;
@@ -268,7 +276,7 @@ static bool cache_icon_path(const char *src, const char *prefix,
 bool desktop_icon_cached_png(const char *icon, char *out, size_t out_size)
 {
     if (!icon || !*icon || !out || out_size == 0) return false;
-    return cache_icon_path(icon, "icon", out, out_size, false);
+    return cache_icon_path(icon, "icon2", out, out_size, false);
 }
 
 static bool cache_raster_icon(const char *src, const char *prefix,
@@ -305,7 +313,7 @@ static bool cache_raster_icon(const char *src, const char *prefix,
 static bool cache_svg_icon(const char *svg, char *out, size_t out_size)
 {
     if (!svg || !has_suffix_ci(svg, ".svg")) return false;
-    return cache_raster_icon(svg, "desktop", true, out, out_size);
+    return cache_raster_icon(svg, "desktop2", true, out, out_size);
 }
 
 bool desktop_icon_to_png(const char *icon, char *out, size_t out_size)
@@ -314,9 +322,9 @@ bool desktop_icon_to_png(const char *icon, char *out, size_t out_size)
     out[0] = '\0';
     if (!file_exists(icon)) return false;
     if (has_suffix_ci(icon, ".svg"))
-        return cache_raster_icon(icon, "icon", true, out, out_size);
+        return cache_raster_icon(icon, "icon2", true, out, out_size);
     if (has_suffix_ci(icon, ".xpm"))
-        return cache_raster_icon(icon, "icon", false, out, out_size);
+        return cache_raster_icon(icon, "icon2", false, out, out_size);
     snprintf(out, out_size, "%s", icon);
     return true;
 }

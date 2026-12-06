@@ -6,6 +6,10 @@
 #include "theme.h"
 #include "ui_glass_components.h"
 #include "ui.h"
+
+/* The setup runs over a bright wallpaper: keep every neutral label white so
+ * the copy stays readable instead of following a light theme's dark text. */
+#define OOBE_WHITE 0xFFFFFFFFu
 #include "util.h"
 
 #include <stdio.h>
@@ -145,10 +149,10 @@ static void oobe_welcome(App *app, lv_obj_t *parent, int x, int w, int y, int h)
         int xl = ui_text_height(FONT_XL);
         int xs = ui_text_height(FONT_XS);
         int cy = y;
-        ui_label_center(parent, "太极", FONT_XL, PAL.text, x, cy, w, xl);
+        ui_label_center(parent, "太极", FONT_XL, OOBE_WHITE, x, cy, w, xl);
         ui_label_center(parent, "TAIJI / NOVARETRO DESKTOP", FONT_XS,
-                        PAL.text3, x, cy + xl + 2, w, xs);
-        lv_obj_t *cl = ui_label_center(parent, line, FONT_XS, PAL.text2, x,
+                        OOBE_WHITE, x, cy + xl + 2, w, xs);
+        lv_obj_t *cl = ui_label_center(parent, line, FONT_XS, OOBE_WHITE, x,
                                        cy + xl + xs + 8, w, xs);
         lv_label_set_long_mode(cl, LV_LABEL_LONG_DOT);
         ui_label_center(parent, start, FONT_MD, PAL.accent2, x,
@@ -159,10 +163,10 @@ static void oobe_welcome(App *app, lv_obj_t *parent, int x, int w, int y, int h)
     int hero_h = ui_text_height(FONT_HERO);
     int cy = y + h / 2 - hero_h - 40;
     if (cy < y) cy = y;
-    ui_label_center(parent, "太极", FONT_HERO, PAL.text, x, cy, w, hero_h);
+    ui_label_center(parent, "太极", FONT_HERO, OOBE_WHITE, x, cy, w, hero_h);
     ui_label_center(parent, "TAIJI / NOVARETRO DESKTOP", FONT_SM,
-                    PAL.text3, x, cy + hero_h + 6, w, sm_h);
-    lv_obj_t *cl = ui_label_center(parent, line, FONT_SM, PAL.text2, x,
+                    OOBE_WHITE, x, cy + hero_h + 6, w, sm_h);
+    lv_obj_t *cl = ui_label_center(parent, line, FONT_SM, OOBE_WHITE, x,
                                    cy + hero_h + sm_h + 24, w, sm_h);
     lv_label_set_long_mode(cl, LV_LABEL_LONG_DOT);
     ui_label_center(parent, start, FONT_MD, PAL.accent2, x,
@@ -188,9 +192,9 @@ static void oobe_language(App *app, lv_obj_t *parent, int x, int w, int y, int h
         }
         int lg = ui_text_height(FONT_LG);
         int xs = ui_text_height(FONT_XS);
-        ui_label_center(card, names[i], FONT_LG, PAL.text,
+        ui_label_center(card, names[i], FONT_LG, OOBE_WHITE,
                         0, ch / 2 - lg - 2, cw, lg);
-        ui_label_center(card, subs[i], FONT_XS, PAL.text3,
+        ui_label_center(card, subs[i], FONT_XS, OOBE_WHITE,
                         0, ch / 2 + 6, cw, xs);
         oobe_clickable(app, card, i);
     }
@@ -204,7 +208,8 @@ static void oobe_timezone(App *app, lv_obj_t *parent, int x, int w, int y,
     bool compact = h < 200 || w < 420;
     int lw = compact ? w : (w - gap) * 56 / 100;
     int rw = compact ? 0 : w - lw - gap;
-    int date_h = ui_clamp(h * 12 / 100, 44, 58);
+    int date_h = 8 + xs + 2 + ui_text_height(FONT_SM) + 8;
+    if (date_h < 44) date_h = 44;
     int list_h = h - date_h - 10;
     if (list_h < 44) list_h = 44;
     int n = app_timezone_option_count(app);
@@ -229,7 +234,7 @@ static void oobe_timezone(App *app, lv_obj_t *parent, int x, int w, int y,
         if (sel) ui_report_focus_widget(row);
         int sh = ui_text_height(FONT_SM);
         lv_obj_t *lbl = ui_label(row, app_timezone_option_id(app, i), FONT_SM,
-                                  PAL.text2, 14,
+                                  OOBE_WHITE, 14,
                                   (rh - sh) / 2, lw - 50, sh);
         lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
         if (current) {
@@ -248,11 +253,11 @@ static void oobe_timezone(App *app, lv_obj_t *parent, int x, int w, int y,
     lv_obj_t *dc = ui_comp_card(parent, x, y + list_h + 10, lw, date_h, 12);
     lv_obj_add_flag(dc, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(dc, oobe_date_clicked, LV_EVENT_CLICKED, app);
-    ui_label(dc, tr("当前日期与时间"), FONT_XS, PAL.text3, 14, 8,
+    ui_label(dc, tr("当前日期与时间"), FONT_XS, OOBE_WHITE, 14, 8,
              lw * 55 / 100, xs);
     char datebuf[64];
     oobe_zone_time(NULL, "%Y-%m-%d  %H:%M", datebuf, sizeof(datebuf));
-    app->ui.oobe_date_label = ui_label(dc, datebuf, FONT_SM, PAL.text, 14,
+    app->ui.oobe_date_label = ui_label(dc, datebuf, FONT_SM, OOBE_WHITE, 14,
                                        8 + xs + 2, lw * 62 / 100,
                                        ui_text_height(FONT_SM));
     char adjust[64];
@@ -268,19 +273,19 @@ static void oobe_timezone(App *app, lv_obj_t *parent, int x, int w, int y,
     const char *tz = app_timezone_option_id(app, app->oobe_focus);
     snprintf(app->ui.oobe_big_zone, sizeof(app->ui.oobe_big_zone), "%s", tz);
     int xl = ui_text_height(FONT_XL);
-    ui_label(card, tr("所选时区"), FONT_XS, PAL.text3, 16, 12, rw - 32, xs);
+    ui_label(card, tr("所选时区"), FONT_XS, OOBE_WHITE, 16, 12, rw - 32, xs);
     char big[16], big_date[40];
     oobe_zone_time(tz, "%H:%M", big, sizeof(big));
     oobe_zone_time(tz, "%Y-%m-%d", big_date, sizeof(big_date));
-    app->ui.oobe_big_clock = ui_label(card, big, FONT_XL, PAL.text, 16,
+    app->ui.oobe_big_clock = ui_label(card, big, FONT_XL, OOBE_WHITE, 16,
                                       12 + xs + 2, rw - 32, xl);
-    app->ui.oobe_big_date = ui_label(card, big_date, FONT_XS, PAL.text3, 16,
+    app->ui.oobe_big_date = ui_label(card, big_date, FONT_XS, OOBE_WHITE, 16,
                                      12 + xs + xl + 4, rw - 32, xs);
     lv_obj_t *zl = ui_label(card, tz, FONT_XS, PAL.accent2, 16,
                             12 + xs + xl + xs + 6, rw - 32, xs);
     lv_label_set_long_mode(zl, LV_LABEL_LONG_DOT);
 
-    int head_h = ui_clamp(h * 40 / 100, 96, 150);
+    int head_h = 12 + xs + 2 + xl + 4 + xs + 6 + xs + 8;
     lv_obj_t *divider = ui_rect(card, 16, head_h - 8, rw - 32, 1, 0,
                                 PAL.border);
     lv_obj_set_style_bg_opa(divider, 180, 0);
@@ -294,7 +299,7 @@ static void oobe_timezone(App *app, lv_obj_t *parent, int x, int w, int y,
     app->ui.oobe_clock_count = 0;
     for (int i = 0; i < rows; i++) {
         int ry = head_h + i * wrh;
-        ui_label(card, tr(OOBE_WORLD_NAMES[i]), FONT_SM, PAL.text2, 16,
+        ui_label(card, tr(OOBE_WORLD_NAMES[i]), FONT_SM, OOBE_WHITE, 16,
                  ry + (wrh - sm) / 2, rw / 2, sm);
         char t[16];
         oobe_zone_time(OOBE_WORLD_ZONES[i], "%H:%M", t, sizeof(t));
@@ -364,12 +369,12 @@ static void oobe_theme(App *app, lv_obj_t *parent, int x, int w, int y, int h)
             int n = sep ? (int)(sep - full) : (int)strlen(full);
             snprintf(label, sizeof(label), "%.*s", n, full);
         }
-        lv_obj_t *name = ui_label_center(card, label, FONT_SM, PAL.text,
+        lv_obj_t *name = ui_label_center(card, label, FONT_SM, OOBE_WHITE,
                                          0, ch - title_h - sub_h - 10,
                                          cw, title_h);
         lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
         if (i == 0) {
-            ui_label_center(card, "19:00–07:00", FONT_XS, PAL.text3,
+            ui_label_center(card, "19:00–07:00", FONT_XS, OOBE_WHITE,
                             0, ch - sub_h - 6, cw, sub_h);
         } else {
             /* Do not assume preset #2 is the light one: derive it from the
@@ -378,7 +383,7 @@ static void oobe_theme(App *app, lv_obj_t *parent, int x, int w, int y, int h)
                        (int)((bg >> 8) & 0xFF) * 587 +
                        (int)(bg & 0xFF) * 114) / 1000;
             lv_obj_t *mode = ui_label_center(card, lum > 140 ? "浅色" : "深色",
-                                             FONT_XS, PAL.text3,
+                                             FONT_XS, OOBE_WHITE,
                                              0, ch - sub_h - 6, cw, sub_h);
             lv_label_set_long_mode(mode, LV_LABEL_LONG_DOT);
         }
@@ -390,9 +395,16 @@ static void oobe_choice_rows(App *app, lv_obj_t *parent, int x, int y, int w,
                              const char *t0, const char *s0,
                              const char *t1, const char *s1)
 {
-    int rh = ui_clamp(app->layout.h * 10 / 100, 40, 64);
+    /* Two text lines per option: the row must be taller than both lines plus
+     * padding, otherwise the subtitle is cut at the bottom.  Derive the
+     * height from the real font metrics so it scales with the UI scale. */
     int sm = ui_text_height(FONT_SM);
     int xs = ui_text_height(FONT_XS);
+    int inner = sm + 4 + xs;
+    int rh = inner + 20;
+    int min_rh = ui_clamp(app->layout.h * 10 / 100, 40, 64);
+    if (rh < min_rh) rh = min_rh;
+    int top = (rh - inner) / 2;
     for (int i = 0; i < 2; i++) {
         bool sel = app->oobe_focus == i;
         lv_obj_t *row = ui_comp_row(parent, x, y + i * (rh + 8), w, rh, 12);
@@ -400,33 +412,39 @@ static void oobe_choice_rows(App *app, lv_obj_t *parent, int x, int y, int w,
             ui_report_focus_widget(row);
             app->ui.oobe_focus_obj = row;
         }
-        lv_obj_t *tl = ui_label(row, i == 0 ? t0 : t1, FONT_SM, PAL.text2,
-                                16, rh / 2 - sm - 1, w - 32, sm);
+        lv_obj_t *tl = ui_label(row, i == 0 ? t0 : t1, FONT_SM, OOBE_WHITE,
+                                16, top, w - 32, sm);
         lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
-        lv_obj_t *sl = ui_label(row, i == 0 ? s0 : s1, FONT_XS, PAL.text3,
-                                16, rh / 2 + 4, w - 32, xs);
+        lv_obj_t *sl = ui_label(row, i == 0 ? s0 : s1, FONT_XS, OOBE_WHITE,
+                                16, top + sm + 4, w - 32, xs);
         lv_label_set_long_mode(sl, LV_LABEL_LONG_DOT);
         oobe_clickable(app, row, i);
     }
 }
 
-static void oobe_status_card(App *app, lv_obj_t *parent, int x, int y, int w,
-                             const char *title, const char *value,
-                             const char *sub)
+static int oobe_status_card(App *app, lv_obj_t *parent, int x, int y, int w,
+                            const char *title, const char *value,
+                            const char *sub)
 {
-    int ch = ui_clamp(app->layout.h * 14 / 100, 62, 96);
-    lv_obj_t *card = ui_comp_card(parent, x, y, w, ch, 14);
+    (void)app;
     int xs = ui_text_height(FONT_XS);
     int sm = ui_text_height(FONT_SM);
-    ui_label(card, title, FONT_XS, PAL.text3, 16, 12, w - 32, xs);
-    lv_obj_t *v = ui_label(card, value, FONT_SM, PAL.text, 16, 12 + xs + 6,
+    /* Title + value + optional sub line, with the same padding rhythm.  The
+     * previous fixed 62..96 px card cut the third line on small layouts. */
+    int ch = 12 + xs + 6 + sm;
+    if (sub && *sub) ch += 10 + xs;
+    ch += 12;
+    lv_obj_t *card = ui_comp_card(parent, x, y, w, ch, 14);
+    ui_label(card, title, FONT_XS, OOBE_WHITE, 16, 12, w - 32, xs);
+    lv_obj_t *v = ui_label(card, value, FONT_SM, OOBE_WHITE, 16, 12 + xs + 6,
                            w - 32, sm);
     lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
     if (sub && *sub) {
-        lv_obj_t *sl = ui_label(card, sub, FONT_XS, PAL.text3, 16,
-                                12 + xs + sm + 10, w - 32, xs);
+        lv_obj_t *sl = ui_label(card, sub, FONT_XS, OOBE_WHITE, 16,
+                                12 + xs + 6 + sm + 10, w - 32, xs);
         lv_label_set_long_mode(sl, LV_LABEL_LONG_DOT);
     }
+    return ch;
 }
 
 static void oobe_network(App *app, lv_obj_t *parent, int x, int w, int y, int h)
@@ -441,13 +459,14 @@ static void oobe_network(App *app, lv_obj_t *parent, int x, int w, int y, int h)
         snprintf(status, sizeof(status), "%s", "未连接");
     char sub[192];
     if (app->wifi.current_ssid[0])
-        snprintf(sub, sizeof(sub), "已连接 · 蓝牙%s",
+        snprintf(sub, sizeof(sub), "已连接，蓝牙%s",
                  app->bt.enabled ? "已开启" : "已关闭");
     else
-        snprintf(sub, sizeof(sub), "连接后才能使用应用商店 · 蓝牙%s",
+        snprintf(sub, sizeof(sub), "连接后才能使用应用商店，蓝牙%s",
                  app->bt.enabled ? "已开启" : "已关闭");
-    oobe_status_card(app, parent, x, y, w, "当前网络与蓝牙", status, sub);
-    int cy = y + ui_clamp(app->layout.h * 14 / 100, 62, 96) + 14;
+    int card_h = oobe_status_card(app, parent, x, y, w, "当前网络与蓝牙",
+                                  status, sub);
+    int cy = y + card_h + 14;
     oobe_choice_rows(app, parent, x, cy, w,
                      "打开网络与蓝牙设置", "扫描并连接 Wi-Fi / 蓝牙设备",
                      "下一步", "稍后也可以在控制中心连接");
@@ -456,11 +475,11 @@ static void oobe_network(App *app, lv_obj_t *parent, int x, int w, int y, int h)
 static void oobe_games(App *app, lv_obj_t *parent, int x, int w, int y, int h)
 {
     (void)h;
-    oobe_status_card(app, parent, x, y, w, "游戏目录",
-                     app->oobe_rom[0] ? app->oobe_rom : "未选择",
-                     app->oobe_rom[0] ? "完成后会扫描这个目录" :
-                     "选择存放 ROM 的文件夹");
-    int cy = y + ui_clamp(app->layout.h * 14 / 100, 62, 96) + 14;
+    int card_h = oobe_status_card(app, parent, x, y, w, "游戏目录",
+                                  app->oobe_rom[0] ? app->oobe_rom : "未选择",
+                                  app->oobe_rom[0] ? "完成后会扫描这个目录" :
+                                  "选择存放 ROM 的文件夹");
+    int cy = y + card_h + 14;
     char sub0[128];
     ui_button_hint(app, sub0, sizeof(sub0), tr("输入路径，或按 {Y} 浏览选择"));
     oobe_choice_rows(app, parent, x, cy, w,
@@ -494,7 +513,7 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
     int block_y = y + (h > block_h ? (h - block_h) / 2 : 0);
     if (block_y < y) block_y = y;
 
-    lv_obj_t *rl = ui_label(parent, recap, FONT_XS, PAL.text3,
+    lv_obj_t *rl = ui_label(parent, recap, FONT_XS, OOBE_WHITE,
                             bx, block_y, block_w, xs);
     lv_label_set_long_mode(rl, LV_LABEL_LONG_DOT);
 
@@ -524,7 +543,7 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
             ui_report_focus_widget(row);
             app->ui.oobe_focus_obj = row;
         }
-        ui_label(row, titles[i], FONT_SM, PAL.text2,
+        ui_label(row, titles[i], FONT_SM, OOBE_WHITE,
                  14, (rh - sm) / 2, lw * 52 / 100, sm);
         lv_obj_t *v = ui_label(row, values[i], FONT_SM, PAL.accent2,
                                lw * 48 / 100, (rh - sm) / 2,
@@ -557,17 +576,17 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
         tr("完成后保存所有设置并进入太极。") : tr(desc_keys[app->oobe_focus]);
     const char *val = app->oobe_focus == 4 ? NULL : values[app->oobe_focus];
 
-    ui_label(card, tr("说明"), FONT_XS, PAL.text3, 16, 14, rw - 32, xs);
+    ui_label(card, tr("说明"), FONT_XS, OOBE_WHITE, 16, 14, rw - 32, xs);
     int lg = ui_text_height(FONT_LG);
-    lv_obj_t *tl = ui_label(card, ttl, FONT_LG, PAL.text, 16, 14 + xs + 4,
+    lv_obj_t *tl = ui_label(card, ttl, FONT_LG, OOBE_WHITE, 16, 14 + xs + 4,
                             rw - 32, lg);
     lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
-    lv_obj_t *dl = ui_label(card, desc, FONT_SM, PAL.text2, 16,
+    lv_obj_t *dl = ui_label(card, desc, FONT_SM, OOBE_WHITE, 16,
                             14 + xs + lg + 14, rw - 32,
                             ui_text_height(FONT_SM) * 3);
     lv_label_set_long_mode(dl, LV_LABEL_LONG_WRAP);
     if (val) {
-        ui_label(card, tr("当前值"), FONT_XS, PAL.text3, 16,
+        ui_label(card, tr("当前值"), FONT_XS, OOBE_WHITE, 16,
                  14 + xs + lg + 14 + ui_text_height(FONT_SM) * 3 + 14,
                  rw - 32, xs);
         lv_obj_t *vl = ui_label(card, val, FONT_MD, PAL.accent2, 16,
@@ -580,6 +599,10 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
 void ui_build_oobe(App *app)
 {
     UiLayout *L = &app->layout;
+    /* Use the same page bootstrap as the rest of the UI: the glass cards
+     * sample the shared baked wallpaper instead of falling back to a flat
+     * solid fill. */
+    ui_page_glass_backdrop(app);
     ui_screen_background(app, NULL, PAL.accent);
     if (!app->oobe) return;
 
@@ -638,9 +661,9 @@ void ui_build_oobe(App *app)
     int title_y = top + dot + 10;
     int title_h = ui_text_height(FONT_XL);
     int sub_h = ui_text_height(FONT_XS);
-    ui_label_center(app->ui.root, titles[app->oobe_step], FONT_XL, PAL.text,
+    ui_label_center(app->ui.root, titles[app->oobe_step], FONT_XL, OOBE_WHITE,
                     0, title_y, L->w, title_h);
-    ui_label_center(app->ui.root, subs[app->oobe_step], FONT_XS, PAL.text3,
+    ui_label_center(app->ui.root, subs[app->oobe_step], FONT_XS, OOBE_WHITE,
                     0, title_y + title_h + 2, L->w, sub_h);
 
     int content_y = title_y + title_h + sub_h + 16;
@@ -703,8 +726,12 @@ void ui_build_oobe(App *app)
     if (app->ui.oobe_focus_obj)
         ui_scroll_into_view(app->ui.oobe_focus_obj, false);
 
-    char hint[256];
-    ui_button_hint(app, hint, sizeof(hint), tr(oobe_step_hint(app)));
-    ui_label_center(app->ui.root, hint, FONT_XS, PAL.text3,
-                    0, bottom - 18, L->w, ui_text_height(FONT_XS));
+    /* Welcome already shows a large "press A" action in the centre; the
+     * bottom duplicate just adds noise. */
+    if (app->oobe_step != OOBE_STEP_WELCOME) {
+        char hint[256];
+        ui_button_hint(app, hint, sizeof(hint), tr(oobe_step_hint(app)));
+        ui_label_center(app->ui.root, hint, FONT_XS, OOBE_WHITE,
+                        0, bottom - 18, L->w, ui_text_height(FONT_XS));
+    }
 }

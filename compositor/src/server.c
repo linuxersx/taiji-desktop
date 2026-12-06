@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <wayland-server-core.h>
+#include <wlr/backend/headless.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_fractional_scale_v1.h>
@@ -346,8 +347,19 @@ bool taiji_server_init(struct taiji_server *server,
 	 * compositor), WLR_BACKENDS=headless for smoke tests, and the default
 	 * DRM/libinput path when run from a seat in phase 2.
 	 */
-	server->backend = wlr_backend_autocreate(
-		wl_display_get_event_loop(server->wl_display), NULL);
+	const char *backend_env = getenv("WLR_BACKENDS");
+	bool headless_test = backend_env != NULL &&
+		strstr(backend_env, "headless") != NULL;
+	if (headless_test) {
+		/* Create the headless backend directly so the test harness can pick
+		 * an arbitrary output resolution; autocreate would hide it inside a
+		 * multi-backend and always use 1280x720. */
+		server->backend = wlr_headless_backend_create(
+			wl_display_get_event_loop(server->wl_display));
+	} else {
+		server->backend = wlr_backend_autocreate(
+			wl_display_get_event_loop(server->wl_display), NULL);
+	}
 	if (server->backend == NULL) {
 		wlr_log(WLR_ERROR,
 			"failed to create backend (set WLR_BACKENDS=wayland to run nested)");
@@ -443,6 +455,19 @@ bool taiji_server_init(struct taiji_server *server,
 
 	taiji_input_init(server);
 	taiji_output_init(server);
+	/* Headless tests need arbitrary output sizes; wlr-randr cannot set a
+	 * custom mode because this compositor does not expose output-management.
+	 * The harness sets WLR_HEADLESS_OUTPUTS=0 and TAIJI_OUTPUT_MODE=WxH. */
+	if (headless_test) {
+		const char *mode_env = getenv("TAIJI_OUTPUT_MODE");
+		int mw = 1280, mh = 720;
+		if (mode_env != NULL)
+			sscanf(mode_env, "%dx%d", &mw, &mh);
+		if (mw < 320) mw = 320;
+		if (mh < 240) mh = 240;
+		wlr_log(WLR_INFO, "headless output %dx%d", mw, mh);
+		wlr_headless_add_output(server->backend, mw, mh);
+	}
 	taiji_xwayland_init(server);
 	taiji_xwayland_setup_seat(server);
 

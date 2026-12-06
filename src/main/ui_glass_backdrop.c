@@ -1064,6 +1064,16 @@ void backdrop_push_glass(void)
         q[i] = q[j];
         q[j] = t;
     }
+    if (getenv("TAIJI_GLASS_DEBUG") && n > 0) {
+        int modal = 0;
+        for (int i = 0; i < n; i++) if (q[i].modal) modal++;
+        static int last_n = -1, last_modal = -1;
+        if (n != last_n || modal != last_modal) {
+            last_n = n;
+            last_modal = modal;
+            fprintf(stderr, "[glass] presenter quads=%d modal=%d\n", n, modal);
+        }
+    }
     present_set_glass(q, n);
 }
 

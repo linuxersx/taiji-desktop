@@ -21,10 +21,10 @@ static int resolve_transform(struct taiji_server *server,
 
 /* Publish the panel refresh (mHz) for the layer clients: their "auto" frame
  * pacing follows the real output instead of assuming 120 Hz. */
-static int g_refresh_published_mhz;
+static int g_refresh_published_mhz = -1;
 
 static void publish_output_refresh(struct wlr_output *output) {
-	if (output == NULL || output->refresh <= 0) {
+	if (output == NULL) {
 		return;
 	}
 	if (output->refresh == g_refresh_published_mhz) {

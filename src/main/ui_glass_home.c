@@ -291,11 +291,14 @@ static void compute_layout(void)
      * stay the physical panel size, so the layout reflows into fewer columns
      * instead of the zoom being cancelled by a shrunken logical surface. */
 #define Z(v) clamp_i((int)lroundf((float)(v) * zoom), 1, 100000)
-    float base_sc = fmaxf((float)H / 1080.0f, 0.60f);
+    float base_sc = fmaxf((float)H / 1080.0f, 0.25f);
     float sc = base_sc * zoom;
 
-    COMPACT = (H < (ts->responsive.compact_below_h > 0
-                        ? ts->responsive.compact_below_h : 720));
+    /* Content must not change with the display aspect ratio or size: the
+     * same title, labelled sidebar, status readouts and chips are shown on
+     * 4:3, 3:2 and 16:9 panels; only their pixel sizes adapt.  Keep the
+     * structural layout on one path and scale the metrics below instead. */
+    COMPACT = false;
     if (W < ts->responsive.min_width) W = ts->responsive.min_width;
     if (H < ts->responsive.min_height) H = ts->responsive.min_height;
 
@@ -687,12 +690,18 @@ static void on_chip_clicked(lv_event_t *e)
 static void rect_defaults(void)
 {
     int gap = clamp_i(L.pad / 2, 4, 24);
+    bool boost_status = (W >= 900 && H < 800);
     int title_w = text_width_ls("TAIJI GAME DESKTOP", F_LG,
                                 px(theme_style()->type.title_tracking * FS)) +
                   px(10.0f);
     if (title_w < (int)((float)W * 0.18f)) title_w = (int)((float)W * 0.18f);
-    if (title_w > (int)((float)W * 0.34f)) title_w = (int)((float)W * 0.34f);
-    int status_w = (int)((float)W * 0.27f);
+    float title_cap = boost_status ? 0.30f : 0.34f;
+    if (title_w > (int)((float)W * title_cap))
+        title_w = (int)((float)W * title_cap);
+    /* Wide enough for the complete readout (clock, Wi-Fi, Bluetooth, volume
+     * and battery percentages) on 4:3 / 3:2 panels; the search slot yields
+     * the space.  Content is identical across aspect ratios. */
+    int status_w = (int)((float)W * (boost_status ? 0.42f : 0.34f));
     R_def_title = (Rect){L.pad, L.header_y, title_w, L.header_h, false};
     R_def_search = (Rect){L.pad + title_w + gap, L.header_y,
                           W - L.pad - status_w - gap - (L.pad + title_w + gap),
@@ -848,7 +857,7 @@ static void compute_cards(void)
         if (zoom > 2.0f) zoom = 2.0f;
     }
 #define CZ(v) clamp_i((int)lroundf((float)(v) * zoom), 1, 100000)
-    float base_sc = fmaxf((float)H / 1080.0f, 0.60f);
+    float base_sc = fmaxf((float)H / 1080.0f, 0.25f);
     int gap = CZ(clamp_i(ts->shape.gap * (int)lroundf(base_sc * 100.0f) / 100, 4, 28));
     int min_card = CZ(clamp_i((int)(ts->shape.min_card_px * base_sc), 56, 220));
     int grid_w = L.main_w > 64 ? L.main_w : 64;
@@ -926,7 +935,7 @@ static void compute_sidebar_items(void)
         int pad = px((float)L.side_h * 0.06f);
         L.item_first_y = L.side_top + pad;
 
-        float base_sc = fmaxf((float)H / 1080.0f, 0.60f);
+        float base_sc = fmaxf((float)H / 1080.0f, 0.25f);
         int pad0 = clamp_i((int)lroundf(sh->pad * base_sc),
                            COMPACT ? 6 : 10, 72);
         int header0 = clamp_i(px(H * 0.0760f), COMPACT ? 28 : 34, 84);
@@ -1030,6 +1039,27 @@ static void resolve_components(void)
         if (!r || free_r.w <= 0 || free_r.h <= 0) continue;
         *r = free_r;
         blocked[nb++] = free_r;
+    }
+
+    /* Keep every status readout (clock, Wi-Fi, Bluetooth, volume %, battery
+     * %) whatever the aspect ratio.  Narrow 3:2/4:3 panels used to hide the
+     * percentages because the theme's status slot was sized for 16:9; give
+     * the cluster a minimum width and take it from the search slot instead. */
+    if (!R_status.hidden) {
+        int gap = clamp_i(L.pad / 2, 4, 24);
+        int status_min = (int)((float)W *
+            ((W >= 900 && H < 800) ? 0.42f : 0.34f));
+        if (status_min > W / 2) status_min = W / 2;
+        if (R_status.w < status_min) {
+            int new_x = W - (int)L.pad - status_min;
+            if (new_x < 0) new_x = 0;
+            R_status.x = new_x;
+            R_status.w = status_min;
+            if (!R_search.hidden && R_search.x + R_search.w > new_x - gap) {
+                R_search.w = new_x - gap - R_search.x;
+                if (R_search.w < 80) R_search.w = 80;
+            }
+        }
     }
 
     if (any_overlap(COMPACT ? "compact slots" : "slots")) {
@@ -1611,9 +1641,10 @@ static void build_title(Rect r)
     int title_ls = px(ts->type.title_tracking * FS);
     const char *title = (g_frame_title && *g_frame_title) ? g_frame_title
                                                           : "TAIJI GAME DESKTOP";
-    const lv_font_t *font = F_LG;
+    bool compact = (H < 800);
+    const lv_font_t *font = compact ? F_MD : F_LG;
     int tw = text_width_ls(title, font, title_ls);
-    if (tw > r.w) { font = F_MD; tw = text_width_ls(title, font, title_ls); }
+    if (tw > r.w) { font = compact ? F_SM : F_MD; tw = text_width_ls(title, font, title_ls); }
     if (tw > r.w) { font = F_SM; tw = text_width_ls(title, font, title_ls); }
     int x = r.x, w = tw < r.w ? tw : r.w;
     if (r.anchor == SLOT_ANCHOR_CENTER) x = r.x + (r.w - w) / 2;
@@ -1697,22 +1728,31 @@ static void build_status(Rect r)
 
     /* Status glyphs sit next to a full-height clock label; keep them at a
      * similar optical size (and let them grow with the UI zoom). */
+    bool boost_status = (W >= 900 && H < 800);
     int icon_sz = clamp_i((int)lroundf((float)px(H * 0.040f) * FS), 20, 78);
+    if (boost_status) icon_sz = clamp_i(icon_sz * 5 / 4, 25, 100);
     int gi = clamp_i(px(W * 0.0060f), 2, 10);
     int gg = clamp_i(px(W * 0.0180f), 4, 22);
-    int tw_clock = text_width(ROOT, "88:88", F_HDR) + 2;
-    /* Narrow panels keep the battery glyph but drop the percentage so the
-     * clock + connectivity icons still fit inside the status rect. */
-    bool show_batt_pct = r.w >= 260;
-    int tw_batt = show_batt_pct ? text_width(ROOT, batt_s, F_HDR) + 2 : 0;
+    /* The readout font shrinks before any item is removed: 4:3/3:2 panels
+     * must show exactly the same clock, icons and percentages as 16:9. */
+    lv_font_t *sf = boost_status ? FONT_MD : F_HDR;
+    int tw_clock, tw_batt, tw_vol;
+    bool show_batt_pct = true;
+    bool show_vol_pct = true;
     int iw = icon_sz + 2;
     /* Status icon scale rule: Wi-Fi / Bluetooth / volume all use icon_sz;
      * battery is the same baseline plus 16.  Scale the whole cluster only by
      * changing icon_sz so their relative sizes stay stable. */
     int batt_sz = icon_sz + 16;
     int batt_iw = batt_sz + 2;
-    int tw_vol = text_width(ROOT, "100%", F_HDR) + 2;
-    int vol_w = iw + gi + tw_vol;
+    int vol_w;
+#define ST_MEASURE() do { \
+        tw_clock = text_width(ROOT, "88:88", sf) + 2; \
+        tw_batt = show_batt_pct ? text_width(ROOT, batt_s, sf) + 2 : 0; \
+        tw_vol = text_width(ROOT, "100%", sf) + 2; \
+        vol_w = iw + (show_vol_pct ? gi + tw_vol : 0); \
+    } while (0)
+    ST_MEASURE();
     const ComponentStyle *cs = &theme_style()->comp;
 
     /* Shrink the gaps until clock + Wi-Fi + Bluetooth + volume + battery fit. */
@@ -1722,12 +1762,46 @@ static void build_status(Rect r)
     (cs->status_battery ? (((cs->status_clock || cs->status_wifi || cs->status_volume) ? gg : 0) + \
                            batt_iw + (show_batt_pct ? gi + tw_batt : 0)) : 0))
     int need = ST_NEED();
+    if (need > r.w && FONT_SM) {
+        sf = FONT_SM;
+        ST_MEASURE();
+        need = ST_NEED();
+    }
+    if (need > r.w && FONT_XS) {
+        sf = FONT_XS;
+        ST_MEASURE();
+        need = ST_NEED();
+    }
     while (need > r.w && gg > 3) {
         gg--;
         need = ST_NEED();
     }
     while (need > r.w && gi > 1) {
         gi--;
+        need = ST_NEED();
+    }
+    /* The cluster is right-anchored and clipped by its slot.  On a narrow
+     * 3:2 panel (960 px) the fixed icon size made it wider than the slot and
+     * cut the first clock digit ("0:19" instead of "20:19").  Shrink the
+     * glyphs a little before dropping any readout. */
+    while (need > r.w && icon_sz > 20) {
+        icon_sz -= 2;
+        iw = icon_sz + 2;
+        batt_sz = icon_sz + 16;
+        batt_iw = batt_sz + 2;
+        vol_w = iw + (show_vol_pct ? gi + tw_vol : 0);
+        need = ST_NEED();
+    }
+    if (need > r.w) {
+        /* Last resort: keep clock + all icons, drop the redundant percentages
+         * (battery % is already gated by the slot width). */
+        show_vol_pct = false;
+        vol_w = iw;
+        need = ST_NEED();
+    }
+    if (need > r.w) {
+        show_batt_pct = false;
+        tw_batt = 0;
         need = ST_NEED();
     }
 #undef ST_NEED
@@ -1754,7 +1828,7 @@ static void build_status(Rect r)
     int stl = backdrop_luma_at(r.x, r.y, r.w, r.h, true);
     g_st_luma = stl;
     if (cs->status_clock) {
-        lv_obj_t *w = status_text(st, clock_s, F_HDR, stl);
+        lv_obj_t *w = status_text(st, clock_s, sf, stl);
         status_add(g_app, w, STATUS_CLOCK);
         g_st_clock = lv_obj_get_child(w, -1);
     }
@@ -1782,16 +1856,20 @@ static void build_status(Rect r)
         lv_obj_remove_flag(vw, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
         status_icon(vw, icon_sz, ICON_SPEAKER, stl, &g_st_volume_icon, NULL);
         LabelStyle vst = style_for_luma(stl);
-        int vline = lv_font_get_line_height(F_HDR);
+        int vline = lv_font_get_line_height(sf);
         int vy = (L.header_h - vline) / 2;
-        if (vst.shadow) {
-            label_raw(vw, vol_s, F_HDR, vst.sh_color, vst.sh_opa,
-                      iw + gi, vy + px(1.0f * FS), tw_vol, vline,
-                      LV_TEXT_ALIGN_LEFT, 0);
+        if (show_vol_pct) {
+            if (vst.shadow) {
+                label_raw(vw, vol_s, sf, vst.sh_color, vst.sh_opa,
+                          iw + gi, vy + px(1.0f * FS), tw_vol, vline,
+                          LV_TEXT_ALIGN_LEFT, 0);
+            }
+            g_st_volume_label = label_raw(vw, vol_s, sf, vst.color, 255,
+                                          iw + gi, vy, tw_vol, vline,
+                                          LV_TEXT_ALIGN_LEFT, 0);
+        } else {
+            g_st_volume_label = NULL;
         }
-        g_st_volume_label = label_raw(vw, vol_s, F_HDR, vst.color, 255,
-                                      iw + gi, vy, tw_vol, vline,
-                                      LV_TEXT_ALIGN_LEFT, 0);
         status_add(g_app, vw, STATUS_VOLUME);
     }
     if (cs->status_battery) {
@@ -1802,7 +1880,7 @@ static void build_status(Rect r)
         status_add(g_app, w, STATUS_BATTERY);
         if (show_batt_pct) {
             hspacer(st, gi);
-            lv_obj_t *bw = status_text(st, batt_s, F_HDR, stl);
+            lv_obj_t *bw = status_text(st, batt_s, sf, stl);
             g_st_batt = lv_obj_get_child(bw, -1);
         }
     }
@@ -1822,7 +1900,9 @@ void ui_glass_status_tick(App *app)
          * widen, so the right-aligned flex row keeps its position. */
         lv_obj_t *holder = lv_obj_get_parent(g_st_clock);
         if (holder && lv_obj_is_valid(holder)) {
-            int need = text_width(holder, clock_s, F_HDR) + 2;
+            lv_font_t *cf = (lv_font_t *)lv_obj_get_style_text_font(g_st_clock, 0);
+        if (!cf) cf = F_HDR;
+        int need = text_width(holder, clock_s, cf) + 2;
             if (lv_obj_get_width(holder) < need) lv_obj_set_width(holder, need);
             if (lv_obj_get_width(g_st_clock) < need)
                 lv_obj_set_width(g_st_clock, need);
@@ -1887,12 +1967,17 @@ static void draw_home_card(Game *game, int gi, int x, int y, int w, int h,
 
 static void build_home_sections(void)
 {
+    bool compact = (H < 800);
+    lv_font_t *sec_font = compact ? F_SM : F_MD;
+    lv_font_t *empty_font = compact ? F_LG : F_XL;
     int gap = px(W * 0.012f);
     int cols = L.cols < 1 ? 1 : L.cols;
     if (cols > 4) cols = 4;
     int cw = (L.main_w - (cols - 1) * gap) / cols;
     int ch = (int)((float)cw * (float)L.card_h / (float)L.card_w + 0.5f);
-    int header_h = px(H * 0.034f);
+    /* The header box must be at least one full line: the old 3.4%-of-height
+     * value was shorter than F_MD's line and clipped the descenders. */
+    int header_h = lv_font_get_line_height(sec_font) + px(6.0f);
     int header_gap = px(H * 0.014f);
     int row_gap = px(H * 0.020f);
     int cap_h = px(H * 0.058f);
@@ -1915,14 +2000,14 @@ static void build_home_sections(void)
         const char *title = sec == 0 ? "最近运行" : "最近添加";
         int count = ui_glass_home_section_count(g_app, sec);
         int hl = backdrop_luma_at(L.main_x, y, L.main_w, header_h, true);
-        adaptive_label(ROOT, title, F_MD, L.main_x, y + px(2.0f),
+        adaptive_label(ROOT, title, sec_font, L.main_x, y + px(2.0f),
                        L.main_w, header_h, LV_TEXT_ALIGN_LEFT, 0, hl, 255);
         int cy = y + header_h + header_gap;
         if (count == 0) {
             const char *empty = sec == 0 ? "还没有运行记录" : "还没有游戏";
             int el = backdrop_luma_at(L.main_x, cy, L.main_w, ch, true);
-            int eh = lv_font_get_line_height(F_XL) + 8;
-            adaptive_label(ROOT, empty, F_XL, L.main_x,
+            int eh = lv_font_get_line_height(empty_font) + 8;
+            adaptive_label(ROOT, empty, empty_font, L.main_x,
                            cy + (ch - eh) / 2, L.main_w, eh,
                            LV_TEXT_ALIGN_CENTER, 0, el, 255);
         } else {
@@ -2180,6 +2265,24 @@ int ui_screen_side_index(int screen)
 /* Overview owns the whole screen: wallpaper + title/search/status, no content
  * panel (the panel's glass sheet showed up as a black box behind the cards).
  * The task cards and their footer are built by ui_build_overview(). */
+void ui_page_glass_backdrop(App *app)
+{
+    if (!app || !app->ui.root) return;
+    int W = app->backend.width > 0 ? app->backend.width : app->layout.w;
+    int H = app->backend.height > 0 ? app->backend.height : app->layout.h;
+    /* transparent screen: stale widgets would otherwise show through */
+    backend_clear_frame(&app->backend);
+    if (W != g_bg_w || H != g_bg_h || PAL.bg != g_last_bg ||
+        PAL.bg_bottom != g_last_bgb) {
+        backdrop_build(W, H);
+        g_bg_w = W;
+        g_bg_h = H;
+        g_last_bg = PAL.bg;
+        g_last_bgb = PAL.bg_bottom;
+    }
+    backdrop_draw(app->ui.root);
+}
+
 lv_obj_t *ui_overview_frame(App *app)
 {
     if (!app) return NULL;
@@ -2191,28 +2294,18 @@ lv_obj_t *ui_overview_frame(App *app)
         float zoom = app ? (float)app_effective_ui_scale(app) / 150.0f : 1.0f;
         if (zoom < 0.60f) zoom = 0.60f;
         if (zoom > 2.0f) zoom = 2.0f;
-        FS = clamp_f(fmaxf((float)H / 1080.0f, 0.60f), 0.60f, 2.6f) * zoom;
+        FS = clamp_f(fmaxf((float)H / 1080.0f, 0.25f), 0.60f, 2.6f) * zoom;
     }
     ROOT = app->ui.root;
     ui_focus_forget_all();
     lv_obj_clean(ROOT);
     ui_overview_forget_widgets();
     ui_focus_forget_all();
-    /* transparent screen: stale widgets would otherwise show through */
-    backend_clear_frame(&app->backend);
     /* Always keep the root transparent.  Reading the compositor-wallpaper
      * marker per build could race with overview/scale helpers and leave an
      * opaque black root permanently covering the wallpaper and its glass. */
     lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
-    if (W != g_bg_w || H != g_bg_h || PAL.bg != g_last_bg ||
-        PAL.bg_bottom != g_last_bgb) {
-        backdrop_build(W, H);
-        g_bg_w = W;
-        g_bg_h = H;
-        g_last_bg = PAL.bg;
-        g_last_bgb = PAL.bg_bottom;
-    }
-    backdrop_draw(ROOT);
+    ui_page_glass_backdrop(app);
     compute_layout();
     resolve_components();
     app->desk_side = ui_screen_side_index(app->screen);
@@ -2234,7 +2327,7 @@ lv_obj_t *ui_page_frame(App *app, const char *title)
         float zoom = app ? (float)app_effective_ui_scale(app) / 150.0f : 1.0f;
         if (zoom < 0.60f) zoom = 0.60f;
         if (zoom > 2.0f) zoom = 2.0f;
-        FS = clamp_f(fmaxf((float)H / 1080.0f, 0.60f), 0.60f, 2.6f) * zoom;
+        FS = clamp_f(fmaxf((float)H / 1080.0f, 0.25f), 0.60f, 2.6f) * zoom;
     }
 
     ROOT = app->ui.root;
@@ -2242,18 +2335,11 @@ lv_obj_t *ui_page_frame(App *app, const char *title)
     lv_obj_clean(ROOT);
     ui_overview_forget_widgets();
     ui_focus_forget_all();
-    /* transparent screen: stale widgets would otherwise show through */
-    backend_clear_frame(&app->backend);
     /* Always keep the root transparent.  Reading the compositor-wallpaper
      * marker per build could race with overview/scale helpers and leave an
      * opaque black root permanently covering the wallpaper and its glass. */
     lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
-    if (W != g_bg_w || H != g_bg_h || PAL.bg != g_last_bg || PAL.bg_bottom != g_last_bgb) {
-        backdrop_build(W, H);
-        g_bg_w = W; g_bg_h = H;
-        g_last_bg = PAL.bg; g_last_bgb = PAL.bg_bottom;
-    }
-    backdrop_draw(ROOT);
+    ui_page_glass_backdrop(app);
     compute_layout();
     resolve_components();
     compute_cards();
@@ -2314,7 +2400,7 @@ void ui_build_glass_home(App *app)
         float zoom = app ? (float)app_effective_ui_scale(app) / 150.0f : 1.0f;
         if (zoom < 0.60f) zoom = 0.60f;
         if (zoom > 2.0f) zoom = 2.0f;
-        FS = clamp_f(fmaxf((float)H / 1080.0f, 0.60f), 0.60f, 2.6f) * zoom;
+        FS = clamp_f(fmaxf((float)H / 1080.0f, 0.25f), 0.60f, 2.6f) * zoom;
     }
 
     ROOT = app->ui.root;
@@ -2325,8 +2411,6 @@ void ui_build_glass_home(App *app)
     lv_obj_clean(ROOT);
     ui_overview_forget_widgets();
     ui_focus_forget_all();
-    /* transparent screen: stale widgets would otherwise show through */
-    backend_clear_frame(&app->backend);
     /* Every sidebar item was just deleted; never let a stale pointer from the
      * previous build reach the focus frame. */
     g_side_focus_obj = NULL;
@@ -2335,15 +2419,7 @@ void ui_build_glass_home(App *app)
      * marker per build could race with overview/scale helpers and leave an
      * opaque black root permanently covering the wallpaper and its glass. */
     lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
-
-    if (W != g_bg_w || H != g_bg_h || PAL.bg != g_last_bg || PAL.bg_bottom != g_last_bgb) {
-        backdrop_build(W, H);
-        g_bg_w = W;
-        g_bg_h = H;
-        g_last_bg = PAL.bg;
-        g_last_bgb = PAL.bg_bottom;
-    }
-    backdrop_draw(ROOT);
+    ui_page_glass_backdrop(app);
 
     if (app->desk_platform < 0 ||
         app->desk_platform > app->library.platform_count)
@@ -2374,7 +2450,10 @@ void ui_build_glass_home(App *app)
         }
     }
     int count = visible_count();
-    if (count == 0 && !g_app->desk_home) {
+    /* With no home content the only ring is the sidebar one; make that tier
+     * active immediately, otherwise the ring is visible but the D-pad does
+     * nothing until B is pressed. */
+    if (count == 0) {
         g_app->desk_on_side = true;
     }
     /* Entering the grid hands the focus frame from the menu to the cards. */
@@ -2423,7 +2502,7 @@ void ui_glass_home_resume(App *app)
         float zoom = (float)app_effective_ui_scale(app) / 150.0f;
         if (zoom < 0.60f) zoom = 0.60f;
         if (zoom > 2.0f) zoom = 2.0f;
-        FS = clamp_f(fmaxf((float)H / 1080.0f, 0.60f), 0.60f, 2.6f) * zoom;
+        FS = clamp_f(fmaxf((float)H / 1080.0f, 0.25f), 0.60f, 2.6f) * zoom;
     }
     ROOT = app->ui.root;
     g_frame_title = NULL;
