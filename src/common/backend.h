@@ -27,6 +27,10 @@ typedef enum {
     IN_VOLUME_MUTE,
     IN_QUIT,
     IN_MOUSE_MOVE,
+    /* Raw physical B / Circle (or the Nintendo printed-B position), emitted
+     * independently of the user's face-button mapping.  Used to guarantee
+     * the control centre closes even when A/B are swapped. */
+    IN_PAD_BACK,
 } InputAction;
 
 typedef struct Backend Backend;

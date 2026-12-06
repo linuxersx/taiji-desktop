@@ -643,7 +643,6 @@ void ui_build_apps(App *app)
 
         /* No pagination: every filtered application is a child of the scroller
          * and the viewport decides what is visible. */
-        uint32_t _tc0 = lv_tick_get();
         apps_fill_grid(app, count);
         lv_obj_update_layout(grid);
         /* One ring object for the whole grid. Changing styles on the cards
@@ -862,23 +861,140 @@ static void app_edit_fill_values(const AppEntry *a, char values[11][640])
     snprintf(values[10], 640, "删除“%s”", a->name);
 }
 
+/* Row selection styling shared by build and in-place update. */
+static void app_edit_style_row(lv_obj_t *r, lv_obj_t *value, bool sel,
+                               bool danger)
+{
+    if (!r) return;
+    /* The row material is the kit row (ui_comp_row) over the frosted sheet;
+     * selection is drawn by the animated presenter ring around the row. */
+    lv_obj_set_style_border_width(r, 0, 0);
+    if (value) {
+        /* On the milky sheet text2 is only ~2:1 against the body; values use
+         * the primary text colour, the dangerous delete row stays red. */
+        lv_obj_set_style_text_color(value,
+            lv_color_hex(danger ? PAL.danger : PAL.text), 0);
+    }
+    if (sel) ui_focus_rainbow_animate(r);
+}
+
+/* Layout-derived editor sheet: the panel, the header, the list and every row
+ * are all placed in the sheet's pixel space (see ui_modal_begin_editor()).
+ * Only the inner list scrolls. */
+/* Publish the editor to the taiji-dialog layer: the compositor gives that
+ * layer the live frosted backdrop, exactly like the control centre.  Called
+ * on open and on every row change. */
+static void app_edit_publish(App *app)
+{
+    if (!app || app->app_edit_index < 0 || app->app_edit_index >= app->apps.count)
+        return;
+    AppEntry *a = &app->apps.apps[app->app_edit_index];
+    static const char *labels[11] = {
+        "名称", "启动命令", "图标路径", "分类", "启动方式", "返回太极时",
+        "显示后端", "重型程序", "启动时", "终端模式", "删除应用"
+    };
+    char values[11][640];
+    app_edit_fill_values(a, values);
+    /* Layer geometry is in output (physical) pixels; the layout is virtual. */
+    float base = ui_get_base_scale();
+    if (base < 0.1f) base = 1.0f;
+    /* The sheet must sit inside the usable page area: below the top bar and
+     * above the action bar, then centred by the layer itself.  A test hook
+     * (TAIJI_MODAL_TEST_SIZE=WxH) substitutes a 3:2 / 4:3 layout so the
+     * derived geometry can be checked without changing the output mode. */
+    int lw = app->layout.w;
+    int lh = app->layout.h;
+    int usable_h = app->layout.content_h;
+    const char *ts = getenv("TAIJI_MODAL_TEST_SIZE");
+    int tw = 0, th = 0;
+    if (ts && *ts && sscanf(ts, "%dx%d", &tw, &th) == 2 &&
+        tw > 300 && th > 300) {
+        lw = tw;
+        lh = th;
+        usable_h = th - th * 30 / 100;
+    }
+    if (usable_h <= 0) usable_h = lh * 70 / 100;
+    int w = (int)((float)lw * 0.52f * base);
+    int h = (int)((float)usable_h * 0.86f * base);
+    if (w > 1100) w = 1100;
+    if (ts || getenv("TAIJI_MODAL_DEBUG"))
+        fprintf(stderr, "[dialog] layout=%dx%d sheet=%dx%d\n", lw, lh, w, h);
+    if (w < 200) w = 200;
+    if (h < 200) h = 200;
+    char *msg = malloc(8192);
+    if (!msg) return;
+    size_t used = 0;
+    used += (size_t)snprintf(msg + used, 8192 - used,
+                             "show\x1f应用设置\x1f%d\x1f%d\x1f%d",
+                             app->app_edit_row, w, h);
+    for (int i = 0; i < 11 && used < 8000; i++) {
+        used += (size_t)snprintf(msg + used, 8192 - used,
+                                 "\x1f%s\x1e%s", labels[i], values[i]);
+    }
+    dialog_overlay_send(msg);
+    free(msg);
+}
+
 void ui_build_modal_app(App *app)
 {
     if (app->app_edit_index < 0 || app->app_edit_index >= app->apps.count) return;
     AppEntry *a = &app->apps.apps[app->app_edit_index];
-    lv_obj_t *panel = ui_modal_panel(app, 760, 560);
-    int w = 760;
-    int h = 560;
-    int inner = ui_clamp(w * 4 / 100, 14, 32);
-    int edit_title_h = ui_text_height(FONT_XL);
-    int edit_sub_h = ui_text_height(FONT_XS);
-    ui_label(panel, "应用设置", FONT_XL, PAL.text, inner, 12,
-             w - inner * 2, edit_title_h);
-    char edit_hint[96];
-    ui_button_hint(app, edit_hint, sizeof(edit_hint),
-                   "上下 选择 / 左右 修改 / {A} 编辑 / {B} 保存");
-    ui_label(panel, edit_hint, FONT_XS,
-             PAL.text3, inner, 12 + edit_title_h, w - inner * 2, edit_sub_h);
+    const int nrows = 11;
+    app_edit_publish(app);
+    /* While the editor is open its rows must not reuse a row body that a
+     * normal list baked from the page texture: that material never fades, so
+     * it punched through the dialog's 180 ms fade and looked like half the
+     * list had lost its glass. */
+    backdrop_set_modal_build(true);
+    /* The sheet is the app-editor layout: 59 % x 78 % of the screen before
+     * the free-area fit caps it (16:9, 3:2, 4:3 all derive from this). */
+    int sw = app->layout.w * 59 / 100;
+    int sh = app->layout.h * 78 / 100;
+    /* A fresh (offscreen) group for the fitted sheet.  A scrollable object
+     * created by default stores a pointer to the default group's internal
+     * list, and the next create restores that pointer to the *previous*
+     * default group: a scroll by an ancestor then walks a freed group and
+     * segfaults.  This dialog never scrolls itself, so give it a clean group
+     * and leave the default one alone. */
+    /* One sheet, created by the shared glass library.  Its draw scale is
+     * already in effect (set by ui_modal_panel), so all children below are
+     * placed in virtual units exactly like every other dialog. */
+    lv_obj_t *content = ui_modal_panel(app, sw, sh);
+    if (!content) {
+        backdrop_set_modal_build(false);
+        return;
+    }
+    /* Inside the fitted sheet the draw scale is 1.  Build the rows with a
+     * clean temporary group: a scrollable object created under the default
+     * group stores a pointer into it, and the next create can restore a
+     * dangling one, which crashes on the first scroll. */
+    lv_group_t *save_group = lv_group_get_default();
+    lv_group_t *own_group = lv_group_create();
+    lv_group_set_default(own_group);
+    lv_obj_add_event_cb(content, ui_modal_click_stop, LV_EVENT_CLICKED, NULL);
+
+    /* ---- measure: rows in design units (root scale) ------------------- */
+    int inner_x = 16;
+    int title_h = lv_font_get_line_height(FONT_XL);
+    int sub_h = lv_font_get_line_height(FONT_XS);
+    int sub_gap = 2;
+    int top = 8 + title_h + sub_gap + sub_h + 8;
+    int foot_h = lv_font_get_line_height(FONT_XS);
+    int bottom = foot_h + 8;
+    int list_x = inner_x;
+    int list_w = sw - inner_x * 2;
+    int list_y = top;
+    int list_h = sh - top - bottom;
+    if (list_h < 40) list_h = sh - top;
+    if (list_h < 1) list_h = 1;
+    const int row_gap = 3;
+    int text_h = lv_font_get_line_height(FONT_SM) +
+                 lv_font_get_line_height(FONT_XS) + 8;
+    int rh_max = 44;
+    int rh = (list_h - row_gap * (nrows - 1)) / nrows;
+    if (rh > rh_max) rh = rh_max;
+    int rh_min = text_h < 32 ? text_h : 32;
+    int pitch = (rh >= rh_min ? rh : rh_min) + row_gap;
 
     const char *labels[11] = {
         "名称", "启动命令", "图标路径", "分类", "启动方式", "返回太极时",
@@ -887,50 +1003,97 @@ void ui_build_modal_app(App *app)
     char values[11][640];
     app_edit_fill_values(a, values);
 
-    int top = 82;
-    int list_h = h - top - 42;
-    int rh = ui_clamp(list_h * 18 / 100, 42, 64);
-    lv_obj_t *list = lv_obj_create(panel);
+    /* ---- build: convert design units to the sheet's fitted pixels and
+     * create every part through the kit -------------------------------- */
+    int xs = 1;
+    /* One glass sheet: the library body installed on the fitted wrapper
+     * before this page rebuild; rows are inset glass panels on top of it. */
+    ui_label_raw(content, "应用设置", FONT_XL, PAL.text, inner_x * xs,
+                 8 * xs, (sw - inner_x * 2) * xs, title_h * xs);
+    char edit_hint[96];
+    ui_button_hint(app, edit_hint, sizeof(edit_hint),
+                   "上下 选择 / {A} 编辑 / {B} 取消");
+    ui_label_raw(content, edit_hint, FONT_XS, PAL.text, inner_x * xs,
+                 (8 + title_h + sub_gap) * xs, (sw - inner_x * 2) * xs,
+                 sub_h * xs);
+    /* The page (and its footer pill) is hidden behind the dialog, so the
+     * editor carries its own action hints on the sheet. */
+    char foot_hint[160];
+    ui_button_hint(app, foot_hint, sizeof(foot_hint),
+                   "{A} 编辑 / 上下 移动 / {B} 保存");
+    ui_label_raw(content, foot_hint, FONT_XS, PAL.text, inner_x * xs,
+                 (sh - foot_h - 8) * xs, (sw - inner_x * 2) * xs,
+                 foot_h * xs);
+
+    lv_obj_t *list = lv_obj_create(content);
     lv_obj_remove_style_all(list);
-    lv_obj_set_pos(list, ui_scale_x(inner), ui_scale_y(top));
-    lv_obj_set_size(list, ui_scale_x(w - inner * 2), ui_scale_y(list_h));
+    lv_obj_set_pos(list, list_x * xs, list_y * xs);
+    lv_obj_set_size(list, list_w * xs, list_h * xs);
     lv_obj_set_style_pad_all(list, 0, 0);
     lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
-    ui_scrollbar_style(list);
-    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
+    /* Only this list scrolls; rows keep their taps and the list never takes
+     * a click that would close the dialog. */
+    lv_obj_clear_flag(list, LV_OBJ_FLAG_CLICKABLE);
     app->ui.app_edit_list = list;
-    app->ui.app_edit_row_count = 11;
+    app->ui.app_edit_row_count = nrows;
 
-    int rw = w - inner * 2;
-    for (int row = 0; row < 11; row++) {
+    {
+        const char *ts = getenv("TAIJI_MODAL_TEST_SIZE");
+        fprintf(stderr,
+                "[modal] type=12 panel=%dx%d rows=%d rh=%d layout=%dx%d "
+                "free=%dx%d scale=%.3f panel_at=%d,%d list=%dx%d%s%s\n",
+                (int)lv_obj_get_width(content), (int)lv_obj_get_height(content),
+                nrows, rh, (int)app->layout.w, (int)app->layout.h,
+                app->ui.modal_panel_w, app->ui.modal_panel_h,
+                (double)app->ui.modal_scale,
+                (int)lv_obj_get_x(content), (int)lv_obj_get_y(content),
+                list_w * xs, list_h * xs, ts ? " sim=" : "", ts ? ts : "");
+    }
+
+    for (int row = 0; row < nrows; row++) {
         bool sel = row == app->app_edit_row;
-        lv_obj_t *r = ui_comp_row(list, 0, row * (rh + 4), rw, rh, 12);
-        if (sel) ui_focus_rainbow_animate(r);
-        lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
-        int label_h = ui_text_height(FONT_SM);
-        int value_h = ui_text_height(FONT_XS);
-        int row_text_h = label_h > value_h ? label_h : value_h;
-        ui_label(r, labels[row], FONT_SM,
-                 row == 10 ? PAL.danger : PAL.text,
-                 12, (rh - row_text_h) / 2, rw * 35 / 100, label_h);
-        lv_obj_t *v = ui_label(r, values[row], FONT_XS,
-                               row == 10 ? PAL.danger : PAL.text2,
-                               rw * 36 / 100, (rh - row_text_h) / 2,
-                               rw * 61 / 100 - 12, value_h);
-        lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
-        lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
+        int ry = row * pitch;
+        if (ry >= list_h) continue;
+        /* Every row is a kit row (liquid glass over the frosted sheet). */
+        lv_obj_t *r = ui_comp_row(list, 0, ry * xs, list_w * xs, rh * xs,
+                                  (rh / 4) * xs);
+        if (!r) continue;
+        /* The row sizes are already scaled for the sheet (its base scale is
+         * the root scale, but the pixels are per-unit fit); drop the scroll
+         * list's default pad so the row spans the full sheet width. */
+        lv_obj_set_style_pad_all(r, 0, 0);
         app->ui.app_edit_rows[row] = r;
+        int lh = lv_font_get_line_height(FONT_SM);
+        int vh = lv_font_get_line_height(FONT_XS);
+        int ly = ((rh - lh - vh) / 2) * xs;
+        if (ly < 2 * xs) ly = 2 * xs;
+        ui_label_raw(r, labels[row], FONT_SM,
+                     row == 10 ? PAL.danger : PAL.text,
+                     10 * xs, ly, (list_w * 36 / 100) * xs, lh * xs);
+        lv_obj_t *v = ui_label_raw(r, values[row], FONT_XS,
+                                   row == 10 ? PAL.danger : PAL.text,
+                                   (list_w * 36 / 100) * xs,
+                                   ((rh - vh) / 2) * xs,
+                                   (list_w * 64 / 100 - 10) * xs, vh * xs);
+        lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
         app->ui.app_edit_values[row] = v;
+        app_edit_style_row(r, v, sel, row == 10);
         AppEditRowCtx *ectx = xmalloc(sizeof(*ectx));
         ectx->app = app;
         ectx->row = row;
         lv_obj_add_event_cb(r, app_edit_row_clicked, LV_EVENT_CLICKED, ectx);
         lv_obj_add_event_cb(r, app_edit_row_free, LV_EVENT_DELETE, ectx);
     }
-    if (app->app_edit_row >= 0 && app->app_edit_row < 11 &&
-        app->ui.app_edit_rows[app->app_edit_row])
-        lv_obj_scroll_to_view(app->ui.app_edit_rows[app->app_edit_row], LV_ANIM_ON);
+    if (app->app_edit_row >= 0 && app->app_edit_row < nrows &&
+        app->ui.app_edit_rows[app->app_edit_row]) {
+        lv_obj_update_layout(list);
+        lv_obj_scroll_to_view(app->ui.app_edit_rows[app->app_edit_row],
+                              LV_ANIM_OFF);
+    }
+    if (save_group) lv_group_set_default(save_group);
+    ui_modal_build_done(app, content);
 }
 
 void ui_update_modal_app(App *app)
@@ -940,20 +1103,25 @@ void ui_update_modal_app(App *app)
     AppEntry *a = &app->apps.apps[app->app_edit_index];
     char values[11][640];
     app_edit_fill_values(a, values);
+    static int last_row = -1;
+    int cur = app->app_edit_row;
     for (int row = 0; row < app->ui.app_edit_row_count && row < 11; row++) {
         lv_obj_t *r = app->ui.app_edit_rows[row];
         if (!r) continue;
-        bool sel = row == app->app_edit_row;
-        (void)sel;
-        lv_obj_set_style_bg_color(r, lv_color_hex(PAL.card), 0);
-        lv_obj_set_style_bg_opa(r, 70, 0);
-        lv_obj_set_style_border_width(r, 1, 0);
-        lv_obj_set_style_border_color(r, lv_color_hex(PAL.border), 0);
-        lv_obj_set_style_border_opa(r, 70, 0);
+        if (row == cur || row == last_row)
+            app_edit_style_row(r, app->ui.app_edit_values[row], row == cur,
+                               row == 10);
         if (app->ui.app_edit_values[row])
             lv_label_set_text(app->ui.app_edit_values[row], values[row]);
     }
-    if (app->app_edit_row >= 0 && app->app_edit_row < app->ui.app_edit_row_count &&
-        app->ui.app_edit_rows[app->app_edit_row])
-        ui_scroll_into_view(app->ui.app_edit_rows[app->app_edit_row], true);
+    last_row = cur;
+    app_edit_publish(app);
+    if (cur >= 0 && cur < app->ui.app_edit_row_count &&
+        app->ui.app_edit_rows[cur]) {
+        /* The rows and the list are in dialog units; the generic helper
+         * compared unscaled coordinates, so scroll the kit list itself. */
+        if (!ui_obj_fully_visible_in_clip(app->ui.app_edit_rows[cur]))
+            lv_obj_scroll_to_view(app->ui.app_edit_rows[cur], LV_ANIM_OFF);
+        ui_focus_rainbow_animate(app->ui.app_edit_rows[cur]);
+    }
 }

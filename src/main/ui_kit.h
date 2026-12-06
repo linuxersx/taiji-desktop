@@ -19,6 +19,7 @@ typedef struct {
     uint32_t card_bot;  /* card gradient bottom */
     uint32_t row;       /* list row body */
     uint32_t pill;      /* unselected pill */
+    uint32_t white;     /* pure white text (legible over heavy frost) */
     uint32_t text;      /* primary text */
     uint32_t subtext;   /* secondary text */
     uint32_t dim;       /* hints / disabled */
@@ -26,6 +27,7 @@ typedef struct {
     uint32_t accent2;   /* secondary highlight */
     uint32_t ok;
     uint32_t warn;
+    uint32_t danger;    /* destructive action (delete, factory reset) */
     uint32_t line;      /* hairline */
     uint32_t shadow;    /* dark edge */
 

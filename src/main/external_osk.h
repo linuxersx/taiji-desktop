@@ -5,6 +5,7 @@
 #include "app.h"
 
 bool external_osk_available(void);
+bool external_osk_is_visible(void);
 bool external_osk_show(App *app);
 void external_osk_hide(App *app);
 void external_osk_poll(App *app);

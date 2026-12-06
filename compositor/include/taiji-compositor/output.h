@@ -13,6 +13,7 @@ struct taiji_output {
 
 	struct wl_listener frame;
 	struct wl_listener request_state;
+	struct wl_listener commit;
 	struct wl_listener destroy;
 
 	/* taiji-osd backdrop glass needs a refresh on this output. */

@@ -150,7 +150,7 @@ static ThemeStyle make_default(const char *name, Palette p)
 static const Palette P_DEEP = {
     .bg = 0xFF0A0C12, .bg_bottom = 0xFF11141E,
     .surface = 0xFF12151F, .card = 0xFF1A1E2A, .card_soft = 0xFF161A24,
-    .elevated = 0xFF232838, .text = 0xFFE6EDF5, .text2 = 0xFF9AA6B8, .text3 = 0xFF64748B,
+    .elevated = 0xFF232838, .text = 0xFFFFFFFF, .text2 = 0xFFFFFFFF, .text3 = 0xFFFFFFFF, .icon_dim = 0xFF64748B,
     .accent = 0xFF4D8BFF, .accent2 = 0xFF00E5FF, .success = 0xFF32E082,
     .warning = 0xFFFFB84C, .danger = 0xFFFF6B6B,
     .border = 0xFF2A3042, .border_focus = 0xFF6EA2FF, .overlay = 0xCC000000,
@@ -159,7 +159,7 @@ static const Palette P_DEEP = {
 static const Palette P_PAPER = {
     .bg = 0xFFF2F4F7, .bg_bottom = 0xFFE4E9F1,
     .surface = 0xFFFFFFFF, .card = 0xFFFFFFFF, .card_soft = 0xFFF7F9FC,
-    .elevated = 0xFFFFFFFF, .text = 0xFF1A1C22, .text2 = 0xFF5E6777, .text3 = 0xFF9AA3B2,
+    .elevated = 0xFFFFFFFF, .text = 0xFF1A1C22, .text2 = 0xFF1A1C22, .text3 = 0xFF1A1C22, .icon_dim = 0xFF9AA3B2,
     .accent = 0xFF3A76F0, .accent2 = 0xFF00B4D8, .success = 0xFF27AE60,
     .warning = 0xFFF5A742, .danger = 0xFFE85D5D,
     .border = 0xFFD8DEE8, .border_focus = 0xFF3A76F0, .overlay = 0x660B1020,
@@ -168,7 +168,7 @@ static const Palette P_PAPER = {
 static const Palette P_SUNSET = {
     .bg = 0xFF0E0812, .bg_bottom = 0xFF1A0D1E,
     .surface = 0xFF1A101F, .card = 0xFF241526, .card_soft = 0xFF1C1121,
-    .elevated = 0xFF32203A, .text = 0xFFF4ECF7, .text2 = 0xFFB9A2C4, .text3 = 0xFF7D6689,
+    .elevated = 0xFF32203A, .text = 0xFFFFFFFF, .text2 = 0xFFFFFFFF, .text3 = 0xFFFFFFFF, .icon_dim = 0xFF7D6689,
     .accent = 0xFFFF6B9A, .accent2 = 0xFFFFB84C, .success = 0xFF32E082,
     .warning = 0xFFFFB84C, .danger = 0xFFFF6B6B,
     .border = 0xFF3A2442, .border_focus = 0xFFFF8FB2, .overlay = 0xCC000000,
@@ -177,7 +177,7 @@ static const Palette P_SUNSET = {
 static const Palette P_FOREST = {
     .bg = 0xFF0B120E, .bg_bottom = 0xFF101A14,
     .surface = 0xFF121A15, .card = 0xFF18231C, .card_soft = 0xFF141E18,
-    .elevated = 0xFF24352A, .text = 0xFFE8F1E9, .text2 = 0xFF9DB3A2, .text3 = 0xFF647A6B,
+    .elevated = 0xFF24352A, .text = 0xFFFFFFFF, .text2 = 0xFFFFFFFF, .text3 = 0xFFFFFFFF, .icon_dim = 0xFF647A6B,
     .accent = 0xFF5DD39E, .accent2 = 0xFFE8C468, .success = 0xFF5DD39E,
     .warning = 0xFFE8C468, .danger = 0xFFFF7070,
     .border = 0xFF2A3B30, .border_focus = 0xFF7BE5B4, .overlay = 0xCC000000,

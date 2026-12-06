@@ -147,11 +147,20 @@ static void snapshot_capture_full(void)
     uint32_t *tmp = malloc((size_t)dw * (size_t)dh * 4u);
     if (tmp) {
         /* Frost the frozen page enough that text underneath becomes soft
-         * colour, not a legible ghost copy inside the dialog material. */
-        blur_h(tmp, px, dw, dh, 3);
-        blur_v(px, tmp, dw, dh, 3);
-        blur_h(tmp, px, dw, dh, 2);
-        blur_v(px, tmp, dw, dh, 2);
+         * colour, not a legible ghost copy inside the dialog material.  The
+         * texture is half resolution, so a radius of ~24 here is a ~48 px
+         * blur at panel resolution: heavy iOS Control Centre frost where
+         * icons read as soft colour blobs and nothing is legible. */
+        blur_h(tmp, px, dw, dh, 5);
+        blur_v(px, tmp, dw, dh, 5);
+        blur_h(tmp, px, dw, dh, 8);
+        blur_v(px, tmp, dw, dh, 8);
+        blur_h(tmp, px, dw, dh, 12);
+        blur_v(px, tmp, dw, dh, 12);
+        blur_h(tmp, px, dw, dh, 16);
+        blur_v(px, tmp, dw, dh, 16);
+        blur_h(tmp, px, dw, dh, 24);
+        blur_v(px, tmp, dw, dh, 24);
         free(tmp);
         /* Dialogs sit over a dimmed backdrop: without this the page text
          * behind the sheet competes with the dialog text. */
@@ -274,6 +283,20 @@ static void slab_material(int kind, bool liquid, float *amt, uint32_t *color)
 {
     (void)liquid;
     float a;
+    if (g_modal_build && kind == GLASS_PANEL) {
+        /* Dialog sheet: iOS Control Centre milky body over the frosted page. */
+        *amt = PAL.is_light ? 0.52f : 0.42f;
+        *color = PAL.is_light ? 0xFFFFFFu : 0xE4E9F1u;
+        return;
+    }
+    if (g_modal_build) {
+        /* Dialog rows: the body the row style paints over this bake is a
+         * milky 72/255; the baked slab itself stays light so both layers
+         * together are milky but still let the frost show through. */
+        *amt = PAL.is_light ? 0.62f : 0.48f;
+        *color = PAL.is_light ? 0xFFFFFFu : 0xE6EBF2u;
+        return;
+    }
     if (kind == GLASS_BAR) a = 0.085f;
     else if (kind == GLASS_PANEL) a = 0.080f;
     else if (kind == GLASS_CARD) a = 0.120f;
@@ -808,6 +831,7 @@ typedef struct {
     int x, y, w, h, radius, kind, tint;
     bool liquid, active;
     bool from_wallpaper;  /* source provenance must be part of the key */
+    bool modal;          /* dialog bake: milky body + heavy frost */
     bool light;          /* palette that the recipe used */
     uint32_t surface;    /* surface/accent tint baked into the buffer */
     uint32_t accent;
@@ -1354,7 +1378,7 @@ static BakeEntry *bake_lookup(const GlassSurface *s)
         if (e->x == s->x && e->y == s->y && e->w == s->w && e->h == s->h &&
             e->radius == s->radius && e->kind == s->kind && e->tint == s->tint &&
             e->liquid == s->liquid && e->active == s->active &&
-            e->from_wallpaper == s->from_wallpaper &&
+            e->from_wallpaper == s->from_wallpaper && e->modal == s->modal &&
             e->light == PAL.is_light && e->surface == PAL.surface &&
             e->accent == PAL.accent &&
             e->bytes == (size_t)s->w * (size_t)s->h * 4u)
@@ -1399,6 +1423,7 @@ static void bake_store(const GlassSurface *s)
     g_bake[slot].tint = s->tint; g_bake[slot].liquid = s->liquid;
     g_bake[slot].active = s->active; g_bake[slot].gen = g_bake_gen;
     g_bake[slot].from_wallpaper = s->from_wallpaper;
+    g_bake[slot].modal = s->modal;
     g_bake[slot].light = PAL.is_light;
     g_bake[slot].surface = PAL.surface;
     g_bake[slot].accent = PAL.accent;
@@ -1489,6 +1514,12 @@ static void bake_surface(GlassSurface *s)
     float slab_b = (float)(slab_col & 0xFF);
     bool pill = s->liquid || s->kind == GLASS_PILL || s->kind == GLASS_PILL_BAR;
     bool active = s->active;
+    /* A glass row inside a dialog sheet: the sheet already has the rounded
+     * outline and the rim; the row must read as a plain milky inset body
+     * with its own rounded fill, not as a hairline capsule with a bevel on
+     * every edge. */
+    bool dialog_inset = g_modal_build && s->kind != GLASS_PANEL &&
+                        s->kind != GLASS_BAR;
     lens_lut_init();
     float mag = 1.0f, A = 0.0f, R = 1.0f;
     if (s->liquid) {
@@ -1563,6 +1594,11 @@ static void bake_surface(GlassSurface *s)
             float lum = lum0;
             float sat = theme_style()->glass.saturate > 0.1f
                             ? theme_style()->glass.saturate : 1.25f;
+            /* The dialog sheet is milky, not a saturated copy of the page:
+             * pull the boosted colour back toward neutral so the icons
+             * behind read as soft pastel blobs, not vivid posters. */
+            bool dialog_sheet = g_modal_build && s->kind == GLASS_PANEL;
+            if (g_modal_build) sat = dialog_sheet ? 0.72f : 0.80f;
             cr = (lum + (cr - lum) * sat) * 1.02f;
             cg = (lum + (cg - lum) * sat) * 1.02f;
             cb = (lum + (cb - lum) * sat) * 1.02f;
@@ -1599,11 +1635,16 @@ static void bake_surface(GlassSurface *s)
                 cg = cg * (1.0f - slab_amt) + slab_g * slab_amt;
                 cb = cb * (1.0f - slab_amt) + slab_b * slab_amt;
                 /* Frosted Dock body is muted, not a saturated copy of the
-                 * wallpaper; keep the colour but take out ~15% saturation. */
+                 * wallpaper; keep the colour but take out ~15% saturation.
+                 * A milky dialog body is averaged further into the slab, so
+                 * it must not be re-saturated back to the blue page. */
+                float slab_sat = 1.0f - slab_amt * 2.0f;
+                if (slab_sat < 0.0f) slab_sat = 0.0f;
+                float mute = 0.85f + 0.15f * (1.0f - slab_sat);
                 float ls = 0.2126f * cr + 0.7152f * cg + 0.0722f * cb;
-                cr = ls + (cr - ls) * 0.85f;
-                cg = ls + (cg - ls) * 0.85f;
-                cb = ls + (cb - ls) * 0.85f;
+                cr = ls + (cr - ls) * mute;
+                cg = ls + (cg - ls) * mute;
+                cb = ls + (cb - ls) * mute;
             }
             if (s->tint > 0) {
                 float t = (float)s->tint / 255.0f;
@@ -1677,7 +1718,7 @@ static void bake_surface(GlassSurface *s)
             float sidew = 1.0f - smoothstep01(clampf(
                 fminf(px, (float)w - px) / 2.5f, 0.0f, 1.0f));
 
-            if (dc < 1.0f) {
+            if (dc < 1.0f && !dialog_inset) {
                 float a = theme_style()->glass.inner_shadow * (1.0f - dc);
                 if (s->kind == GLASS_CARD) a *= 1.7f;
                 if (a < 0.02f) a = 0.02f;
@@ -1687,7 +1728,7 @@ static void bake_surface(GlassSurface *s)
                 cb = lerpf(cb, 0.0f, a);
             }
             float rimt = fabsf(dc - 1.50f) / 0.90f;
-            float rim = 1.0f - smoothstep01(rimt);
+            float rim = dialog_inset ? 0.0f : 1.0f - smoothstep01(rimt);
             if (rim > 0.0f && topw + sidew > 0.0f) {
                 float rl = theme_style()->glass.rim_light;
                 if (rl <= 0.0f) rl = 0.60f;
@@ -1698,6 +1739,12 @@ static void bake_surface(GlassSurface *s)
                 float ra = rl * (0.95f * topw + 0.55f * sidew +
                                  0.82f * botw);
                 if (s->kind == GLASS_CARD) ra *= 1.70f;
+                /* iOS Control Centre: the dialog sheet carries a distinctly
+                 * brighter top highlight than the page chrome behind it. */
+                if (dialog_sheet)
+                    ra = rl * (1.35f * topw + 0.60f * sidew + 0.65f * botw);
+                else if (g_modal_build)
+                    ra *= 0.80f;
                 if (ra > 1.0f) ra = 1.0f;
                 if (active) ra += 0.03f;
                 if (ra > 0.94f) ra = 0.94f;
@@ -1707,13 +1754,15 @@ static void bake_surface(GlassSurface *s)
                 cb = lerpf(cb, 252.0f, ra);
             }
             /* Very small top refraction falloff; no broad glow. */
-            if (topw > 0.0f && dc > 1.2f) {
+            if (topw > 0.0f && dc > 1.2f && !dialog_inset) {
                 float gw = (float)h * 0.10f;
                 if (gw < 2.0f) gw = 2.0f;
                 if (gw > 10.0f) gw = 10.0f;
+                if (dialog_sheet) gw = 26.0f;
                 float t = (dc - 1.2f) / gw;
                 if (t < 1.0f) {
-                    float a = (s->kind == GLASS_CARD ? 0.22f : 0.06f) *
+                    float a = (s->kind == GLASS_CARD ? 0.22f :
+                               (dialog_sheet ? 0.16f : 0.06f)) *
                               topw * (1.0f - t) * (1.0f - t);
                     cr = lerpf(cr, 247.0f, a);
                     cg = lerpf(cg, 249.0f, a);
@@ -2035,11 +2084,11 @@ bool backdrop_compositor_wallpaper(void)
 
 void backdrop_draw(lv_obj_t *root)
 {
-    /* The compositor owns the desktop wallpaper when its live layer is
-     * advertised.  Keep the sharp buffer for glass sampling, but do not draw
-     * an opaque copy here: the SDL window must stay transparent so scrolling
-     * page content moves over a fixed background. */
-    if (backdrop_compositor_wallpaper()) {
+    /* The presenter draws glass quads *under* the LVGL overlay texture.  An
+     * opaque wallpaper copy inside that overlay therefore covers every glass
+     * rect, which is exactly the "all the liquid glass vanished" regression.
+     * Only bake the copy when nothing else paints the wallpaper. */
+    if (backdrop_compositor_wallpaper() || backdrop_presenter_glass_active()) {
         g_wall_img = NULL;
         return;
     }
@@ -2139,7 +2188,10 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     /* Modal/dialog glass bakes its own frosted canvas from the page
      * snapshot; letting the presenter draw it samples only the wallpaper and
      * leaves the page text sharp underneath the sheet. */
-    s->gpu = gpu_live;
+    /* In-app dialogs bake their own frosted canvas from the frozen page.
+     * Presenter glass has no page texture for them, so the sheet would be
+     * transparent and the page would show through it. */
+    s->gpu = gpu_live && !g_modal_build;
     /* Always sample the wallpaper for the live chrome as well.  Sampling the
      * live page snapshot made the category strip pick up app icons and text
      * underneath it, and every refresh had to hide/restore the chrome.  The
@@ -2149,9 +2201,12 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     /* Every glass surface samples the static wallpaper.  A baked fallback
      * that sampled the page snapshot would move its crop with the scrolled
      * card, making the background appear to scroll. */
-    s->from_wallpaper = !g_modal_build;
+    /* Page chrome samples the static wallpaper.  Dialog glass samples the
+     * frozen page capture instead, so the rounded sheet refracts the app grid
+     * behind it the way the reference Control Centre does. */
     s->modal = g_modal_build;
     s->use_page = g_modal_build && g_modal_use_page;
+    s->from_wallpaper = !s->use_page;
     s->buf = malloc((size_t)w * (size_t)h * 4u);
     if (!s->buf) {
         free(s);
@@ -2221,8 +2276,13 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     surface_register(s);
     lv_obj_add_event_cb(p, surface_delete_cb, LV_EVENT_DELETE, s);
     BakeEntry *hit = bake_lookup(s);
-    if (hit && hit->bytes == (size_t)s->w * (size_t)s->h * 4u) {
+    if (hit && hit->bytes == (size_t)s->w * (size_t)s->h * 4u && !s->modal) {
         memcpy(s->buf, hit->buf, hit->bytes);
+    } else if (hit && hit->bytes == (size_t)s->w * (size_t)s->h * 4u) {
+        /* Dialog rows are 70-100px wide and tiny on this screen; many share a
+         * size but sit over different page content.  A size-only cache hit
+         * would paint them with another row's frosted crop, so always bake. */
+        bake_surface(s);
     } else if (g_blur && !s->gpu) {
         bake_surface(s);
         bake_store(s);
@@ -2246,6 +2306,12 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
         /* A brand-new panel must get its material immediately; the 140 ms
          * settle delay is only meant for focus/scroll moves. */
         g_live_due_ms = (int64_t)lv_tick_get();
+    }
+    if (g_modal_build && getenv("TAIJI_GLASS_DEBUG")) {
+        fprintf(stderr,
+                "[glass] surface kind=%d rect=%d,%d %dx%d gpu=%d modal=%d "
+                "use_page=%d\n", kind, x, y, w, h, (int)s->gpu,
+                (int)s->modal, (int)s->use_page);
     }
     return s;
 }

@@ -7,6 +7,7 @@
 #include "i18n.h"
 #include "theme.h"
 #include "util.h"
+#include "external_osk.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -102,6 +103,244 @@ static void modal_common_title(App *app, lv_obj_t *panel, const char *title, con
  * draw scale at the pre-cap value, so wide dialogs painted their 760-840 px
  * content outside a 396 px panel at 640x480.  Recompute the fit with the same
  * design scale and resize the panel instead of clipping its children. */
+
+/* ── list dialogs drawn by the taiji-dialog layer ──────────────────────────
+ * Help, confirm, choice, menu and the editor help are lists: the compositor
+ * layer draws them with the same glass + scaling as the app editor, so the
+ * in-app sheet stays hidden and never bakes its own glass. */
+typedef enum {
+    DLG_SEL_NONE, DLG_SEL_CONFIRM, DLG_SEL_CHOICE, DLG_SEL_MENU,
+    DLG_SEL_SEARCH, DLG_SEL_ROOTS, DLG_SEL_MAPPING, DLG_SEL_SMB, DLG_SEL_DATE
+} DlgSelKind;
+
+static struct {
+    bool valid;
+    DlgSelKind sel_kind;
+    char title[128];
+    char body[512];
+    char footer[128];
+    char input[512];
+    char progress[512];
+    char image[512];
+    char block[2048];
+    int n;
+    char labels[64][96];
+    char values[64][192];
+    float wf, hf;
+} g_list_dlg;
+
+static int list_dlg_selected(App *app)
+{
+    switch (g_list_dlg.sel_kind) {
+    case DLG_SEL_CONFIRM: return app ? app->confirm_focus : 0;
+    case DLG_SEL_CHOICE: return app ? app->choice_focus : 0;
+    case DLG_SEL_MENU: return app ? app->menu_focus : 0;
+    case DLG_SEL_SEARCH: return app ? app->search_focus : 0;
+    case DLG_SEL_ROOTS: return app ? app->roots_focus : 0;
+    case DLG_SEL_MAPPING: return app ? app->mapping_step : 0;
+    case DLG_SEL_SMB: return app ? app->smb_ui.edit_focus : 0;
+    case DLG_SEL_DATE: return app ? app->oobe_date_field : 0;
+    default: return -1;
+    }
+}
+
+static void list_dlg_send(App *app)
+{
+    if (!app || !g_list_dlg.valid) return;
+    float base = ui_get_base_scale();
+    if (base < 0.1f) base = 1.0f;
+    int usable_h = app->layout.content_h;
+    if (usable_h <= 0) usable_h = app->layout.h * 70 / 100;
+    int w = (int)((float)app->layout.w * g_list_dlg.wf * base);
+    int h = (int)((float)usable_h * g_list_dlg.hf * base);
+    if (w < 320) w = 320;
+    if (w > 1400) w = 1400;
+    int maxh = (int)((float)usable_h * 0.94f * base);
+    if (maxh < 300) maxh = 300;
+    if (h < 300) h = 300;
+    if (h > maxh) h = maxh;
+    /* Input dialogs sit above the on-screen keyboard instead of under it. */
+    /* The text/search dialogs always drive the on-screen keyboard: reserve
+     * its area even on the first publish, before the OSK reports visible. */
+    int kb = 0;
+    if (app->modal == MODAL_TEXT || app->modal == MODAL_SEARCH)
+        kb = app->backend.height * 42 / 100;
+    int kb_off = 0;
+    if (kb > 0) {
+        int cap = app->backend.height - kb - 40;
+        if (cap < 300) cap = 300;
+        if (h > cap) h = cap;
+        kb_off = kb / 2;
+    }
+    char *msg = malloc(32768);
+    if (!msg) return;
+    size_t used = (size_t)snprintf(msg, 32768,
+        "show\x1f%s\x1f%d\x1f%d\x1f%d", g_list_dlg.title,
+        list_dlg_selected(app), w, h);
+    if (g_list_dlg.body[0])
+        used += (size_t)snprintf(msg + used, 32768 - used,
+                                 "\x1f@body\x1e%s", g_list_dlg.body);
+    if (g_list_dlg.input[0])
+        used += (size_t)snprintf(msg + used, 32768 - used,
+                                 "\x1f@input\x1e%s", g_list_dlg.input);
+    if (g_list_dlg.progress[0] && used < 32000)
+        used += (size_t)snprintf(msg + used, 32768 - used,
+                                 "\x1f@progress\x1e%s", g_list_dlg.progress);
+    if (g_list_dlg.image[0] && used < 32000)
+        used += (size_t)snprintf(msg + used, 32768 - used,
+                                 "\x1f@image\x1e%s", g_list_dlg.image);
+    if (g_list_dlg.block[0] && used < 32000)
+        used += (size_t)snprintf(msg + used, 32768 - used,
+                                 "\x1f@block\x1e%s", g_list_dlg.block);
+    if (kb_off > 0 && used < 32000)
+        used += (size_t)snprintf(msg + used, 32768 - used,
+                                 "\x1f@offset\x1e%d", kb_off);
+    for (int i = 0; i < g_list_dlg.n && used < 32000; i++)
+        used += (size_t)snprintf(msg + used, 32768 - used, "\x1f%s\x1e%s",
+                                 g_list_dlg.labels[i], g_list_dlg.values[i]);
+    if (g_list_dlg.footer[0] && used < 32000)
+        used += (size_t)snprintf(msg + used, 32768 - used,
+                                 "\x1f@hint\x1e%s", g_list_dlg.footer);
+    dialog_overlay_send(msg);
+    free(msg);
+}
+
+static void dialog_publish_list(App *app, const char *title, DlgSelKind kind,
+                                float wf, float hf,
+                                const char *const *labels,
+                                const char *const *values, int n,
+                                const char *body, const char *footer)
+{
+    if (!app) return;
+    memset(&g_list_dlg, 0, sizeof(g_list_dlg));
+    g_list_dlg.valid = true;
+    g_list_dlg.sel_kind = kind;
+    g_list_dlg.wf = wf;
+    g_list_dlg.hf = hf;
+    snprintf(g_list_dlg.title, sizeof(g_list_dlg.title), "%s",
+             title ? title : "");
+    snprintf(g_list_dlg.body, sizeof(g_list_dlg.body), "%s", body ? body : "");
+    snprintf(g_list_dlg.footer, sizeof(g_list_dlg.footer), "%s",
+             footer ? footer : "");
+    g_list_dlg.input[0] = 0;
+    g_list_dlg.progress[0] = 0;
+    if (n > 64) n = 64;
+    if (n < 0) n = 0;
+    g_list_dlg.n = n;
+    for (int i = 0; i < n; i++) {
+        snprintf(g_list_dlg.labels[i], sizeof(g_list_dlg.labels[i]), "%s",
+                 labels && labels[i] ? labels[i] : "");
+        snprintf(g_list_dlg.values[i], sizeof(g_list_dlg.values[i]), "%s",
+                 values && values[i] ? values[i] : "");
+    }
+    list_dlg_send(app);
+}
+
+static void dialog_republish_list(App *app)
+{
+    list_dlg_send(app);
+}
+
+static void dialog_publish_rich(App *app, DlgSelKind kind, const char *title,
+                                const char *body, const char *input,
+                                const char *progress, const char *image,
+                                const char *block,
+                                const char *const *labels,
+                                const char *const *values, int n,
+                                const char *footer, float wf, float hf);
+
+/* Plain list dialog with an explicit selection model. */
+static void dialog_publish_rows(App *app, DlgSelKind kind, const char *title,
+                                const char *body, const char *const *labels,
+                                const char *const *values, int n,
+                                const char *footer, float wf, float hf)
+{
+    dialog_publish_rich(app, kind, title, body, NULL, NULL, NULL, NULL,
+                        labels, values, n, footer, wf, hf);
+}
+
+/* A list dialog with an optional image banner and a wrapped text block. */
+void ui_modal_publish_gamepad(App *app, const char *title, const char *body,
+                              const char *image, const char *const *labels,
+                              const char *const *values, int n,
+                              const char *footer)
+{
+    dialog_publish_rich(app, DLG_SEL_NONE, title, body, NULL, NULL, image,
+                        NULL, labels, values, n, footer, 0.54f, 0.84f);
+}
+
+static void dialog_publish_rich(App *app, DlgSelKind kind,
+                                const char *title, const char *body,
+                                const char *input, const char *progress,
+                                const char *image, const char *block,
+                                const char *const *labels,
+                                const char *const *values, int n,
+                                const char *footer, float wf, float hf)
+{
+    if (!app) return;
+    memset(&g_list_dlg, 0, sizeof(g_list_dlg));
+    g_list_dlg.valid = true;
+    g_list_dlg.sel_kind = kind;
+    g_list_dlg.wf = wf;
+    g_list_dlg.hf = hf;
+    snprintf(g_list_dlg.title, sizeof(g_list_dlg.title), "%s",
+             title ? title : "");
+    snprintf(g_list_dlg.body, sizeof(g_list_dlg.body), "%s", body ? body : "");
+    snprintf(g_list_dlg.footer, sizeof(g_list_dlg.footer), "%s",
+             footer ? footer : "");
+    snprintf(g_list_dlg.input, sizeof(g_list_dlg.input), "%s",
+             input ? input : "");
+    snprintf(g_list_dlg.progress, sizeof(g_list_dlg.progress), "%s",
+             progress ? progress : "");
+    snprintf(g_list_dlg.image, sizeof(g_list_dlg.image), "%s",
+             image ? image : "");
+    snprintf(g_list_dlg.block, sizeof(g_list_dlg.block), "%s",
+             block ? block : "");
+    if (n > 64) n = 64;
+    if (n < 0) n = 0;
+    g_list_dlg.n = n;
+    for (int i = 0; i < n; i++) {
+        snprintf(g_list_dlg.labels[i], sizeof(g_list_dlg.labels[i]), "%s",
+                 labels && labels[i] ? labels[i] : "");
+        snprintf(g_list_dlg.values[i], sizeof(g_list_dlg.values[i]), "%s",
+                 values && values[i] ? values[i] : "");
+    }
+    list_dlg_send(app);
+}
+
+/* Same layer dialog, with a single-line input and/or a progress state. */
+static void dialog_publish_form(App *app, const char *title, const char *body,
+                                const char *input, const char *progress,
+                                const char *const *labels,
+                                const char *const *values, int n,
+                                const char *footer, float wf, float hf)
+{
+    memset(&g_list_dlg, 0, sizeof(g_list_dlg));
+    g_list_dlg.valid = true;
+    g_list_dlg.sel_kind = n > 0 ? DLG_SEL_SEARCH : DLG_SEL_NONE;
+    g_list_dlg.wf = wf;
+    g_list_dlg.hf = hf;
+    snprintf(g_list_dlg.title, sizeof(g_list_dlg.title), "%s",
+             title ? title : "");
+    snprintf(g_list_dlg.body, sizeof(g_list_dlg.body), "%s", body ? body : "");
+    snprintf(g_list_dlg.footer, sizeof(g_list_dlg.footer), "%s",
+             footer ? footer : "");
+    snprintf(g_list_dlg.input, sizeof(g_list_dlg.input), "%s",
+             input ? input : "");
+    snprintf(g_list_dlg.progress, sizeof(g_list_dlg.progress), "%s",
+             progress ? progress : "");
+    if (n > 64) n = 64;
+    if (n < 0) n = 0;
+    g_list_dlg.n = n;
+    for (int i = 0; i < n; i++) {
+        snprintf(g_list_dlg.labels[i], sizeof(g_list_dlg.labels[i]), "%s",
+                 labels && labels[i] ? labels[i] : "");
+        snprintf(g_list_dlg.values[i], sizeof(g_list_dlg.values[i]), "%s",
+                 values && values[i] ? values[i] : "");
+    }
+    list_dlg_send(app);
+}
+
 static lv_obj_t *modal_panel(App *app, int w, int h)
 {
     /* One shared sizing/centring path; ui_modal_panel() caps the height to
@@ -191,6 +430,27 @@ void ui_build_modal_search(App *app)
     char search_hint[96];
     ui_button_hint(app, search_hint, sizeof(search_hint),
                    "上下 选择 / {A} 打开 / {B} 关闭");
+    {
+        char names[64][128];
+        const char *labs[64];
+        const char *vals[64];
+        int rn = 0;
+        for (int i = 0; i < list.count && rn < 64; i++) {
+            Game *g = list.items[i];
+            snprintf(names[rn], sizeof(names[rn]), "%s", g->name);
+            labs[rn] = names[rn];
+            vals[rn] = catalog_zh_name(g->platform_id);
+            rn++;
+        }
+        char in[300];
+        if (app->search_buf[0])
+            snprintf(in, sizeof(in), "%s", app->search_buf);
+        else
+            snprintf(in, sizeof(in), "输入游戏名称...");
+        dialog_publish_form(app, "搜索游戏", "在所有平台中按名称查找",
+                            in, NULL, labs, vals, rn, search_hint,
+                            0.52f, 0.74f);
+    }
     ui_label(panel, search_hint, FONT_XS, PAL.text3, 30, 474, 700, 20);
     if (app->search_focus >= 0 && app->search_focus < app->ui.modal_list_count &&
         app->ui.modal_list[app->search_focus])
@@ -304,6 +564,30 @@ void ui_build_modal_detail(App *app)
     ui_button_hint(app, detail_hint, sizeof(detail_hint),
                    "{A} 开始游戏 / {Y} 收藏 / {X} 编辑命令 / {B} 关闭");
     ui_label(panel, detail_hint, FONT_XS, PAL.text3, 30, 496, 700, 20);
+    {
+        char meta_line[512];
+        snprintf(meta_line, sizeof(meta_line), "%s%s%s%s%s",
+                 catalog_zh_name(g->platform_id),
+                 has_dev ? "  /  " : "", has_dev ? g->developer : "",
+                 has_date ? "  /  " : "", has_date ? g->release_date : "");
+        char *img = (g->cover_path && g->cover_path[0] &&
+                     file_exists(g->cover_path)) ? ui_img_src(g->cover_path)
+                                                  : NULL;
+        char played2[64];
+        char *pt = format_playtime(g->play_seconds);
+        snprintf(played2, sizeof(played2), "%d 次 / %s", g->play_count, pt);
+        free(pt);
+        const char *dlabs[4] = {"收藏", "游玩", "平台", "启动命令"};
+        const char *dvals[4] = {
+            g->favorite ? "已收藏" : "未收藏", played2,
+            catalog_zh_name(g->platform_id),
+            (g->command && g->command[0]) ? g->command : "默认"
+        };
+        dialog_publish_rich(app, DLG_SEL_NONE, g->name, meta_line,
+                            NULL, NULL, img, desc_text,
+                            dlabs, dvals, 4, detail_hint, 0.52f, 0.80f);
+        free(img);
+    }
 }
 
 /* ── Text ─────────────────────────────────────────────────────────────────── */
@@ -387,6 +671,20 @@ void ui_build_modal_text(App *app)
         lv_obj_add_event_cb(btn, text_browse_cb, LV_EVENT_CLICKED, app);
         modal_glass_fill(btn, false, true);
     }
+    {
+        char in[512];
+        if (app->text_purpose == TEXT_SMB_PASS) {
+            size_t n = strlen(app->input_buf);
+            if (n > sizeof(in) - 2) n = sizeof(in) - 2;
+            memset(in, '*', n);
+            in[n] = '\0';
+        } else {
+            snprintf(in, sizeof(in), "%s", app->input_buf);
+        }
+        if (!in[0]) snprintf(in, sizeof(in), "输入内容...");
+        dialog_publish_form(app, app->modal_title, app->modal_hint, in, NULL,
+                            NULL, NULL, 0, text_hint, 0.50f, 0.44f);
+    }
 }
 
 /* ── Confirm ──────────────────────────────────────────────────────────────── */
@@ -432,6 +730,10 @@ void ui_build_modal_confirm(App *app)
     ui_button_hint(app, confirm_hint, sizeof(confirm_hint),
                    "左右 选择 / {A} 确认 / {B} 取消");
     ui_label_center(panel, confirm_hint, FONT_XS, PAL.text3, 0, 254, 600, 20);
+    const char *cl[2] = {"确认", "取消"};
+    dialog_publish_list(app, app->modal_title, DLG_SEL_CONFIRM, 0.36f, 0.46f,
+                        cl, NULL, 2, app->modal_body,
+                        "左右 选择 / A 确认 / B 取消");
 }
 
 /* ── Choice ───────────────────────────────────────────────────────────────── */
@@ -567,6 +869,9 @@ void ui_build_modal_choice(App *app)
      * points past the end; clamp before indexing options[]. */
     if (app->choice_focus < 0) app->choice_focus = 0;
     if (app->choice_focus >= n) app->choice_focus = n - 1;
+    dialog_publish_list(app, app->modal_title, DLG_SEL_CHOICE, 0.44f, 0.70f,
+                        (const char *const *)opts, NULL, n, NULL,
+                        "上下 选择 / A 确认 / B 取消");
 
     int current = -1;
     if (app->choice_purpose == CHOICE_TIMEZONE) {
@@ -801,6 +1106,9 @@ static void menu_click_cb(lv_event_t *e)
     MenuAction acts[20];
     int n = 0;
     app_menu_labels(app, labels, acts, &n);
+    dialog_publish_list(app, "工具菜单", DLG_SEL_MENU, 0.42f, 0.74f,
+                        (const char *const *)labels, NULL, n, NULL,
+                        "上下 选择 / A 确认 / B 关闭");
     if (ctx->index >= 0 && ctx->index < n) app_run_menu_action(app, acts[ctx->index]);
 }
 
@@ -838,6 +1146,8 @@ static void ui_build_modal_menu_info(App *app)
     char hint[64];
     ui_button_hint(app, hint, sizeof(hint), "{A} / {B} / Esc 关闭");
     ui_label_center(panel, hint, FONT_XS, PAL.text3, 0, h - 34, 560, 20);
+    dialog_publish_rows(app, DLG_SEL_NONE, "文件属性", NULL,
+                        keys, vals, n, hint, 0.44f, 0.54f);
 }
 
 static int g_menu_scroll_y;
@@ -987,6 +1297,14 @@ void ui_build_modal_roots(App *app)
                    "{X} 添加目录 / {A} 移除选中目录 / {B} 关闭");
     ui_label(panel, roots_hint, FONT_XS, PAL.text3, 30,
              116 + visible * 44 + 2, 760, 20);
+    {
+        const char *rlabs[64];
+        int rn = count > 64 ? 64 : count;
+        for (int i = 0; i < rn; i++) rlabs[i] = app->config.roots[i];
+        dialog_publish_rows(app, DLG_SEL_ROOTS, "游戏目录",
+                            "太极会扫描这些目录下的平台子文件夹",
+                            rlabs, NULL, rn, roots_hint, 0.50f, 0.68f);
+    }
 }
 
 /* ── Mapping ──────────────────────────────────────────────────────────────── */
@@ -1033,6 +1351,24 @@ void ui_build_modal_mapping(App *app)
     ui_label_center(mcancel, "取消", FONT_SM, PAL.text2, 0, 8, 110, 22);
     lv_obj_add_event_cb(mcancel, text_cancel_cb, LV_EVENT_CLICKED, app);
     modal_glass_fill(mcancel, false, true);
+    {
+        const char *ml[4] = {step_a, step_b, step_x, step_y};
+        char mv[4][64];
+        for (int i = 0; i < 4; i++) {
+            if (i < app->mapping_step)
+                snprintf(mv[i], sizeof(mv[i]), "按钮 #%d",
+                         app->mapping_values[i]);
+            else if (i == app->mapping_step)
+                snprintf(mv[i], sizeof(mv[i]), "请按键...");
+            else
+                snprintf(mv[i], sizeof(mv[i]), "等待");
+        }
+        dialog_publish_rows(app, DLG_SEL_MAPPING, "手动按键映射",
+                            "依次按下手柄上要绑定的按键。Esc 取消。",
+                            ml, (const char *const *)mv, 4,
+                            "捕获后会自动保存并启用自定义映射 / Esc 取消",
+                            0.44f, 0.60f);
+    }
     (void)panel_title;
 }
 
@@ -1070,6 +1406,20 @@ void ui_build_modal_help(App *app)
         if (tw > label_w) label_w = tw;
     }
     label_w = ui_clamp(label_w + 16, 120, 260);
+    {
+        char hk[16][96];
+        const char *hl[16];
+        const char *hv[16];
+        int hn = nr > 16 ? 16 : nr;
+        for (int i = 0; i < hn; i++) {
+            ui_button_hint(app, hk[i], sizeof(hk[i]), rows[i].k);
+            hl[i] = hk[i];
+            hv[i] = rows[i].d;
+        }
+        dialog_publish_list(app, "操作帮助", DLG_SEL_NONE, 0.52f, 0.76f,
+                            hl, hv, hn, "手柄按键 / 键盘按键",
+                            "上下 滚动 / A / B / Esc 关闭");
+    }
     int desc_x = 36 + label_w;
     int desc_w = 768 - label_w;
     lv_obj_update_layout(panel);
@@ -1085,11 +1435,14 @@ void ui_build_modal_help(App *app)
     lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
     ui_scrollbar_style(scroll);
     lv_obj_add_flag(scroll, LV_OBJ_FLAG_SCROLLABLE);
-    int row_h = 24;
+    /* Row pitch must follow the scaled font, otherwise a fitted sheet at
+     * 1.8x draws the key labels on top of each other. */
+    int row_h = ui_unscale_y(lv_font_get_line_height(FONT_SM)) + 6;
+    if (row_h < 22) row_h = 22;
     for (int i = 0; i < nr; i++) {
         ui_button_hint(app, lab, sizeof(lab), rows[i].k);
-        lv_obj_t *kl = ui_label(scroll, lab, FONT_MD, PAL.accent2, 0,
-                                i * row_h, label_w - 8, 22);
+        lv_obj_t *kl = ui_label(scroll, lab, FONT_SM, PAL.accent2, 0,
+                                i * row_h, label_w - 8, row_h - 2);
         lv_label_set_long_mode(kl, LV_LABEL_LONG_DOT);
         lv_obj_t *d = ui_label(scroll, rows[i].d, FONT_SM, PAL.text2,
                               label_w, i * row_h + 2, desc_w - 6, 22);
@@ -1131,6 +1484,20 @@ void ui_build_modal_editor_help(App *app)
         { "{L2} / {R2}", "跳到首行 / 末行" },
     };
     int n = (int)(sizeof(rows) / sizeof(rows[0]));
+    {
+        char ek[16][96];
+        const char *el[16];
+        const char *ev[16];
+        int en = n > 16 ? 16 : n;
+        for (int i = 0; i < en; i++) {
+            ui_button_hint(app, ek[i], sizeof(ek[i]), rows[i].keys);
+            el[i] = ek[i];
+            ev[i] = rows[i].desc;
+        }
+        dialog_publish_list(app, "文本编辑器", DLG_SEL_NONE, 0.46f, 0.64f,
+                            el, ev, en, "手柄按键 / 键盘按键",
+                            "A / B 关闭");
+    }
     int y = 92;
     for (int i = 0; i < n; i++) {
         char keys[80];
@@ -1229,6 +1596,19 @@ void ui_build_modal_smb_share(App *app)
     char hintbuf[96];
     ui_button_hint(app, hintbuf, sizeof(hintbuf), "{A} 确认 / {B} 关闭");
     ui_label_center(panel, hintbuf, FONT_XS, PAL.text3, 0, 292, 700, 18);
+    {
+        const char *sl[2] = {"访问权限",
+                             is_new ? "创建共享" : "删除共享"};
+        char sv0[32];
+        snprintf(sv0, sizeof(sv0), "%s",
+                 sh->writable ? "访客读写" : "访客只读");
+        const char *sv[2] = {sv0, ""};
+        char sbody[600];
+        snprintf(sbody, sizeof(sbody), "%s  ·  %s", sh->name, sh->path);
+        dialog_publish_rows(app, DLG_SEL_SMB,
+                            is_new ? "共享文件夹" : "共享设置", sbody,
+                            sl, sv, 2, hintbuf, 0.46f, 0.50f);
+    }
 }
 
 /* ── Power menu ───────────────────────────────────────────────────────────── */
@@ -1240,6 +1620,31 @@ static void power_clicked(lv_event_t *e)
     ctx->app->power_focus = ctx->index;
     ui_update_power_focus(ctx->app);
     app_power_action(ctx->app, ctx->index);
+}
+
+/* The power menu is drawn by the taiji-dialog layer (compositor glass), so
+ * the in-app sheet is only the input model. */
+static void power_publish(App *app)
+{
+    if (!app) return;
+    static const char *labels[4] = {"休眠", "重启", "关机", "登出"};
+    float base = ui_get_base_scale();
+    if (base < 0.1f) base = 1.0f;
+    int usable_h = app->layout.content_h;
+    if (usable_h <= 0) usable_h = app->layout.h * 70 / 100;
+    int w = (int)((float)app->layout.w * 0.46f * base);
+    int h = (int)((float)usable_h * 0.62f * base);
+    if (w > 1000) w = 1000;
+    if (w < 300) w = 300;
+    if (h < 420) h = 420;
+    char msg[2048];
+    size_t used = (size_t)snprintf(msg, sizeof(msg),
+                                   "show\x1f电源菜单\x1f%d\x1f%d\x1f%d",
+                                   app->power_focus, w, h);
+    for (int i = 0; i < 4 && used < sizeof(msg) - 32; i++)
+        used += (size_t)snprintf(msg + used, sizeof(msg) - used,
+                                 "\x1f%s\x1e", labels[i]);
+    dialog_overlay_send(msg);
 }
 
 void ui_update_power_focus(App *app)
@@ -1258,6 +1663,7 @@ void ui_update_power_focus(App *app)
         lv_obj_set_style_shadow_width(btn, 0, 0);
         if (focused) ui_focus_rainbow_animate(btn);
     }
+    power_publish(app);
 }
 
 void ui_build_modal_power(App *app)
@@ -1322,6 +1728,9 @@ void ui_build_modal_scan(App *app)
              104, 102, 300, 24);
     ui_label(panel, "文件较多时可能需要几秒", FONT_XS, PAL.text3,
              40, 146, 380, 20);
+    dialog_publish_form(app, "正在扫描游戏库...", "识别平台、封面与游戏资料",
+                        NULL, "文件较多时可能需要几秒", NULL, NULL, 0,
+                        NULL, 0.34f, 0.40f);
     (void)app;
 }
 
@@ -1432,6 +1841,19 @@ void ui_build_modal_oobe_date(App *app)
     ui_button_hint(app, hint, sizeof(hint),
                    tr("左右 选择 / 上下 调整 / {A} 应用 / {B} 取消"));
     ui_label_center(panel, hint, FONT_XS, PAL.text3, 0, 310, 640, 20);
+    {
+        const char *dl[5] = {"年", "月", "日", "时", "分"};
+        char dv[5][16];
+        snprintf(dv[0], sizeof(dv[0]), "%04d", app->oobe_date[0]);
+        snprintf(dv[1], sizeof(dv[1]), "%02d", app->oobe_date[1]);
+        snprintf(dv[2], sizeof(dv[2]), "%02d", app->oobe_date[2]);
+        snprintf(dv[3], sizeof(dv[3]), "%02d", app->oobe_date[3]);
+        snprintf(dv[4], sizeof(dv[4]), "%02d", app->oobe_date[4]);
+        dialog_publish_rows(app, DLG_SEL_DATE, tr("设置日期与时间"),
+                            tr("左右选择要修改的部分，上下调整数值；应用后会关闭自动时间同步。"),
+                            dl, (const char *const *)dv, 5, hint,
+                            0.44f, 0.64f);
+    }
 }
 
 void ui_oobe_date_focus_update(App *app)
@@ -1463,8 +1885,10 @@ void ui_choice_focus_update(App *app)
     if (app->choice_purpose == CHOICE_CORE ||
         idx < g_ch_first || idx >= g_ch_first + g_ch_built) {
         ui_refresh_modal(app);
+        dialog_republish_list(app);
         return;
     }
+    dialog_republish_list(app);
     lv_obj_t *focus = NULL;
     for (int k = 0; k < g_ch_built; k++) {
         lv_obj_t *row = g_ch_rows[k];

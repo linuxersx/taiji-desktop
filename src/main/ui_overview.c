@@ -100,6 +100,7 @@ static uint32_t g_zoom_start_ms;
 static char g_zoom_thumb[1024];
 static int g_zoom_radius = 16;
 static struct App *g_zoom_app;
+static bool overview_card_known(lv_obj_t *card);
 
 static void close_anim_exec(void *var, int32_t v)
 {
@@ -242,7 +243,7 @@ static void ov_zoom_exec(void *var, int32_t v)
 static void ov_zoom_done(lv_anim_t *a)
 {
     lv_obj_t *card = lv_anim_get_user_data(a);
-    if (card) ui_report_focus_widget(card);
+    if (overview_card_known(card)) ui_report_focus_widget(card);
 }
 
 /* How much the focused card must grow to cover the overview's content slot
@@ -311,7 +312,7 @@ static void zoom_rect_done(lv_anim_t *a)
     }
     g_zoom_curtain = NULL;
     if (img) lv_obj_del(img); /* delete event frees z */
-    if (card) ui_report_focus_widget(card);
+    if (overview_card_known(card)) ui_report_focus_widget(card);
 }
 
 /* If the shrink animation never got a chance to run (app was still waking up
@@ -331,7 +332,16 @@ void ui_overview_zoom_watchdog(void)
         lv_obj_del(g_zoom_curtain);
     g_zoom_curtain = NULL;
     if (img && lv_obj_is_valid(img)) lv_obj_del(img);
-    if (g_zoom_card) ui_report_focus_widget(g_zoom_card);
+    if (overview_card_known(g_zoom_card)) ui_report_focus_widget(g_zoom_card);
+}
+
+static bool overview_card_known(lv_obj_t *card)
+{
+    if (!card) return false;
+    for (int i = 0; i < 16; i++)
+        if (g_zoom_app && g_zoom_app->ui.overview_cards[i] == card)
+            return true;
+    return false;
 }
 
 static void zoom_img_deleted(lv_event_t *e)
@@ -666,15 +676,36 @@ static lv_obj_t *overview_card(App *app, lv_obj_t *parent, TaskEntry *t,
     return card;
 }
 
+/* Transition overlays live on the screen (not on the page root), so a page
+ * clean can orphan them.  An orphaned hold curtain is an opaque PAL.bg sheet
+ * that sits under the next page and hides the wallpaper and every presenter
+ * glass quad, leaving a flat black desktop after repeated multitask trips. */
+static void overview_drop_transients(void)
+{
+    if (g_hold_curtain && lv_obj_is_valid(g_hold_curtain)) {
+        lv_anim_del(g_hold_curtain, NULL);
+        lv_obj_del(g_hold_curtain);
+    }
+    g_hold_curtain = NULL;
+    if (g_zoom_curtain && lv_obj_is_valid(g_zoom_curtain)) {
+        lv_anim_del(g_zoom_curtain, NULL);
+        lv_obj_del(g_zoom_curtain);
+    }
+    g_zoom_curtain = NULL;
+    if (g_zoom_overlay && lv_obj_is_valid(g_zoom_overlay)) {
+        lv_anim_del(g_zoom_overlay, NULL);
+        lv_obj_del(g_zoom_overlay);
+    }
+    g_zoom_overlay = NULL;
+}
+
 void ui_build_overview(App *app)
 {
     /* The screen clean in ui_build() removed any previous overlay. */
-    g_zoom_overlay = NULL;
+    overview_drop_transients();
     g_zoom_card = NULL;
     g_zoom_started = false;
     g_zoom_thumb[0] = '\0';
-    g_zoom_curtain = NULL;
-    g_hold_curtain = NULL;
     g_zoom_app = app;
     UiLayout *L = &app->layout;
     if (g_focus_only) {
@@ -689,6 +720,7 @@ void ui_build_overview(App *app)
     } else {
         ui_screen_background(app, NULL, PAL.accent);
     }
+    g_overview_stage = NULL;
     app->ui.overview_stage = NULL;
     app->ui.overview_main_card = NULL;
     app->ui.overview_card_count = 0;
@@ -931,16 +963,46 @@ bool ui_overview_paging_active(void)
 
 /* Explicitly tear the overview widgets down before returning to a page; the
  * transparent screen can otherwise leave the card/footer as ghost widgets. */
+void ui_overview_forget_widgets(void)
+{
+    overview_drop_transients();
+    g_overview_counter = NULL;
+    g_overview_stage = NULL;
+    if (g_zoom_app) {
+        memset(g_zoom_app->ui.overview_cards, 0,
+               sizeof(g_zoom_app->ui.overview_cards));
+        g_zoom_app->ui.overview_card_count = 0;
+        g_zoom_app->ui.overview_main_card = NULL;
+    }
+}
+
 void ui_overview_cleanup(void)
 {
+    ui_focus_forget_all();
+    /* Cancel every overview animation before the widgets die: their completed
+     * callbacks still reference the card objects. */
+    if (g_overview_stage && lv_obj_is_valid(g_overview_stage))
+        lv_anim_del(g_overview_stage, NULL);
+    overview_drop_transients();
+    /* Drop focus/footer pointers before anything is deleted so no late update
+     * can touch freed objects. */
+    if (g_zoom_app) {
+        g_zoom_app->ui.footer = NULL;
+        g_zoom_app->ui.footer_title_label = NULL;
+        g_zoom_app->ui.footer_count_label = NULL;
+        memset(g_zoom_app->ui.overview_cards, 0,
+               sizeof(g_zoom_app->ui.overview_cards));
+        g_zoom_app->ui.overview_card_count = 0;
+        g_zoom_app->ui.overview_main_card = NULL;
+    }
+    if (g_overview_counter && lv_obj_is_valid(g_overview_counter))
+        lv_obj_del(g_overview_counter);
+    g_overview_counter = NULL;
     if (g_overview_stage && lv_obj_is_valid(g_overview_stage))
         lv_obj_del(g_overview_stage);
     g_overview_stage = NULL;
-    g_zoom_overlay = NULL;
     g_zoom_card = NULL;
     g_zoom_started = false;
-    g_zoom_curtain = NULL;
-    g_hold_curtain = NULL;
 }
 
 void ui_build_overview_focus(struct App *app)

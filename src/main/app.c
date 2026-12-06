@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <stdarg.h>
 #include "app.h"
+#include "present_glass.h"
 #include "glass_backend.h"
 #include "ui_glass_backdrop.h"
 #include "external_osk.h"
@@ -1700,6 +1701,31 @@ static bool control_overlay_send(const char *msg)
     return n == (ssize_t)strlen(msg);
 }
 
+/* One datagram to the dialog overlay: the compositor gives that layer the
+ * live frosted backdrop, so the sheet refracts the real page (the same path
+ * the control centre uses).  Field-separated with 0x1f. */
+bool dialog_overlay_send(const char *msg)
+{
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (!rt || !*rt) return false;
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/taiji/dialog.sock", rt);
+    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (fd < 0) return false;
+    fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC);
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    size_t plen = strlen(path);
+    if (plen >= sizeof(addr.sun_path)) plen = sizeof(addr.sun_path) - 1;
+    memcpy(addr.sun_path, path, plen);
+    addr.sun_path[plen] = '\0';
+    ssize_t n = sendto(fd, msg, strlen(msg), 0,
+                       (struct sockaddr *)&addr, sizeof(addr));
+    close(fd);
+    return n == (ssize_t)strlen(msg);
+}
+
 static int control_overlay_connected_wifi(App *app)
 {
     for (int i = 0; i < app->wifi.count; i++)
@@ -1913,6 +1939,12 @@ void app_control_overlay_update(App *app)
         ui_focus_clear();
         backend_set_focus_rect(&app->backend, 0, 0, 0, 0, 0, false);
         control_overlay_pause_refresh(true);
+        /* Remember where the page focus was so closing can put it back. */
+        app->control_focus_saved = true;
+        app->control_prev_desk_on_side = app->desk_on_side;
+        app->control_prev_menu_bar = app->menu_bar_focus;
+        app->control_prev_home_section = app->home_section;
+        app->control_prev_home_focus = app->home_focus;
     }
     g_control_overlay_active = true;
 
@@ -2797,9 +2829,11 @@ static void app_close_overview_finish(App *app, bool rebuild, bool restore_scale
         }
     }
     ui_overview_cleanup();
-    /* Transparent root: wipe every old widget so no overview chrome (title,
-     * footer pill, count) can survive into the returned page. */
-    if (app->ui.root) lv_obj_clean(app->ui.root);
+    /* Drop focus pointers before any widget is deleted.  Do NOT wipe the
+     * whole root here: the layout plugin caches its wallpaper background and
+     * deleting it behind its back left the home page black.  The overview's
+     * own stage/footer/counter are removed by ui_overview_cleanup(). */
+    ui_focus_forget_all();
     app->screen = app->overview_return_screen;
     app->status_on_bar = false;
     app->nav_on_bar = false;
@@ -2808,7 +2842,20 @@ static void app_close_overview_finish(App *app, bool rebuild, bool restore_scale
     app->overview_kill_armed = false;
     app->overview_animate = false;
     g_overview_close_covered = false;
-    if (rebuild) app_rebuild(app);
+    if (rebuild) {
+        app_rebuild(app);
+        /* Make sure the presenter did not stay in the static page-pass mode,
+         * and re-bake the rebuilt widgets once. */
+        present_set_page_live(true);
+        backdrop_set_modal_build(false);
+        ui_glassify_pending();
+        /* The wallpaper itself is unchanged by the overview.  Only refresh
+         * the glass materials; regenerating the wallpaper here cost ~2.7 s
+         * per close and left the desktop black while it was regenerating. */
+        backdrop_rebake_all();
+        backdrop_reposition_all();
+        backend_request_full_redraw(&app->backend);
+    }
 }
 
 void app_close_overview(App *app)
@@ -3557,15 +3604,65 @@ void app_open_choice(App *app, ChoicePurpose purpose, const char *title)
     ui_build_modal(app);
 }
 
+/* Single deterministic recovery after the control-centre layer closes.
+ * Rebuild the page from scratch (fresh focus ring) and refresh every glass
+ * material, so neither the ring nor the liquid glass can stay missing. */
+static void app_restore_after_control(App *app)
+{
+    /* The page was never hidden or rebuilt while the control centre was up,
+     * so the widget that had the ring before opening is normally still
+     * alive.  Restore that exact ring; rebuild only when it really vanished
+     * (a rebuild here was what made the ring jump to the first item). */
+    if (app->control_return_status) {
+        int n = app->ui.status_item_count;
+        if (n > 0) {
+            app->status_on_bar = true;
+            app->nav_on_bar = false;
+            if (app->control_return_status_focus < 0)
+                app->control_return_status_focus = 0;
+            if (app->control_return_status_focus >= n)
+                app->control_return_status_focus = n - 1;
+            app->status_focus = app->control_return_status_focus;
+            ui_update_status_focus(app);
+            ui_update_nav_focus(app);
+        }
+        app->control_return_status = false;
+    }
+    if (app->control_focus_saved) {
+        /* The control centre is not a page: closing it must not move the
+         * page focus.  A stray rebuild used to flip desk_on_side and park the
+         * ring on the first sidebar entry; restore the exact pre-open state
+         * so the home builder re-rings the same card/section. */
+        app->desk_on_side = app->control_prev_desk_on_side;
+        app->menu_bar_focus = app->control_prev_menu_bar;
+        app->home_section = app->control_prev_home_section;
+        app->home_focus = app->control_prev_home_focus;
+        app->control_focus_saved = false;
+    }
+    app->control_closed_at = lv_tick_get();
+    app->modal = MODAL_NONE;
+    app->modal_closing = false;
+    app->control_closing = false;
+    /* The hidden in-app control panel is only a state model; if it is left
+     * alive, ui_tick keeps treating the page as "modal owns focus" and hides
+     * the page ring forever.  Destroy it before restoring the ring. */
+    ui_close_modal_visual(app);
+    ui_page_restore_live();
+    ui_glass_snapshot_clear();
+    ui_focus_rearm(app);
+    ui_glassify_pending();
+    backdrop_rebake_all();
+    backdrop_reposition_all();
+    backend_request_full_redraw(&app->backend);
+}
+
 void app_close_modal(App *app)
 {
     if (app->modal == MODAL_NONE || app->modal_closing) return;
     if (app->modal == MODAL_CONTROL) {
-        /* The overlay steals the ring while it is up.  If there is no saved
-         * page widget to give it back to, rebuild the page on close so its
-         * normal focus frame comes back instead of leaving no ring at all. */
-        if (!ui_focus_return_available()) app->restore_focus_after_modal = true;
         app_control_overlay_hide();
+        app_restore_after_control(app);
+        return;
     }
     /* Keep the page snapshot alive through the fade; it is released when the
      * modal fully closes. */
@@ -5668,32 +5765,11 @@ static void modal_input(App *app, InputAction action, const char *text)
     if (app->modal == MODAL_TEXT) { modal_text_input(app, action, text); return; }
     if (app->modal == MODAL_APP) { modal_app_input(app, action); return; }
     if (app->modal == MODAL_CONTROL) {
-        if (action == IN_CANCEL || action == IN_B || action == IN_START) {
-            if (app->control_view == STATUS_WIFI && app->control_col == 1) {
-                if (app->control_row == 2 && app->power_adv_open) {
-                    app->power_adv_open = false;
-                    app->adv_focus = -1;
-                } else {
-                    app->control_col = 0;
-                }
-                ui_refresh_control_modal(app);
-                return;
-            }
-            /* Battery/volume are sub-pages of the R2 control centre now: B
-             * returns to the Wi-Fi/Bluetooth/power/volume row list instead of
-             * closing the whole panel. */
-            if (app->control_subview &&
-                (app->control_view == STATUS_BATTERY ||
-                 app->control_view == STATUS_VOLUME)) {
-                int ret_row = app->control_view == STATUS_BATTERY ? 2 : 3;
-                app->control_view = STATUS_WIFI;
-                app->control_subview = false;
-                app->control_row = ret_row;
-                app->control_col = 0;
-                app->control_focus = 0;
-                ui_refresh_control_modal(app);
-                return;
-            }
+        /* B, R2 and Start always dismiss the whole control centre.  Drilling
+         * back out of a pane with B made the panel look impossible to close;
+         * use the D-pad/left to move between rows and panes instead. */
+        if (action == IN_CANCEL || action == IN_B || action == IN_START ||
+            action == IN_RT) {
             app_close_modal(app);
             return;
         }
@@ -7367,6 +7443,23 @@ static void app_trace(const char *fmt, ...)
 void app_input(App *app, InputAction action, const char *text)
 {
     if (action == IN_NONE) return;
+    /* Physical B / Circle always closes the control centre, even when the
+     * user's face-button mapping swapped A/B or a sub-pane is open. */
+    if (action == IN_PAD_BACK) {
+        /* Physical B / Circle is the cancel key for whatever owns the screen.
+         * Treat it as IN_CANCEL so every dialog (confirm, editor, power, …)
+         * closes through its own handler instead of only the two overlays. */
+        if (app->modal == MODAL_NONE) return;
+        action = IN_CANCEL;
+    }
+    /* The app editor is drawn on its own layer and sits above every in-app
+     * dialog; a cancel must close it first or the dialog underneath (e.g. the
+     * search box) would swallow the key and the editor could never close. */
+    if (app->modal == MODAL_APP &&
+        (action == IN_CANCEL || action == IN_B)) {
+        app_close_modal(app);
+        return;
+    }
     app_trace("action=%d modal=%d ime=%d text=%s", (int)action, app->modal,
               app->ime_visible, text ? text : "");
     if (!app->ime_handling && app->ime_visible && app->ui.keyboard &&
@@ -7424,6 +7517,13 @@ void app_input(App *app, InputAction action, const char *text)
         app_rescan(app);
         return;
     }
+    /* Closing the control centre can deliver the same cancel/B a second time
+     * (the overlay and the page both see it).  Swallow it for a moment so the
+     * page does not move its focus to the first sidebar item. */
+    if (app->modal == MODAL_NONE && app->control_closed_at &&
+        (action == IN_CANCEL || action == IN_B) &&
+        (uint32_t)(lv_tick_get() - app->control_closed_at) < 700)
+        return;
     if (app->modal != MODAL_NONE) { modal_input(app, action, text); return; }
     if (app->oobe && app->files_pick == FILES_PICK_NONE) {
         oobe_input(app, action);
@@ -7629,6 +7729,23 @@ static void test_toast_timer_cb(lv_timer_t *t)
     if (!app) return;
     ui_toast(app, "测试提示：主题已更新");
     app_rebuild(app);
+}
+
+/* Test-only: while TAIJI_TEST_APP_EDITOR_ROW is set, drive the editor to the
+ * requested row and then dismiss it with B once its screenshot is taken. */
+static void test_app_editor_timer_cb(lv_timer_t *t)
+{
+    App *app = lv_timer_get_user_data(t);
+    static int ticks;
+    if (!app || ++ticks < 1) return;
+    int want = 0;
+    const char *row = getenv("TAIJI_TEST_APP_EDITOR_ROW");
+    if (!row) { lv_timer_delete(t); return; }
+    if (strcmp(row, "last") == 0) want = 10;
+    else want = atoi(row);
+    app->app_edit_row = want;
+    ui_update_modal_app(app);
+    lv_timer_delete(t);
 }
 
 static void test_modal_timer_cb(lv_timer_t *t)
@@ -7884,7 +8001,19 @@ void app_run(App *app)
             else if (strcmp(tm, "power") == 0) app->modal = MODAL_POWER;
             if (app->modal != MODAL_NONE) ui_build_modal(app);
         }
+        /* Test screenshot staging: open the app editor on a chosen row so a
+         * screenshot shows either the top or the scrolled-to-bottom list. */
+        if (getenv("TAIJI_TEST_APP_EDITOR")) {
+            app_goto_screen(app, SCREEN_APPS);
+            app_rebuild(app);
+            app->app_edit_index = 0;
+            app->app_edit_row = 0;
+            app->modal = MODAL_APP;
+            ui_build_modal(app);
+        }
         if (tm && *tm) lv_timer_create(test_modal_timer_cb, 800, app);
+        if (getenv("TAIJI_TEST_APP_EDITOR_ROW"))
+            lv_timer_create(test_app_editor_timer_cb, 900, app);
         if (getenv("TAIJI_TEST_TOAST"))
             lv_timer_create(test_toast_timer_cb, 1500, app);
     }
@@ -8474,8 +8603,8 @@ void app_run(App *app)
              * is gone while the control modal is still active, close that
              * modal properly so the page, glass and ring are restored. */
             if (app->modal == MODAL_CONTROL) {
-                app->control_closing = false;
-                app_close_modal(app);
+                app_control_overlay_hide();
+                app_restore_after_control(app);
             } else {
                 ui_focus_rearm(app);
             }

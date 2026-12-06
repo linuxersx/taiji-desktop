@@ -204,7 +204,8 @@ static struct taiji_layer_surface *find_osd_layer(
 		}
 		if (surface->namespace == NULL)
 			continue;
-		if (strcmp(surface->namespace, "taiji-control") == 0) {
+		if (strcmp(surface->namespace, "taiji-control") == 0 ||
+		    strcmp(surface->namespace, "taiji-dialog") == 0) {
 			control = layer;
 		} else if (strcmp(surface->namespace, "taiji-osd") == 0) {
 			osd = layer;
@@ -902,14 +903,23 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 	int card_x = 0, card_y = 0;
 	int full_w = lw, full_h = lh;
 	int radius_override = 0;
+	bool dialog = surface->namespace != NULL &&
+		strcmp(surface->namespace, "taiji-dialog") == 0;
 	bool control = surface->namespace != NULL &&
-		strcmp(surface->namespace, "taiji-control") == 0;
+		(strcmp(surface->namespace, "taiji-control") == 0) || dialog;
 	if (control) {
-		/* The control-centre layer is sized to the panel itself: blur the
-		 * whole surface and give it the panel's rounded corners. */
+		/* The control-centre and dialog layers are sized to the panel itself:
+		 * blur the whole surface and give it the panel's rounded corners.
+		 * Both share one recipe so the dialog is literally the same material
+		 * as the control centre, not a lookalike. */
 		card_x = 0;
 		card_y = 0;
-		radius_override = 30;
+		/* Scale the frost corners with the layer: the client scales its own
+		 * panel radius with the output, so a fixed 30 would pinch at 2x. */
+		double base_w = dialog ? 998.0 : 960.0;
+		radius_override = (int)lround(30.0 * (double)full_w / base_w);
+		if (radius_override < 12) radius_override = 12;
+		if (radius_override > 90) radius_override = 90;
 	} else if (osd_card_bbox(server, layer, full_w, full_h, &card_x, &card_y, &lw, &lh)) {
 		/* glass matches the card, not the transparent layer padding */
 	} else {
@@ -1290,18 +1300,11 @@ void taiji_blur_before_commit(struct taiji_server *server,
 		return;
 	}
 
-	if (!out->blur_force && server->blur_rect_w > 0) {
-		int lw = (int)layer->layer_surface->current.actual_width;
-		int lh = (int)layer->layer_surface->current.actual_height;
-		int card_x = 0, card_y = 0;
-		osd_card_bbox(server, layer, lw, lh, &card_x, &card_y, &lw, &lh);
-		int lx = layer->scene_layer->tree->node.x + card_x;
-		int ly = layer->scene_layer->tree->node.y + card_y;
-		if (lx == server->blur_rect_x && ly == server->blur_rect_y &&
-				lw == server->blur_rect_w && lh == server->blur_rect_h) {
-			return;
-		}
-	}
+	/* blur_dirty is set by commits of the windows *behind* the glass layer,
+	 * so the backdrop changed even if the glass rect is identical.  Skipping
+	 * the snapshot on a matching rect kept the first (sometimes empty) capture
+	 * forever, which showed up as the control centre losing its glass. */
+	(void)server->blur_rect_w;
 	out->blur_force = false;
 	snapshot(server, out, scene_output, layer);
 }

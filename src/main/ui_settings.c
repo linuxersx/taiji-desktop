@@ -492,15 +492,25 @@ void ui_build_settings(App *app)
         int list_y = header_used;
         /* Comfortable tiers, not list_h/3: the compact row never shrinks to
          * make the category fit, and the viewport clips the last row. */
+        lv_font_t *title_font = L->w < 600 ? FONT_MD :
+                                (L->w >= 700 ? FONT_LG : FONT_MD);
         int rh = compact ? 44 : L->settings_row_h;
+        /* Rows must fit the title font's full line box; a 44 px row with a
+         * 50+ px CJK line height clipped the top of the glyphs. */
+        int need_h = lv_font_get_line_height(title_font) + 12;
+        if (rh < need_h) rh = need_h;
         int avail_h = L->settings_panel_h - list_y - 8;
         int full_rows = rh > 0 ? avail_h / rh : 0;
         if (full_rows < 1) full_rows = 1;
         int list_h = full_rows * rh;
         if (list_h < 40) list_h = 40;
+        /* Centre the visible rows in the area below the header; otherwise
+         * the block hugged the header and left all the slack at the bottom. */
+        int list_yc = list_y;
+        if (avail_h > list_h) list_yc = list_y + (avail_h - list_h) / 2;
         lv_obj_t *list = lv_obj_create(panel);
         lv_obj_remove_style_all(list);
-        lv_obj_set_pos(list, ui_scale_x(inner), ui_scale_y(list_y));
+        lv_obj_set_pos(list, ui_scale_x(inner), ui_scale_y(list_yc));
         lv_obj_set_size(list, ui_scale_x(L->settings_panel_w - inner * 2), ui_scale_y(list_h));
         lv_obj_set_style_pad_all(list, 0, 0);
         lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
@@ -522,13 +532,11 @@ void ui_build_settings(App *app)
             /* Third-level options are flat text on the content panel's
              * single glass sheet, like the secondary rail. */
             (void)rr;
-            lv_font_t *title_font = L->w < 600 ? FONT_MD :
-                                    (L->w >= 700 ? FONT_LG : FONT_MD);
             const char *tail = kind == 1 ? ">" : "";
             char right[600];
             if (value[0]) snprintf(right, sizeof(right), "%s  %s", tr(value), tail);
             else snprintf(right, sizeof(right), "%s", tail);
-            lv_obj_t *r = ui_comp_setting_row(list, 0, ry, rw, rh - 4,
+            lv_obj_t *r = ui_comp_setting_row(list, 0, ry, rw, rh,
                                               title, title_font, right, FONT_SM,
                                               kind == 3);
             SetClickCtx *ctx = xmalloc(sizeof(*ctx));
@@ -542,7 +550,8 @@ void ui_build_settings(App *app)
             ui_label(list, "这个分类暂时没有可调整的项目。", FONT_MD, PAL.text2,
                      0, 0, rw, 30);
         }
-        ui_bottom_fade(panel, inner, list_y + list_h - 24, rw, 24);
+        /* No bottom fade on the settings list: the dark strip read as a
+         * black bar under the last row.  The list still scrolls. */
         lv_obj_update_layout(list);
         if (total > 0 && app->settings_row >= 0 &&
             app->settings_row < app->ui.settings_row_count) {

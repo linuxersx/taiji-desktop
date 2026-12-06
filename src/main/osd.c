@@ -1020,12 +1020,15 @@ int main(int argc, char **argv)
     int max_w = g_screen_w - OSD_MARGIN * 2 - g_pad * 2;
     g_w = g_screen_w * 42 / 100;
     if (g_w < 320) g_w = 320;
-    if (g_w > 620) g_w = 620;
+    /* Proportional cap: 620 px at 1920 (the current look), larger on bigger
+     * outputs instead of a fixed pixel ceiling. */
+    int wcap = g_screen_w * 32 / 100;
+    if (wcap < 620) wcap = 620;
+    if (g_w > wcap) g_w = wcap;
     if (g_w > max_w) g_w = max_w;
     if (g_w < 80) g_w = 80;
     g_h = g_w * 30 / 100;
     if (g_h < 96) g_h = 96;
-    if (g_h > 190) g_h = 190;
     g_card_x = g_pad;
     g_card_y = g_pad;
     g_stage_w = g_w + g_pad * 2;
@@ -1039,7 +1042,7 @@ int main(int argc, char **argv)
     {
         float osd_fs = (float)g_h / 96.0f;
         if (osd_fs < 1.0f) osd_fs = 1.0f;
-        if (osd_fs > 2.2f) osd_fs = 2.2f;
+        if (osd_fs > 4.0f) osd_fs = 4.0f;
         theme_set_scale(osd_fs);
     }
     ui_build();

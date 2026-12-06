@@ -43,7 +43,7 @@
 #define CTRL_MARGIN 24
 #define CTRL_ROWS 4
 #define CTRL_LIST_MAX 24
-#define CTRL_LIST_ROW_H 64
+#define CTRL_LIST_ROW_H 85
 #define CTRL_CARD_X 28
 #define CTRL_CARD_Y 100
 #define CTRL_CARD_W 300
@@ -55,6 +55,13 @@
 #define CTRL_PANE_H 610
 #define CTRL_SEP "\x1f"
 #define CTRL_TAP_MAX 160
+
+/* The panel keeps its 960x740 design but scales as a whole with the output,
+ * so 1280x720 / 1920x1080 / 3:2 / 4:3 all get a proportional control centre. */
+static float g_ui_scale = 1.0f;
+static int g_w = CTRL_W;
+static int g_h = CTRL_H;
+static inline int SC(int v) { return (int)lround((double)v * (double)g_ui_scale); }
 
 static volatile sig_atomic_t g_stop;
 static struct wl_display *g_dpy;
@@ -199,6 +206,25 @@ static bool load_cjk_data(void)
     return false;
 }
 
+/* Pick the closest built-in symbol font for a scaled size. */
+static lv_font_t *sym_font(int base_px)
+{
+    int want = SC(base_px);
+    static const struct { int px; const lv_font_t *f; } tab[] = {
+        {14, &lv_font_montserrat_14}, {16, &lv_font_montserrat_16},
+        {20, &lv_font_montserrat_20}, {24, &lv_font_montserrat_24},
+        {28, &lv_font_montserrat_28}, {32, &lv_font_montserrat_32},
+        {40, &lv_font_montserrat_40},
+    };
+    const lv_font_t *best = tab[0].f;
+    int bestd = 1 << 30;
+    for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) {
+        int d = tab[i].px > want ? tab[i].px - want : want - tab[i].px;
+        if (d < bestd) { bestd = d; best = tab[i].f; }
+    }
+    return (lv_font_t *)best;
+}
+
 static lv_font_t *load_cjk_font(int px, lv_font_t *fallback)
 {
     if (!g_cjk_data && !load_cjk_data()) return fallback;
@@ -241,14 +267,14 @@ static bool make_buf(struct shm_buf *b)
 {
     int fd = memfd_create("taiji-control", MFD_CLOEXEC);
     if (fd < 0) return false;
-    size_t stride = (size_t)CTRL_W * 4u;
-    size_t size = stride * (size_t)CTRL_H;
+    size_t stride = (size_t)g_w * 4u;
+    size_t size = stride * (size_t)g_h;
     if (ftruncate(fd, (off_t)size) != 0) { close(fd); return false; }
     void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (data == MAP_FAILED) { close(fd); return false; }
     struct wl_shm_pool *pool = wl_shm_create_pool(g_shm, fd, (int32_t)size);
     struct wl_buffer *buffer = wl_shm_pool_create_buffer(
-        pool, 0, CTRL_W, CTRL_H, (int32_t)stride, WL_SHM_FORMAT_ARGB8888);
+        pool, 0, g_w, g_h, (int32_t)stride, WL_SHM_FORMAT_ARGB8888);
     wl_shm_pool_destroy(pool);
     close(fd);
     if (!buffer) { munmap(data, size); return false; }
@@ -384,9 +410,9 @@ static int g_touch_start_x, g_touch_start_y, g_touch_last_y;
 
 static bool point_in_detail(int x, int y)
 {
-    return g_detail && x >= CTRL_PANE_X - 10 &&
-           x <= CTRL_PANE_X + CTRL_PANE_W + 10 &&
-           y >= CTRL_PANE_Y - 10 && y <= CTRL_PANE_Y + CTRL_PANE_H + 10;
+    return g_detail && x >= SC(CTRL_PANE_X - 10) &&
+           x <= SC(CTRL_PANE_X + CTRL_PANE_W + 10) &&
+           y >= SC(CTRL_PANE_Y - 10) && y <= SC(CTRL_PANE_Y + CTRL_PANE_H + 10);
 }
 
 static lv_obj_t *g_drag_scroll_obj;
@@ -539,13 +565,13 @@ static const struct wl_seat_listener seat_listener = {
 static lv_obj_t *pane_label(lv_obj_t *parent, const char *text, lv_font_t *font,
                             uint32_t color, int x, int y, int w, int h)
 {
-    return uik_label(parent, text, font, color, x, y, w, h);
+    return uik_label(parent, text, font, color, SC(x), SC(y), SC(w), SC(h));
 }
 
 static lv_obj_t *pane_box(lv_obj_t *parent, int x, int y, int w, int h,
                           int radius, uint32_t color, int opa)
 {
-    return uik_box(parent, x, y, w, h, radius, color, opa);
+    return uik_box(parent, SC(x), SC(y), SC(w), SC(h), SC(radius), color, opa);
 }
 
 /* Faint static base under the animated rainbow frame used by the power pane.
@@ -553,12 +579,12 @@ static lv_obj_t *pane_box(lv_obj_t *parent, int x, int y, int w, int h,
 static lv_obj_t *pane_focus_marker(lv_obj_t *parent, int x, int y, int w, int h,
                                    int radius)
 {
-    return uik_focus_marker(parent, x, y, w, h, radius);
+    return uik_focus_marker(parent, SC(x), SC(y), SC(w), SC(h), SC(radius));
 }
 
 static void pane_divider(lv_obj_t *parent, int x, int y, int w)
 {
-    (void)uik_divider(parent, x, y, w);
+    (void)uik_divider(parent, SC(x), SC(y), SC(w));
 }
 
 /* A slider track with fill and knob.  Returns a transparent hit object on top
@@ -566,7 +592,7 @@ static void pane_divider(lv_obj_t *parent, int x, int y, int w)
 static lv_obj_t *pane_slider(lv_obj_t *parent, int x, int y, int w,
                              int pct, const char *cmd, int vmin, int vmax)
 {
-    lv_obj_t *hit = uik_slider(parent, x, y, w, pct);
+    lv_obj_t *hit = uik_slider(parent, SC(x), SC(y), SC(w), pct);
     if (cmd && *cmd) add_tap(hit, cmd, vmin, vmax);
     return hit;
 }
@@ -626,11 +652,13 @@ static void ring_composite(uint8_t *dst)
     int w = g_fr.w, h = g_fr.h;
     float phase = (float)(fmod((double)now_ms() / 1000.0 * 0.35, 1.0));
     float cx = (float)w * 0.5f, cy = (float)h * 0.5f;
-    float hw = cx - RING_INSET;
-    float hh = cy - RING_INSET;
+    float inset = RING_INSET * g_ui_scale;
+    float halfw = RING_HALF_W * g_ui_scale;
+    float hw = cx - inset;
+    float hh = cy - inset;
     if (hw < 1.0f) hw = 1.0f;
     if (hh < 1.0f) hh = 1.0f;
-    float rad = (float)g_fr.r - RING_INSET + 1.0f;
+    float rad = (float)g_fr.r - inset + 1.0f;
     if (rad < 0.0f) rad = 0.0f;
     if (rad > hw) rad = hw;
     if (rad > hh) rad = hh;
@@ -638,10 +666,10 @@ static void ring_composite(uint8_t *dst)
     for (int y = 0; y < h; y++) {
         float dy = (float)y + 0.5f - cy;
         int py = g_fr.y + y;
-        if (py < 0 || py >= CTRL_H) continue;
+        if (py < 0 || py >= g_h) continue;
         for (int x = 0; x < w; x++) {
             int px = g_fr.x + x;
-            if (px < 0 || px >= CTRL_W) continue;
+            if (px < 0 || px >= g_w) continue;
             float dx = (float)x + 0.5f - cx;
             float qx = fabsf(dx) - hw + rad;
             float qy = fabsf(dy) - hh + rad;
@@ -650,8 +678,8 @@ static void ring_composite(uint8_t *dst)
             float sd = sqrtf(ax * ax + ay * ay) +
                        fminf(fmaxf(qx, qy), 0.0f) - rad;
             float ad = fabsf(sd);
-            if (ad > RING_HALF_W + 0.5f) continue;
-            float t = ad - (RING_HALF_W - 0.5f);
+            if (ad > halfw + 0.5f) continue;
+            float t = ad - (halfw - 0.5f);
             if (t < 0.0f) t = 0.0f;
             if (t > 1.0f) t = 1.0f;
             float cov = 1.0f - t * t * (3.0f - 2.0f * t);
@@ -667,7 +695,7 @@ static void ring_composite(uint8_t *dst)
             int sr = ((int)((c >> 16) & 0xFF) * a) / 255;
             int sg = ((int)((c >> 8) & 0xFF) * a) / 255;
             int sb = ((int)(c & 0xFF) * a) / 255;
-            uint32_t *dp = (uint32_t *)(dst + ((size_t)py * CTRL_W + px) * 4u);
+            uint32_t *dp = (uint32_t *)(dst + ((size_t)py * (size_t)g_w + px) * 4u);
             uint32_t d = *dp;
             int inv = 255 - a;
             int dr = (int)(d & 0xFF), dg = (int)((d >> 8) & 0xFF);
@@ -784,14 +812,14 @@ static void pane_slide_cb(void *var, int32_t v)
     (void)var;
     g_damage_full = true;
     g_pane_off = v;
-    lv_obj_set_x(g_detail, CTRL_PANE_X + v);
+    lv_obj_set_x(g_detail, SC(CTRL_PANE_X + v));
 }
 
 static void pane_slide_start(void)
 {
     if (!g_detail) return;
     lv_anim_del(&g_pane_off, pane_slide_cb);
-    lv_obj_set_x(g_detail, CTRL_PANE_X);
+    lv_obj_set_x(g_detail, SC(CTRL_PANE_X));
     lv_anim_t a;
     lv_anim_init(&a);
     lv_anim_set_var(&a, &g_pane_off);
@@ -807,7 +835,7 @@ static void pane_slide_reset(void)
     if (!g_detail) return;
     lv_anim_del(&g_pane_off, pane_slide_cb);
     g_pane_off = 0;
-    lv_obj_set_x(g_detail, CTRL_PANE_X);
+    lv_obj_set_x(g_detail, SC(CTRL_PANE_X));
 }
 
 
@@ -877,13 +905,13 @@ static void build_device_pane(void)
     char title[64];
     snprintf(title, sizeof(title), "%s  %d",
              is_bt ? "蓝牙设备" : "可用网络", g_dev_count);
-    pane_label(g_detail, title, g_font_name, 0xEAF2FF, 0, 2,
+    pane_label(g_detail, title, g_font_name, 0xFFFFFF, 0, 2,
                CTRL_PANE_W - 24, 42);
 
     lv_obj_t *list = lv_obj_create(g_detail);
     lv_obj_remove_style_all(list);
-    lv_obj_set_pos(list, 0, 50);
-    lv_obj_set_size(list, CTRL_PANE_W - 6, CTRL_PANE_H - 72);
+    lv_obj_set_pos(list, 0, SC(50));
+    lv_obj_set_size(list, SC(CTRL_PANE_W - 6), SC(CTRL_PANE_H - 72));
     lv_obj_set_style_pad_all(list, 0, 0);
     lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
@@ -892,7 +920,7 @@ static void build_device_pane(void)
 
     if (g_dev_count == 0) {
         pane_label(list, is_bt ? "未发现设备" : "未发现网络",
-                   g_font_small, 0xAEB8C8, 10, 8, CTRL_PANE_W - 40, 36);
+                   g_font_small, 0xFFFFFF, 10, 8, CTRL_PANE_W - 40, 36);
         return;
     }
 
@@ -919,12 +947,14 @@ static void build_device_pane(void)
             g_focus_radius = 20;
         }
 
+        int ty = (CTRL_LIST_ROW_H - 40) / 2;
+        int iy = (CTRL_LIST_ROW_H - 36) / 2;
         pane_label(row, is_bt ? LV_SYMBOL_BLUETOOTH : LV_SYMBOL_WIFI,
-                   g_font_small, connected ? 0x30D158 : 0xC2CCDA,
-                   14, 16, 34, 36);
+                   g_font_small, connected ? 0x30D158 : 0xFFFFFF,
+                   14, iy, 34, 36);
         lv_obj_t *nm = pane_label(row, g_dev_name[i], g_font_small,
-                                 connected ? 0xEAF2FF : 0xD6DEEA,
-                                 50, 12, CTRL_PANE_W - 200, 40);
+                                 connected ? 0xFFFFFF : 0xFFFFFF,
+                                 50, ty, CTRL_PANE_W - 200, 40);
         lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
         char meta[64] = "";
         if (is_bt) {
@@ -939,8 +969,8 @@ static void build_device_pane(void)
         }
         if (meta[0]) {
             lv_obj_t *m = pane_label(row, meta, g_font_small,
-                                     connected ? 0x30D158 : 0x9AA6B8,
-                                     CTRL_PANE_W - 170, 12, 130, 40);
+                                     connected ? 0x30D158 : 0xFFFFFF,
+                                     CTRL_PANE_W - 170, ty, 130, 40);
             lv_obj_set_style_text_align(m, LV_TEXT_ALIGN_RIGHT, 0);
             lv_label_set_long_mode(m, LV_LABEL_LONG_DOT);
         }
@@ -963,7 +993,7 @@ static void build_power_pane(void)
     int pad = 18;
     int cw = CTRL_PANE_W - pad * 2;
     int y = 2;
-    pane_label(g_detail, "电源", g_font_name, 0xEAF2FF, 0, y, 120, 48);
+    pane_label(g_detail, "电源", g_font_name, 0xFFFFFF, 0, y, 120, 48);
     y += 54;
 
     /* Battery hero. */
@@ -982,8 +1012,8 @@ static void build_power_pane(void)
     } else {
         snprintf(health, sizeof(health), "电池健康度 未知");
     }
-    pane_label(g_detail, big, g_font_big, 0xEAF2FF, pad, y, 200, 88);
-    pane_label(g_detail, sub, g_font_small, 0xC2CCDA, pad + 200, y + 10,
+    pane_label(g_detail, big, g_font_big, 0xFFFFFF, pad, y, 200, 88);
+    pane_label(g_detail, sub, g_font_small, 0xFFFFFF, pad + 200, y + 10,
                cw - 200, 40);
     pane_label(g_detail, health, g_font_tiny,
                g_health >= 80 ? 0x30D158 : (g_health >= 60 ? 0xFFD60A : 0xAEB8C8),
@@ -1002,7 +1032,7 @@ static void build_power_pane(void)
         bool section_focus = g_col == 1 &&
             ((gpu && g_power_row == 1) || (!gpu && g_power_row == 0));
         g_power_labels[m] = pane_label(g_detail, gpu ? "GPU" : "CPU",
-                   g_font_small, section_focus ? 0x64D2FF : 0xEAF2FF,
+                   g_font_small, section_focus ? 0x64D2FF : 0xFFFFFF,
                    pad, y, 62, 40);
         int gap = 8;
         int bx = pad + 58;
@@ -1029,7 +1059,7 @@ static void build_power_pane(void)
                 g_focus_radius = 23;
             }
             const char *lab = gpu ? g_gpu_labels[i] : g_perf_labels[i];
-            lv_obj_t *l = pane_label(pill, lab, g_font_tiny, 0xEAF2FF,
+            lv_obj_t *l = pane_label(pill, lab, g_font_tiny, 0xFFFFFF,
                                      0, 7, bw, 32);
             lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
         }
@@ -1042,8 +1072,8 @@ static void build_power_pane(void)
     char bpct[24];
     if (g_bright_avail) snprintf(bpct, sizeof(bpct), "%d%%", g_bright);
     else snprintf(bpct, sizeof(bpct), "--");
-    pane_label(g_detail, "亮度", g_font_small, 0xEAF2FF, pad, y, 120, 40);
-    lv_obj_t *bv = pane_label(g_detail, bpct, g_font_small, 0xAEB8C8,
+    pane_label(g_detail, "亮度", g_font_small, 0xFFFFFF, pad, y, 120, 40);
+    lv_obj_t *bv = pane_label(g_detail, bpct, g_font_small, 0xFFFFFF,
                               pad + cw - 90, y, 90, 40);
     lv_obj_set_style_text_align(bv, LV_TEXT_ALIGN_RIGHT, 0);
     pane_slider(g_detail, pad, y + 42, cw, g_bright,
@@ -1071,8 +1101,8 @@ static void build_power_pane(void)
         g_focus_obj = g_power_mark[0];
         g_focus_radius = 12;
     }
-    pane_label(g_detail, "风扇", g_font_small, 0xEAF2FF, pad, y, 78, 40);
-    pane_label(g_detail, fan_s, g_font_small, 0xC2CCDA, pad + 72, y,
+    pane_label(g_detail, "风扇", g_font_small, 0xFFFFFF, pad, y, 78, 40);
+    pane_label(g_detail, fan_s, g_font_small, 0xFFFFFF, pad + 72, y,
                cw - 220, 40);
     lv_obj_t *ftog = pane_box(g_detail, pad + cw - 96, y - 6, 96, 40, 20,
                                g_fan_manual ? 0x0A84FF : 0x202A36, 235);
@@ -1082,7 +1112,7 @@ static void build_power_pane(void)
     lv_obj_add_flag(ftog, LV_OBJ_FLAG_CLICKABLE);
     add_tap(ftog, "fantoggle", -1, -1);
     lv_obj_t *ftl = pane_label(ftog, g_fan_manual ? "手动" : "自动",
-                               g_font_tiny, 0xEAF2FF, 0, 5, 96, 32);
+                               g_font_tiny, 0xFFFFFF, 0, 5, 96, 32);
     lv_obj_set_style_text_align(ftl, LV_TEXT_ALIGN_CENTER, 0);
     int fan_pct = g_fan_pct < 5 ? 5 : (g_fan_pct > 100 ? 100 : g_fan_pct);
     pane_slider(g_detail, pad, y + 42, cw, fan_pct,
@@ -1098,7 +1128,7 @@ static void build_power_pane(void)
     lv_obj_add_flag(fpersist, LV_OBJ_FLAG_CLICKABLE);
     add_tap(fpersist, "fanpersist", -1, -1);
     pane_label(fpersist, g_fan_persist ? "持久化风扇: 开" : "持久化风扇: 关",
-               g_font_small, g_fan_persist ? 0x64D2FF : 0xC2CCDA,
+               g_font_small, g_fan_persist ? 0x64D2FF : 0xFFFFFF,
                12, 7, cw - 24, 36);
     y += 54;
     pane_divider(g_detail, pad, y, cw);
@@ -1113,9 +1143,9 @@ static void build_power_pane(void)
         g_focus_obj = g_power_mark[2];
         g_focus_radius = 10;
     }
-    pane_label(advhead, "高级频率", g_font_small, 0xEAF2FF, 6, 5, 260, 36);
+    pane_label(advhead, "高级频率", g_font_small, 0xFFFFFF, 6, 5, 260, 36);
     lv_obj_t *chev = pane_label(advhead, g_adv_open ? LV_SYMBOL_UP : LV_SYMBOL_DOWN,
-                                g_font_tiny, 0x9AA6B8, cw - 40, 7, 30, 30);
+                                g_font_tiny, 0xFFFFFF, cw - 40, 7, 30, 30);
     (void)chev;
     y += 50;
     if (g_adv_open) {
@@ -1132,7 +1162,7 @@ static void build_power_pane(void)
                          a->cur + 1, a->max + 1);
             else
                 snprintf(lab, sizeof(lab), "%s  %d MHz", a->label, a->display);
-            pane_label(g_detail, lab, g_font_small, 0xD6DEEA, pad + 4, y, cw - 8, 40);
+            pane_label(g_detail, lab, g_font_small, 0xFFFFFF, pad + 4, y, cw - 8, 40);
             char cmd[64];
             snprintf(cmd, sizeof(cmd), a->gpu ? "advgpu %%d" : "advcpu %d %%d",
                      a->cluster);
@@ -1146,7 +1176,7 @@ static void build_power_pane(void)
         lv_obj_add_flag(rst, LV_OBJ_FLAG_CLICKABLE);
         add_tap(rst, "advrestore", -1, -1);
         g_adv_btn[0] = rst;
-        lv_obj_t *rl = pane_label(rst, "恢复自动", g_font_tiny, 0xEAF2FF,
+        lv_obj_t *rl = pane_label(rst, "恢复自动", g_font_tiny, 0xFFFFFF,
                                   0, 7, bw, 34);
         lv_obj_set_style_text_align(rl, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_t *fp = pane_box(g_detail, pad + bw + 8, y, bw, 44, 12,
@@ -1157,7 +1187,7 @@ static void build_power_pane(void)
         char fpl[40];
         snprintf(fpl, sizeof(fpl), "持久化: %s", g_freq_persist ? "开" : "关");
         lv_obj_t *fl = pane_label(fp, fpl, g_font_tiny,
-                                  g_freq_persist ? 0x64D2FF : 0xEAF2FF,
+                                  g_freq_persist ? 0x64D2FF : 0xFFFFFF,
                                   0, 7, bw, 34);
         lv_obj_set_style_text_align(fl, LV_TEXT_ALIGN_CENTER, 0);
         if (g_col == 1 && g_power_row == 4 && g_adv_open) {
@@ -1175,7 +1205,7 @@ static void build_power_pane(void)
     lv_obj_t *hint = pane_label(g_detail,
         g_col == 1 ? "上下 换行   左右 调值   A 应用   B 返回"
                    : "右键进入电源调节   B 返回",
-        g_font_tiny, 0x8E9AAC, pad, y + 4, cw, 34);
+        g_font_tiny, 0xFFFFFF, pad, y + 4, cw, 34);
     (void)hint;
 
     lv_obj_update_layout(g_detail);
@@ -1200,20 +1230,20 @@ static void build_volume_pane(void)
     int pad = 14;
     int cw = CTRL_PANE_W - pad * 2;
     int y = 2;
-    pane_label(g_detail, "音量", g_font_name, 0xEAF2FF, 0, y, 120, 48);
+    pane_label(g_detail, "音量", g_font_name, 0xFFFFFF, 0, y, 120, 48);
     char top[64];
     if (!g_vol_avail) snprintf(top, sizeof(top), "系统音量不可用");
     else if (g_vol_muted) snprintf(top, sizeof(top), "主音量 静音");
     else snprintf(top, sizeof(top), "主音量 %d%%", g_vol);
-    lv_obj_t *tv = pane_label(g_detail, top, g_font_small, 0xAEB8C8,
+    lv_obj_t *tv = pane_label(g_detail, top, g_font_small, 0xFFFFFF,
                               cw - 240, y + 8, 240, 40);
     lv_obj_set_style_text_align(tv, LV_TEXT_ALIGN_RIGHT, 0);
     y += 56;
 
     lv_obj_t *list = lv_obj_create(g_detail);
     lv_obj_remove_style_all(list);
-    lv_obj_set_pos(list, 0, y);
-    lv_obj_set_size(list, CTRL_PANE_W - 6, CTRL_PANE_H - y - 22);
+    lv_obj_set_pos(list, 0, SC(y));
+    lv_obj_set_size(list, SC(CTRL_PANE_W - 6), SC(CTRL_PANE_H - y - 22));
     lv_obj_set_style_pad_all(list, 0, 0);
     lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
@@ -1249,7 +1279,7 @@ static void build_volume_pane(void)
             pane_label(row, LV_SYMBOL_OK, g_font_tiny, 0x30D158, 12, 14, 26, 30);
             tx = 34;
         }
-        lv_obj_t *lab = pane_label(row, r->label, g_font_small, 0xEAF2FF,
+        lv_obj_t *lab = pane_label(row, r->label, g_font_small, 0xFFFFFF,
                                    tx, 6, w - tx - 160, 40);
         lv_label_set_long_mode(lab, LV_LABEL_LONG_DOT);
         char val[96];
@@ -1258,14 +1288,14 @@ static void build_volume_pane(void)
             snprintf(val, sizeof(val), "%s%d%%", r->muted ? "静音 " : "", r->pct);
         if (val[0]) {
             lv_obj_t *v = pane_label(row, val, g_font_small,
-                                     r->selected ? 0x64D2FF : 0xD6DEEA,
+                                     r->selected ? 0x64D2FF : 0xFFFFFF,
                                      w - 156, 6, 140, 40);
             lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
             lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
         }
         if (r->expandable)
             pane_label(row, r->expanded ? LV_SYMBOL_UP : LV_SYMBOL_DOWN,
-                       g_font_tiny, 0x9AA6B8, w - 30, 12, 26, 30);
+                       g_font_tiny, 0xFFFFFF, w - 30, 12, 26, 30);
         if (r->pct >= 0) {
             char cmd[40];
             snprintf(cmd, sizeof(cmd), "volset %d %%d", i);
@@ -1353,10 +1383,10 @@ static void update_focus_only(void)
         } else if (g_focus == 2) {
             if (g_power_labels[0])
                 lv_obj_set_style_text_color(g_power_labels[0],
-                    lv_color_hex(g_power_row == 0 ? 0x64D2FF : 0xEAF2FF), 0);
+                    lv_color_hex(g_power_row == 0 ? 0x64D2FF : 0xFFFFFF), 0);
             if (g_power_labels[1])
                 lv_obj_set_style_text_color(g_power_labels[1],
-                    lv_color_hex(g_power_row == 1 ? 0x64D2FF : 0xEAF2FF), 0);
+                    lv_color_hex(g_power_row == 1 ? 0x64D2FF : 0xFFFFFF), 0);
 
             if (g_power_row == 0 || g_power_row == 1) {
                 int m = g_power_row;
@@ -1630,6 +1660,69 @@ static void parse_state(const char *s)
 
 /* ── panel lifecycle ────────────────────────────────────────────────────── */
 
+/* ── frame pacing ──────────────────────────────────────────────────────────
+ * The overlay follows Taiji's own UI refresh setting (config.ini refresh_hz:
+ * 0 = auto, 60 or 120).  It is re-read every couple of seconds so changing
+ * the setting takes effect without restarting this process. */
+static int frame_interval_ms(void)
+{
+    static int cached = 8;
+    static int64_t checked = -100000;
+    int64_t now = now_ms();
+    if (now - checked < 2000) return cached;
+    checked = now;
+    const char *dir = getenv("TAIJI_CONFIG_DIR");
+    char path[512];
+    if (dir && *dir) {
+        snprintf(path, sizeof(path), "%s/config.ini", dir);
+    } else {
+        const char *xdg = getenv("XDG_CONFIG_HOME");
+        if (xdg && *xdg)
+            snprintf(path, sizeof(path), "%s/taiji/config.ini", xdg);
+        else {
+            const char *home = getenv("HOME");
+            snprintf(path, sizeof(path), "%s/.config/taiji/config.ini",
+                     home ? home : ".");
+        }
+    }
+    int hz = 0;
+    FILE *f = fopen(path, "r");
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof(line), f))
+            if (sscanf(line, "refresh_hz=%d", &hz) == 1) break;
+        fclose(f);
+    }
+    if (hz == 60) {
+        cached = 16;
+        return cached;
+    }
+    if (hz == 120) {
+        cached = 8;
+        return cached;
+    }
+    /* Auto: follow the compositor's published output refresh (mHz). */
+    int mhz = 0;
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (rt && *rt) {
+        char rp[520];
+        snprintf(rp, sizeof(rp), "%s/taiji/refresh_live", rt);
+        FILE *rf = fopen(rp, "r");
+        if (rf) {
+            if (fscanf(rf, "%d", &mhz) != 1) mhz = 0;
+            fclose(rf);
+        }
+    }
+    if (mhz > 1000) {
+        cached = (int)(1000000 / mhz);
+        if (cached < 4) cached = 4;
+        if (cached > 40) cached = 40;
+    } else {
+        cached = 8; /* no compositor info: assume the 120 Hz panel */
+    }
+    return cached;
+}
+
 static void present(void)
 {
     if (!g_visible || !g_configured || !g_surface) return;
@@ -1660,7 +1753,7 @@ static void present(void)
     b->busy = true;
     wl_surface_attach(g_surface, b->buffer, 0, 0);
     if (rerender || !g_fr_shown) {
-        wl_surface_damage_buffer(g_surface, 0, 0, CTRL_W, CTRL_H);
+        wl_surface_damage_buffer(g_surface, 0, 0, g_w, g_h);
     } else {
         /* Only the flowing ring changes on steady frames: damage the union of
          * the previous and current ring rects so the compositor can leave the
@@ -1676,8 +1769,8 @@ static void present(void)
         x1 -= 10; y1 -= 10; x2 += 10; y2 += 10;
         if (x1 < 0) x1 = 0;
         if (y1 < 0) y1 = 0;
-        if (x2 > CTRL_W) x2 = CTRL_W;
-        if (y2 > CTRL_H) y2 = CTRL_H;
+        if (x2 > g_w) x2 = g_w;
+        if (y2 > g_h) y2 = g_h;
         if (x2 > x1 && y2 > y1)
             wl_surface_damage_buffer(g_surface, x1, y1, x2 - x1, y2 - y1);
     }
@@ -1700,15 +1793,15 @@ static void show_panel(void)
         zwlr_layer_surface_v1_set_anchor(
             g_layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
                      ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
-        zwlr_layer_surface_v1_set_margin(g_layer, 76, CTRL_MARGIN, 0, 0);
-        zwlr_layer_surface_v1_set_size(g_layer, CTRL_W, CTRL_H);
+        zwlr_layer_surface_v1_set_margin(g_layer, SC(76), SC(CTRL_MARGIN), 0, 0);
+        zwlr_layer_surface_v1_set_size(g_layer, g_w, g_h);
         zwlr_layer_surface_v1_set_exclusive_zone(g_layer, 0);
         zwlr_layer_surface_v1_set_keyboard_interactivity(
             g_layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
         /* Accept touch/pointer inside the card sheet.  The main app keeps
          * keyboard focus; taps are translated into control commands. */
         struct wl_region *input = wl_compositor_create_region(g_comp);
-        wl_region_add(input, 0, 0, CTRL_W, CTRL_H);
+        wl_region_add(input, 0, 0, g_w, g_h);
         wl_surface_set_input_region(g_surface, input);
         wl_region_destroy(input);
         g_configured = false;
@@ -1730,32 +1823,68 @@ static void hide_panel(void)
     wl_display_flush(g_dpy);
 }
 
+/* Size the whole panel from the output: 50% of the width, at most 82% of the
+ * height, keeping the 960x740 design's proportions. */
+static void compute_ui_scale(void)
+{
+    double sc = 1.0;
+    const char *env = getenv("TAIJI_CONTROL_SCALE");
+    if (env && *env) {
+        double v = atof(env);
+        if (v > 0.3 && v < 3.0) sc = v;
+    } else {
+        const char *rt = getenv("XDG_RUNTIME_DIR");
+        int ow = 0, oh = 0, orf = 0;
+        if (rt && *rt) {
+            char p[520];
+            snprintf(p, sizeof(p), "%s/taiji/output_live", rt);
+            FILE *f = fopen(p, "r");
+            if (f) {
+                if (fscanf(f, "%d %d %d", &ow, &oh, &orf) != 3) {
+                    ow = oh = 0;
+                }
+                fclose(f);
+            }
+        }
+        if (ow > 200 && oh > 200) {
+            double sx = (double)ow * 0.50 / (double)CTRL_W;
+            double sy = (double)oh * 0.82 / (double)CTRL_H;
+            sc = sx < sy ? sx : sy;
+        }
+    }
+    if (sc < 0.6) sc = 0.6;
+    if (sc > 1.6) sc = 1.6;
+    g_ui_scale = (float)sc;
+    g_w = (int)lround((double)CTRL_W * sc);
+    g_h = (int)lround((double)CTRL_H * sc);
+}
+
 static void build_ui(void)
 {
-    g_font_title = load_cjk_font(48, (lv_font_t *)&lv_font_montserrat_28);
-    g_font_name = load_cjk_font(34, (lv_font_t *)&lv_font_montserrat_20);
-    g_font_small = load_cjk_font(30, (lv_font_t *)&lv_font_montserrat_16);
-    g_font_tiny = load_cjk_font(26, (lv_font_t *)&lv_font_montserrat_16);
-    g_font_big = load_cjk_font(66, (lv_font_t *)&lv_font_montserrat_28);
+    g_font_title = load_cjk_font(SC(48), sym_font(28));
+    g_font_name = load_cjk_font(SC(34), sym_font(20));
+    g_font_small = load_cjk_font(SC(30), sym_font(16));
+    g_font_tiny = load_cjk_font(SC(26), sym_font(16));
+    g_font_big = load_cjk_font(SC(66), sym_font(28));
 
     lv_obj_t *scr = lv_obj_create(NULL);
     lv_obj_remove_style_all(scr);
-    lv_obj_set_size(scr, CTRL_W, CTRL_H);
+    lv_obj_set_size(scr, g_w, g_h);
     lv_obj_set_style_bg_opa(scr, LV_OPA_TRANSP, 0);
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
     lv_screen_load(scr);
 
     /* The compositor supplies the frosted backdrop; only a faint rim and the
      * text are drawn here. */
-    lv_obj_t *panel = uik_glass_panel(scr, 0, 0, CTRL_W, CTRL_H,
-                                      uik.radius_panel, 62);
+    lv_obj_t *panel = uik_glass_panel(scr, 0, 0, g_w, g_h,
+                                      SC(uik.radius_panel), 62);
     g_panel = panel;
 
     g_title = lv_label_create(panel);
     lv_label_set_text(g_title, "控制中心");
     lv_obj_set_style_text_font(g_title, g_font_title, 0);
-    lv_obj_set_style_text_color(g_title, lv_color_hex(0xEAF2FF), 0);
-    lv_obj_set_pos(g_title, 32, 18);
+    lv_obj_set_style_text_color(g_title, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_pos(g_title, SC(32), SC(18));
 
     static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量"};
     static const char *syms[CTRL_ROWS] = {
@@ -1766,13 +1895,13 @@ static void build_ui(void)
         0x0A84FF, 0x0A84FF, 0x30D158, 0x0A84FF
     };
     for (int i = 0; i < CTRL_ROWS; i++) {
-        lv_obj_t *c = uik_glass_card(panel, CTRL_CARD_X,
-            CTRL_CARD_Y + i * (CTRL_CARD_H + CTRL_CARD_GAP),
-            CTRL_CARD_W, CTRL_CARD_H);
+        lv_obj_t *c = uik_glass_card(panel, SC(CTRL_CARD_X),
+            SC(CTRL_CARD_Y + i * (CTRL_CARD_H + CTRL_CARD_GAP)),
+            SC(CTRL_CARD_W), SC(CTRL_CARD_H));
         g_cards[i] = c;
 
-        (void)uik_badge(c, 16, 31, 60, colors[i], syms[i],
-                        &lv_font_montserrat_20);
+        (void)uik_badge(c, SC(16), SC((CTRL_CARD_H - 64) / 2), SC(64),
+                        colors[i], syms[i], sym_font(40));
 
         lv_obj_t *name = uik_label(c, names[i], g_font_name, uik.text,
                                    88, 20, CTRL_CARD_W - 120, 42);
@@ -1782,13 +1911,13 @@ static void build_ui(void)
                                   88, 72, 196, 36);
         g_values[i] = val;
 
-        (void)uik_chevron(c, CTRL_CARD_W - 48, 52, &lv_font_montserrat_16);
+        (void)uik_chevron(c, SC(CTRL_CARD_W - 48), SC(52), sym_font(16));
         add_tap(c, "row %d", i, i);
     }
 
     /* Right-hand detail pane. */
-    g_detail = uik_detail_pane(panel, CTRL_PANE_X, CTRL_PANE_Y,
-                               CTRL_PANE_W, CTRL_PANE_H);
+    g_detail = uik_detail_pane(panel, SC(CTRL_PANE_X), SC(CTRL_PANE_Y),
+                               SC(CTRL_PANE_W), SC(CTRL_PANE_H));
 
     /* The ring is the topmost child of the panel: it follows cards and rows
      * without being clipped by the scrolling detail pane. */
@@ -1842,10 +1971,11 @@ int main(void)
         wl_display_roundtrip(g_dpy);
     }
 
+    compute_ui_scale();
     lv_init();
     lv_tick_set_cb(tick_cb);
-    g_disp = lv_display_create(CTRL_W, CTRL_H);
-    g_buf_size = (size_t)CTRL_W * CTRL_H * 4u;
+    g_disp = lv_display_create(g_w, g_h);
+    g_buf_size = (size_t)g_w * g_h * 4u;
     g_buf = calloc(1, g_buf_size);
     g_base = calloc(1, g_buf_size);
     if (!g_base) return 1;
@@ -1875,7 +2005,7 @@ int main(void)
             if (wl_display_dispatch(g_dpy) < 0) break;
         }
         if (g_visible && now_ms() >= next) {
-            next = now_ms() + 16;
+            next = now_ms() + frame_interval_ms();
             present();
         }
     }

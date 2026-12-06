@@ -367,6 +367,14 @@ typedef struct App {
     int status_focus;
     bool control_return_status;
     int control_return_status_focus;
+    /* Page focus state saved when the control centre opens, restored when it
+     * closes so the ring never jumps to the first item. */
+    bool control_focus_saved;
+    bool control_prev_desk_on_side;
+    bool control_prev_menu_bar;
+    int control_prev_home_section;
+    int control_prev_home_focus;
+    uint32_t control_closed_at;   /* ms; swallows the close key that follows */
     uint32_t control_opened_at;
     char wifi_connect_ssid[128];
     Launcher launcher;

@@ -86,6 +86,11 @@ static bool osk_visible(void)
     return c == '1';
 }
 
+bool external_osk_is_visible(void)
+{
+    return osk_visible();
+}
+
 bool external_osk_available(void)
 {
     return access(osk_bin(), X_OK) == 0;

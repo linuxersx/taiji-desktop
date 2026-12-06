@@ -1,5 +1,8 @@
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <wlr/backend/drm.h>
 #include <wlr/types/wlr_output.h>
@@ -15,6 +18,69 @@
 
 static int resolve_transform(struct taiji_server *server,
 	struct wlr_output *output, int override);
+
+/* Publish the panel refresh (mHz) for the layer clients: their "auto" frame
+ * pacing follows the real output instead of assuming 120 Hz. */
+static int g_refresh_published_mhz;
+
+static void publish_output_refresh(struct wlr_output *output) {
+	if (output == NULL || output->refresh <= 0) {
+		return;
+	}
+	if (output->refresh == g_refresh_published_mhz) {
+		return;
+	}
+	const char *rt = getenv("XDG_RUNTIME_DIR");
+	if (rt == NULL || *rt == '\0') {
+		return;
+	}
+	char dir[512], path[600], tmp[620];
+	snprintf(dir, sizeof(dir), "%s/taiji", rt);
+	mkdir(dir, 0700);
+	snprintf(path, sizeof(path), "%s/refresh_live", dir);
+	snprintf(tmp, sizeof(tmp), "%s/.refresh_live.XXXXXX", dir);
+	int fd = mkstemp(tmp);
+	if (fd < 0) {
+		return;
+	}
+	char buf[64];
+	int n = snprintf(buf, sizeof(buf), "%d\n", (int)output->refresh);
+	int eff_w = output->width, eff_h = output->height;
+	wlr_output_effective_resolution(output, &eff_w, &eff_h);
+	char buf2[96];
+	int n2 = snprintf(buf2, sizeof(buf2), "%d %d %d\n",
+		eff_w, eff_h, (int)output->refresh);
+	if (n > 0 && n2 > 0 && write(fd, buf2, (size_t)n2) == n2) {
+		close(fd);
+		char path2[620];
+		snprintf(path2, sizeof(path2), "%s/output_live", dir);
+		rename(tmp, path2);
+		/* Keep the legacy refresh-only marker for older readers. */
+		char tmp2[640];
+		snprintf(tmp2, sizeof(tmp2), "%s/.refresh_live.XXXXXX", dir);
+		int fd2 = mkstemp(tmp2);
+		if (fd2 >= 0) {
+			if (write(fd2, buf, (size_t)n) == n) {
+				close(fd2);
+				rename(tmp2, path);
+			} else {
+				close(fd2);
+				unlink(tmp2);
+			}
+		}
+		g_refresh_published_mhz = output->refresh;
+	} else {
+		close(fd);
+		unlink(tmp);
+	}
+}
+
+static void output_commit(struct wl_listener *listener, void *data) {
+	(void)data;
+	struct taiji_output *output =
+		wl_container_of(listener, output, commit);
+	publish_output_refresh(output->wlr_output);
+}
 
 static void output_frame(struct wl_listener *listener, void *data) {
 	struct taiji_output *output = wl_container_of(listener, output, frame);
@@ -114,6 +180,8 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 	wl_signal_add(&wlr_output->events.frame, &output->frame);
 	output->request_state.notify = output_request_state;
 	wl_signal_add(&wlr_output->events.request_state, &output->request_state);
+	output->commit.notify = output_commit;
+	wl_signal_add(&wlr_output->events.commit, &output->commit);
 	output->destroy.notify = output_destroy;
 	wl_signal_add(&wlr_output->events.destroy, &output->destroy);
 
@@ -144,6 +212,7 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 	wlr_log(WLR_INFO, "output %s settled: %dx%d transform=%d",
 		wlr_output->name, wlr_output->width, wlr_output->height,
 		wlr_output->transform);
+	publish_output_refresh(wlr_output);
 
 	taiji_layer_shell_arrange_output(server, wlr_output);
 }

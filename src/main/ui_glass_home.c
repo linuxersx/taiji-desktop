@@ -1561,7 +1561,7 @@ static void status_apply_colors(App *app)
 {
     if (!app) return;
     uint32_t base = status_base_color();
-    uint32_t dim = PAL.text3;
+    uint32_t dim = PAL.icon_dim;
     lv_opa_t wifi_opa = app->sys.wifi < 0 ? 140 : 255;
     uint32_t wifi_c = app->sys.wifi == 1 ? base : dim;
     if (g_st_wifi_icon && lv_obj_is_valid(g_st_wifi_icon)) {
@@ -1594,7 +1594,8 @@ static void status_apply_colors(App *app)
             else snprintf(buf, sizeof(buf), "%d%%", val);
             lv_label_set_text(g_st_volume_label, buf);
         }
-        lv_obj_set_style_text_color(g_st_volume_label, lv_color_hex(vol_c), 0);
+        lv_obj_set_style_text_color(g_st_volume_label,
+                                    lv_color_hex(PAL.text), 0);
     }
     if (g_st_batt_icon && lv_obj_is_valid(g_st_batt_icon)) {
         uint32_t c = app->sys.charging ? PAL.success : base;
@@ -1640,14 +1641,49 @@ static void build_search(Rect r)
                    LV_TEXT_ALIGN_LEFT, 0, sl, 255);
 }
 
-static void build_status(Rect r)
+void ui_glass_status_reset(void)
 {
-    if (r.hidden || r.w < 24) return;
     g_st_clock = g_st_batt = NULL;
     g_st_wifi_icon = g_st_bt_icon = g_st_batt_icon = NULL;
     g_st_wifi_slash = g_st_bt_slash = NULL;
     g_st_volume_icon = g_st_volume_label = NULL;
     g_st_volume_value = -1;
+}
+
+void ui_glass_status_get(UiGlassStatusRefs *out)
+{
+    if (!out) return;
+    out->clock = g_st_clock;
+    out->batt = g_st_batt;
+    out->wifi_icon = g_st_wifi_icon;
+    out->bt_icon = g_st_bt_icon;
+    out->batt_icon = g_st_batt_icon;
+    out->wifi_slash = g_st_wifi_slash;
+    out->bt_slash = g_st_bt_slash;
+    out->volume_icon = g_st_volume_icon;
+    out->volume_label = g_st_volume_label;
+    out->volume_value = g_st_volume_value;
+}
+
+void ui_glass_status_set(const UiGlassStatusRefs *in)
+{
+    if (!in) return;
+    g_st_clock = in->clock;
+    g_st_batt = in->batt;
+    g_st_wifi_icon = in->wifi_icon;
+    g_st_bt_icon = in->bt_icon;
+    g_st_batt_icon = in->batt_icon;
+    g_st_wifi_slash = in->wifi_slash;
+    g_st_bt_slash = in->bt_slash;
+    g_st_volume_icon = in->volume_icon;
+    g_st_volume_label = in->volume_label;
+    g_st_volume_value = in->volume_value;
+}
+
+static void build_status(Rect r)
+{
+    ui_glass_status_reset();
+    if (r.hidden || r.w < 24) return;
 
     char clock_s[16] = "--:--";
     time_t t = time(NULL);
@@ -2158,15 +2194,16 @@ lv_obj_t *ui_overview_frame(App *app)
         FS = clamp_f(fmaxf((float)H / 1080.0f, 0.60f), 0.60f, 2.6f) * zoom;
     }
     ROOT = app->ui.root;
+    ui_focus_forget_all();
     lv_obj_clean(ROOT);
+    ui_overview_forget_widgets();
+    ui_focus_forget_all();
     /* transparent screen: stale widgets would otherwise show through */
     backend_clear_frame(&app->backend);
-    if (backdrop_compositor_wallpaper()) {
-        lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
-    } else {
-        lv_obj_set_style_bg_opa(ROOT, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(ROOT, lv_color_hex(PAL.bg), 0);
-    }
+    /* Always keep the root transparent.  Reading the compositor-wallpaper
+     * marker per build could race with overview/scale helpers and leave an
+     * opaque black root permanently covering the wallpaper and its glass. */
+    lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
     if (W != g_bg_w || H != g_bg_h || PAL.bg != g_last_bg ||
         PAL.bg_bottom != g_last_bgb) {
         backdrop_build(W, H);
@@ -2201,15 +2238,16 @@ lv_obj_t *ui_page_frame(App *app, const char *title)
     }
 
     ROOT = app->ui.root;
+    ui_focus_forget_all();
     lv_obj_clean(ROOT);
+    ui_overview_forget_widgets();
+    ui_focus_forget_all();
     /* transparent screen: stale widgets would otherwise show through */
     backend_clear_frame(&app->backend);
-    if (backdrop_compositor_wallpaper()) {
-        lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
-    } else {
-        lv_obj_set_style_bg_opa(ROOT, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(ROOT, lv_color_hex(PAL.bg), 0);
-    }
+    /* Always keep the root transparent.  Reading the compositor-wallpaper
+     * marker per build could race with overview/scale helpers and leave an
+     * opaque black root permanently covering the wallpaper and its glass. */
+    lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
     if (W != g_bg_w || H != g_bg_h || PAL.bg != g_last_bg || PAL.bg_bottom != g_last_bgb) {
         backdrop_build(W, H);
         g_bg_w = W; g_bg_h = H;
@@ -2283,19 +2321,20 @@ void ui_build_glass_home(App *app)
     /* HOME owns the title here: do not inherit "多任务" / "应用库" from the
      * framed page we came back from. */
     g_frame_title = NULL;
+    ui_focus_forget_all();
     lv_obj_clean(ROOT);
+    ui_overview_forget_widgets();
+    ui_focus_forget_all();
     /* transparent screen: stale widgets would otherwise show through */
     backend_clear_frame(&app->backend);
     /* Every sidebar item was just deleted; never let a stale pointer from the
      * previous build reach the focus frame. */
     g_side_focus_obj = NULL;
     if (app->desk_side < 0 || app->desk_side >= SIDE_COUNT) app->desk_side = 0;
-    if (backdrop_compositor_wallpaper()) {
-        lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
-    } else {
-        lv_obj_set_style_bg_opa(ROOT, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(ROOT, lv_color_hex(PAL.bg), 0);
-    }
+    /* Always keep the root transparent.  Reading the compositor-wallpaper
+     * marker per build could race with overview/scale helpers and leave an
+     * opaque black root permanently covering the wallpaper and its glass. */
+    lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
 
     if (W != g_bg_w || H != g_bg_h || PAL.bg != g_last_bg || PAL.bg_bottom != g_last_bgb) {
         backdrop_build(W, H);
@@ -2335,7 +2374,9 @@ void ui_build_glass_home(App *app)
         }
     }
     int count = visible_count();
-    if (count == 0 && !g_app->desk_home) g_app->desk_on_side = true;
+    if (count == 0 && !g_app->desk_home) {
+        g_app->desk_on_side = true;
+    }
     /* Entering the grid hands the focus frame from the menu to the cards. */
     if (!g_app->desk_on_side) g_app->menu_bar_focus = false;
     if (g_app->home_focus < 0) g_app->home_focus = 0;

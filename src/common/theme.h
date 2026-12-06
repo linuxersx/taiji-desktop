@@ -16,6 +16,7 @@ typedef struct {
     uint32_t text;
     uint32_t text2;
     uint32_t text3;
+    uint32_t icon_dim;  /* status/icon "inactive" grey; never used for text */
     uint32_t accent;
     uint32_t accent2;
     uint32_t success;

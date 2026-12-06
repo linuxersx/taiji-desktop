@@ -156,7 +156,8 @@ private:
 bool VulkanPresenter::init(std::string* err)
 {
     if (!create_instance(err)) return false;
-    if (SDL_Vulkan_CreateSurface(win_, inst_, &surface_) != SDL_TRUE) {
+    /* SDL3's CreateSurface takes an allocator and an out-parameter. */
+    if (!SDL_Vulkan_CreateSurface(win_, inst_, nullptr, &surface_)) {
         *err = std::string("SDL_Vulkan_CreateSurface: ") + SDL_GetError();
         return false;
     }
@@ -244,12 +245,12 @@ bool VulkanPresenter::init(std::string* err)
 bool VulkanPresenter::create_instance(std::string* err)
 {
     unsigned count = 0;
-    if (!SDL_Vulkan_GetInstanceExtensions(win_, &count, nullptr)) {
+    const char *const *names = SDL_Vulkan_GetInstanceExtensions(&count);
+    if (!names || count == 0) {
         *err = std::string("SDL_Vulkan_GetInstanceExtensions: ") + SDL_GetError();
         return false;
     }
-    std::vector<const char*> exts(count);
-    SDL_Vulkan_GetInstanceExtensions(win_, &count, exts.data());
+    std::vector<const char*> exts(names, names + count);
 
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "Taiji";

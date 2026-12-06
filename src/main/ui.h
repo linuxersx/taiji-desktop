@@ -170,6 +170,9 @@ typedef struct {
     lv_obj_t *settings_about_body;
 
     lv_obj_t *modal;
+    int modal_child_index;
+    float modal_scale;
+    int modal_panel_w, modal_panel_h;
     lv_obj_t *overview_stage;
     lv_obj_t *overview_main_card;
     lv_obj_t *overview_cards[16];
@@ -226,6 +229,23 @@ void ui_fade_out_modal(struct App *app);
 void ui_set_input_active(bool active);
 void ui_set_external_osk_mode(bool enabled);
 lv_obj_t *ui_modal_panel(struct App *app, int w, int h);
+bool ui_obj_fully_visible_in_clip(lv_obj_t *o);
+/* Label with the dialog's virtual-unit coordinates (ui_scale_x/y). */
+lv_obj_t *ui_label_vu(lv_obj_t *parent, const char *text, lv_font_t *font,
+                      uint32_t color, int x, int y, int w, int h);
+/* Label with literal (unscaled) coordinates, for absolute-unit dialogs. */
+lv_obj_t *ui_label_raw(lv_obj_t *parent, const char *text, lv_font_t *font,
+                       uint32_t color, int x, int y, int w, int h);
+/* Absolute-unit dialogs (the app editor): the caller creates its own glass
+ * sheet inside ui_modal_panel()'s canvas, so it can build rows with the glass
+ * components and size them in physical pixels.  begin_editor() fits and
+ * centres the sheet like ui_modal_panel() and publishes the fit (and
+ * app->ui.modal_panel_w/h); build_done() adds the rim and flushes the
+ * queued glass. */
+void ui_modal_click_stop(lv_event_t *e);
+void ui_modal_sheet_click_stop(lv_event_t *e);
+float ui_modal_begin_editor(struct App *app, lv_obj_t *panel, int w, int h);
+void ui_modal_build_done(struct App *app, lv_obj_t *panel);
 
 /* Free window area for centered popups: full width, from the top to the
  * persistent bottom bar.  Logical coordinates; callers centre inside it so
@@ -251,6 +271,23 @@ lv_obj_t *ui_image(lv_obj_t *parent, const char *path, int x, int y, int w, int 
 lv_obj_t *ui_round_panel(lv_obj_t *parent, int x, int y, int w, int h, int radius, uint32_t color);
 void ui_set_focus_ring(lv_obj_t *obj, bool focused, uint32_t accent);
 void ui_focus_clear(void);
+void ui_focus_forget_all(void);
+void ui_page_restore_live(void);
+void ui_glass_status_reset(void);
+/* Publish the app editor to the taiji-dialog layer (compositor glass). */
+bool dialog_overlay_send(const char *msg);
+/* The page cache restores whole widget trees; the glass status labels are
+ * pointers outside app->ui, so each cached page must carry its own set or a
+ * later cache drop leaves a dangling pointer for ui_glass_status_tick(). */
+typedef struct {
+    lv_obj_t *clock, *batt;
+    lv_obj_t *wifi_icon, *bt_icon, *batt_icon;
+    lv_obj_t *wifi_slash, *bt_slash;
+    lv_obj_t *volume_icon, *volume_label;
+    int volume_value;
+} UiGlassStatusRefs;
+void ui_glass_status_get(UiGlassStatusRefs *out);
+void ui_glass_status_set(const UiGlassStatusRefs *in);
 void ui_modal_focus_drop(struct App *app);
 void ui_focus_rainbow(lv_obj_t *obj, bool focused, int width);
 void ui_focus_rainbow_animate(lv_obj_t *obj);
@@ -325,6 +362,7 @@ void gallery_raise_overlays(void);
  * switch rebuilds it).  Returns false when there is nothing to animate. */
 void ui_build_overview(struct App *app);
 void ui_overview_cleanup(void);
+void ui_overview_forget_widgets(void);
 lv_obj_t *ui_overview_frame(struct App *app);
 void ui_build_overview_focus(struct App *app);
 void ui_overview_play_zoom(struct App *app);
@@ -365,6 +403,11 @@ void ui_build_modal_control(struct App *app);
 void ui_build_modal_power(struct App *app);
 void ui_update_power_focus(struct App *app);
 void ui_build_modal_gamepad(struct App *app);
+void ui_modal_publish_gamepad(struct App *app, const char *title,
+                              const char *body, const char *image,
+                              const char *const *labels,
+                              const char *const *values, int n,
+                              const char *footer);
 void ui_gamepad_poll(struct App *app);
 void ui_refresh_control_modal(struct App *app);
 

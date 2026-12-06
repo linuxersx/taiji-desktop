@@ -308,6 +308,22 @@ target_link_libraries(taiji-control PRIVATE lvgl
 target_compile_options(taiji-control PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare)
 install(TARGETS taiji-control RUNTIME DESTINATION libexec/taiji)
 
+add_executable(taiji-dialog
+  src/main/dialog_overlay.c
+  src/main/ui_kit.c
+  src/protocol/wlr-layer-shell-unstable-v1-protocol.c
+  src/protocol/xdg-shell-protocol.c
+)
+target_include_directories(taiji-dialog PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/protocol"
+  ${WAYLAND_CLIENT_INCLUDE_DIRS}
+)
+target_link_libraries(taiji-dialog PRIVATE lvgl
+  ${WAYLAND_CLIENT_LIBRARIES} m Threads::Threads)
+target_compile_options(taiji-dialog PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare)
+install(TARGETS taiji-dialog RUNTIME DESTINATION libexec/taiji)
+
 add_executable(taiji-files
   src/files/files_main.c
   src/files/files_ui.c

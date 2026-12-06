@@ -13,10 +13,15 @@
 #include "taiji-compositor/output.h"
 #include "taiji-compositor/server.h"
 
+/* Namespaces that get the compositor's live liquid-glass backdrop.  The
+ * dialog layer uses exactly the same pipeline as the control centre: the
+ * scene behind the surface is captured at composite time (like macOS
+ * NSVisualEffectView / Android RenderEffect), never by the client. */
 static bool layer_is_glass(struct wlr_layer_surface_v1 *surface) {
 	return surface != NULL && surface->namespace != NULL &&
 		(strcmp(surface->namespace, "taiji-osd") == 0 ||
-		 strcmp(surface->namespace, "taiji-control") == 0);
+		 strcmp(surface->namespace, "taiji-control") == 0 ||
+		 strcmp(surface->namespace, "taiji-dialog") == 0);
 }
 
 static struct wlr_scene_tree *layer_tree(struct taiji_server *server,

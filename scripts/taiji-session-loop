@@ -13,6 +13,18 @@ LOG_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/taiji"
 mkdir -p "$LOG_DIR" "${XDG_RUNTIME_DIR:-/tmp}/taiji" 2>/dev/null || true
 
 STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/taiji"
+
+# A kiosk process orphaned by a previous session (e.g. sddm restarted while
+# Taiji was busy) can keep the old Wayland surface or input focus while this
+# loop starts another instance.  Two instances make the focus ring and glass
+# appear to randomly vanish, so only one may ever run.
+pkill -9 -x taiji 2>/dev/null || true
+_i=0
+while pgrep -x taiji >/dev/null 2>&1 && [ "$_i" -lt 30 ]; do
+    sleep 0.1
+    _i=$((_i + 1))
+done
+
 SCALE_ENV="$STATE_DIR/scale"
 [ -f "$SCALE_ENV" ] && . "$SCALE_ENV"
 SCALE_HELPER="${TAIJI_SCALE_HELPER:-/usr/libexec/taiji/taiji-scale}"
@@ -49,6 +61,18 @@ if [ -x "$CTRL" ]; then
     (
         while :; do
             "$CTRL" >>"$LOG_DIR/control.log" 2>&1
+            sleep 1
+        done
+    ) &
+fi
+
+# Dialog overlay: the same compositor glass pipeline as the control centre,
+# so dialogs refract the live page instead of a client-side screenshot.
+DLG="${TAIJI_DIALOG:-/usr/libexec/taiji/taiji-dialog}"
+if [ -x "$DLG" ]; then
+    (
+        while :; do
+            "$DLG" >>"$LOG_DIR/dialog.log" 2>&1
             sleep 1
         done
     ) &

@@ -506,6 +506,14 @@ static void process_gamepad(Backend *b)
         g_rt_held = false;
     }
 
+    /* Physical B / Circle (or printed B on a Nintendo pad).  Emit this
+     * before the mapped face-button action.  The positional label mapping
+     * below already handles the Odin's Switch-profile virtual pad. */
+    int phys_back_btn = b->controller_family == 3
+                            ? SDL_CONTROLLER_BUTTON_A
+                            : SDL_CONTROLLER_BUTTON_B;
+    if (button_edge(phys_back_btn)) emit(b, IN_PAD_BACK, NULL);
+
     /* Menu/action buttons: one action per physical press. */
     int face_btns[4] = {
         SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B,

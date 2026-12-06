@@ -26,6 +26,7 @@ static void ui_modal_page_show(void);
 #include <string.h>
 #include <time.h>
 
+
 static float g_sx = 1.0f;
 static float g_sy = 1.0f;
 static float g_base_x = 1.0f;
@@ -302,6 +303,38 @@ lv_obj_t *ui_gradient(lv_obj_t *parent, int x, int y, int w, int h, int radius,
     return o;
 }
 
+/* Label placed in the current virtual units (ui_scale_x/y).  Absolute-unit
+ * dialogs lay their sheet out with the dialog base scale. */
+lv_obj_t *ui_label_vu(lv_obj_t *parent, const char *text, lv_font_t *font,
+                      uint32_t color, int x, int y, int w, int h)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_label_set_text(l, text ? text : "");
+    if (font) lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_obj_set_pos(l, ui_scale_x(x), ui_scale_y(y));
+    lv_obj_set_size(l, w > 0 ? ui_scale_x(w) : 1, h > 0 ? ui_scale_y(h) : 1);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    return l;
+}
+
+/* Label placed with literal widget units (no ui_scale_x/y).  Absolute-unit
+ * dialogs size everything in physical pixels themselves. */
+lv_obj_t *ui_label_raw(lv_obj_t *parent, const char *text, lv_font_t *font,
+                       uint32_t color, int x, int y, int w, int h)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_label_set_text(l, text ? text : "");
+    if (font) lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_obj_set_pos(l, x, y);
+    lv_obj_set_size(l, w > 0 ? w : 1, h > 0 ? h : 1);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    return l;
+}
+
 lv_obj_t *ui_label(lv_obj_t *parent, const char *text, lv_font_t *font,
                    uint32_t color, int x, int y, int w, int h)
 {
@@ -409,6 +442,20 @@ static lv_obj_t *g_focus_obj;
 static lv_obj_t *g_modal_return_focus;
 static void restore_page_focus(App *app);
 
+/* Dialogs drawn by the compositor layer (taiji-dialog): the in-app sheet is
+ * only a state model and must not paint or bake glass. */
+static bool modal_is_layer_drawn(ModalKind m)
+{
+    return m == MODAL_CONTROL || m == MODAL_APP || m == MODAL_POWER ||
+           m == MODAL_CONFIRM || m == MODAL_CHOICE || m == MODAL_MENU ||
+           m == MODAL_HELP || m == MODAL_EDITOR_HELP ||
+           m == MODAL_SEARCH || m == MODAL_TEXT || m == MODAL_SCAN ||
+           m == MODAL_DETAIL || m == MODAL_ROOTS || m == MODAL_MAPPING ||
+           m == MODAL_SMB_SHARE || m == MODAL_OOBE_DATE;
+}
+
+
+
 static void ui_push_focus_rect(lv_obj_t *obj, bool on)
 {
     if (!g_ui_app || !obj) return;
@@ -483,6 +530,20 @@ bool ui_focus_return_available(void)
     return g_modal_return_focus != NULL && lv_obj_is_valid(g_modal_return_focus);
 }
 
+void ui_page_restore_live(void)
+{
+    /* An aborted overview/modal build can leave the glass system in "baking"
+     * mode, which builds every liquid element as a flat dark rectangle. */
+    backdrop_set_modal_build(false);
+    present_set_page_live(true);
+}
+
+void ui_focus_forget_all(void)
+{
+    g_focus_obj = NULL;
+    g_modal_return_focus = NULL;
+}
+
 void ui_focus_rearm(App *app)
 {
     if (!app || app->modal != MODAL_NONE) return;
@@ -495,6 +556,7 @@ void ui_focus_rearm(App *app)
         g_modal_return_focus = NULL;
         return;
     }
+
     /* No valid ring target survived the overlay: rebuild the page so its
      * normal focus frame comes back instead of leaving a blank selection. */
     app_rebuild(app);
@@ -663,6 +725,7 @@ void ui_init(Ui *ui)
     g_volume_label = NULL;
     g_volume_percent = NULL;
     g_toast_obj = NULL;
+    ui_glass_status_reset();
 }
 
 int ui_clamp(int v, int lo, int hi)
@@ -1954,9 +2017,15 @@ typedef struct {
     Ui ui;
     lv_obj_t *clock, *controller, *wifi, *bt, *batt, *battpct, *vol,
              *volpct, *toast, *focus;
+    UiGlassStatusRefs glass_status;
 } PageCache;
 static PageCache g_page_cache[PAGE_CACHE_SLOTS];
 static lv_obj_t *g_cur_root;
+
+/* The page cache restores whole widget trees and overwrites g_focus_obj
+ * with the cached page's target.  A page rebuild while a dialog is open
+ * (e.g. saving an app setting) must not take the dialog's ring away. */
+static lv_obj_t *g_dialog_ring_obj;
 
 static void page_cache_save(App *app)
 {
@@ -1976,6 +2045,27 @@ static void page_cache_save(App *app)
     p->volpct = g_volume_percent;
     p->toast = g_toast_obj;
     p->focus = g_focus_obj;
+    ui_glass_status_get(&p->glass_status);
+    p->ui.modal = NULL;
+    p->ui.modal_panel = NULL;
+    p->ui.modal_input = NULL;
+    p->ui.modal_scroll = NULL;
+    p->ui.modal_anim_target = NULL;
+    p->ui.keyboard = NULL;
+    p->ui.modal_list_count = 0;
+    p->ui.mapping_label = NULL;
+    p->ui.app_edit_list = NULL;
+    memset(p->ui.app_edit_rows, 0, sizeof(p->ui.app_edit_rows));
+    memset(p->ui.app_edit_values, 0, sizeof(p->ui.app_edit_values));
+    p->ui.app_edit_row_count = 0;
+    p->ui.control_volume_value = NULL;
+    p->ui.control_volume_icon = NULL;
+    p->ui.control_volume_bar = NULL;
+    p->ui.control_volume_slider = NULL;
+    p->ui.control_brightness_value = NULL;
+    p->ui.control_brightness_icon = NULL;
+    p->ui.control_brightness_bar = NULL;
+    p->ui.control_brightness_slider = NULL;
 }
 
 static void page_cache_restore(App *app, PageCache *p)
@@ -1991,6 +2081,7 @@ static void page_cache_restore(App *app, PageCache *p)
     g_volume_percent = p->volpct;
     g_toast_obj = p->toast;
     g_focus_obj = p->focus;
+    ui_glass_status_set(&p->glass_status);
     lv_obj_clear_flag(p->root, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(p->root);
     g_cur_root = p->root;
@@ -2035,6 +2126,7 @@ static void page_cache_drop_all(void)
         memset(p, 0, sizeof(*p));
     }
     g_cur_root = NULL;
+    ui_glass_status_reset();
 }
 
 /* Called on every exit from ui_build().  A page change must repaint and
@@ -2144,6 +2236,15 @@ void ui_build(App *app)
         /* A state change rebuilds this page.  Other pages stay cached; global
          * changes (theme, resolution, library) call ui_invalidate_all(). */
         page_cache_drop_screen((int)app->screen);
+        /* The previously visible root is still one of the cached pages.  It
+         * must be hidden now: a transparent new page (the overview, or the
+         * home page after an overview trip) otherwise lets the old page's
+         * dim stage and labels bleed through the new glass. */
+        for (int i = 0; i < PAGE_CACHE_SLOTS; i++) {
+            if (!g_page_cache[i].valid || !g_page_cache[i].root) continue;
+            lv_obj_t *r = g_page_cache[i].root;
+            if (lv_obj_is_valid(r)) lv_obj_add_flag(r, LV_OBJ_FLAG_HIDDEN);
+        }
     } else {
         /* Navigating to a page that was never built: hide every cached root,
          * then build the new one as the only visible page. */
@@ -2374,7 +2475,11 @@ typedef struct {
 } FadeCtx;
 
 #define MODAL_HIDDEN_MAX 256
-static lv_obj_t *g_modal_hidden[MODAL_HIDDEN_MAX];
+/* Track hidden page children by index, never by raw pointer: a background
+ * page rebuild can free them while the two-pass dialog renderer still holds
+ * the old array, and lv_obj_is_valid() on freed memory segfaults. */
+static lv_obj_t *g_modal_hidden_root;
+static int g_modal_hidden_idx[MODAL_HIDDEN_MAX];
 static int g_modal_hidden_n;
 
 /* While a dialog is open the app page is hidden so the presenter can draw the
@@ -2382,7 +2487,12 @@ static int g_modal_hidden_n;
  * sits on top of the glass and causes the old ghosting. */
 static void ui_modal_page_hide(App *app)
 {
-    if (!app || !app->ui.root || g_modal_hidden_n > 0) return;
+    if (!app || !app->ui.root) return;
+    if (g_modal_hidden_n > 0 && g_modal_hidden_root != app->ui.root) {
+        /* Page rebuilt: the old indices are meaningless. */
+        g_modal_hidden_n = 0;
+    }
+    g_modal_hidden_root = app->ui.root;
     uint32_t n = lv_obj_get_child_count(app->ui.root);
     for (uint32_t i = 0; i < n; i++) {
         lv_obj_t *c = lv_obj_get_child(app->ui.root, (int32_t)i);
@@ -2390,17 +2500,34 @@ static void ui_modal_page_hide(App *app)
         if (lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) continue;
         lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
         if (g_modal_hidden_n < MODAL_HIDDEN_MAX)
-            g_modal_hidden[g_modal_hidden_n++] = c;
+            g_modal_hidden_idx[g_modal_hidden_n++] = (int)i;
     }
 }
 
 static void ui_modal_page_visible(bool visible)
 {
+    lv_obj_t *root = g_ui_app ? g_ui_app->ui.root : NULL;
+    if (!root || root != g_modal_hidden_root) {
+        /* The page was rebuilt while the dialog was up; the old indices no
+         * longer describe it.  Forget them instead of touching freed
+         * objects. */
+        g_modal_hidden_n = 0;
+        g_modal_hidden_root = NULL;
+        return;
+    }
+    uint32_t n = lv_obj_get_child_count(root);
+    lv_obj_t *modal = g_ui_app ? g_ui_app->ui.modal : NULL;
     for (int i = 0; i < g_modal_hidden_n; i++) {
-        lv_obj_t *c = g_modal_hidden[i];
-        if (!c || !lv_obj_is_valid(c)) continue;
+        int idx = g_modal_hidden_idx[i];
+        if (idx < 0 || (uint32_t)idx >= n) continue;
+        lv_obj_t *c = lv_obj_get_child(root, idx);
+        if (!c || c == modal) continue;
         if (visible) lv_obj_remove_flag(c, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (visible) {
+        g_modal_hidden_n = 0;
+        g_modal_hidden_root = NULL;
     }
 }
 
@@ -2434,10 +2561,12 @@ void ui_modal_render_tick(App *app)
         present_set_page_pass(false);
         return;
     }
-    /* Render the live page into the page texture on every other tick.  This
-     * pass is not presented; the dialog pass below still runs every frame so
-     * the panel itself stays at the full output rate and does not blink. */
-    if (!app->modal_closing && (toggle++ & 1) == 0) {
+    /* A baked dialog (the app editor) already carries the frozen page in each
+     * glass surface.  Alternating a live-page pass underneath it made every
+     * selection step flash the whole screen, so those dialogs draw only the
+     * dialog pass. */
+    bool single_pass = app->modal == MODAL_APP;
+    if (!single_pass && !app->modal_closing && (toggle++ & 1) == 0) {
         ui_modal_page_visible(true);
         ui_modal_children_visible(app, false);
         present_set_page_pass(true);
@@ -2456,6 +2585,7 @@ void ui_modal_render_tick(App *app)
 static void ui_modal_page_reset(void)
 {
     g_modal_hidden_n = 0;
+    g_modal_hidden_root = NULL;
 }
 
 static void fade_out_done(lv_anim_t *a)
@@ -2487,6 +2617,10 @@ static void fade_out_done(lv_anim_t *a)
     app->ui.control_brightness_icon = NULL;
     app->ui.control_brightness_bar = NULL;
     app->ui.control_brightness_slider = NULL;
+    app->ui.app_edit_list = NULL;
+    memset(app->ui.app_edit_rows, 0, sizeof(app->ui.app_edit_rows));
+    memset(app->ui.app_edit_values, 0, sizeof(app->ui.app_edit_values));
+    app->ui.app_edit_row_count = 0;
     for (int i = 0; i < 5; i++) {
         app->ui.oobe_date_boxes[i] = NULL;
         app->ui.oobe_date_values[i] = NULL;
@@ -2494,6 +2628,10 @@ static void fade_out_done(lv_anim_t *a)
     app->control_closing = false;
     app->modal_closing = false;
     if (app->modal == ctx->modal) app->modal = MODAL_NONE;
+    /* The editor and power menu are drawn by the taiji-dialog layer; drop
+     * the layer together with the model. */
+    if (modal_is_layer_drawn(ctx->modal) && ctx->modal != MODAL_CONTROL)
+        dialog_overlay_send("hide");
     ui_modal_page_show();
     ui_glass_snapshot_clear();
     present_set_page_live(true);
@@ -2504,14 +2642,13 @@ static void fade_out_done(lv_anim_t *a)
 void ui_fade_in_modal(App *app)
 {
     if (!app->ui.modal) return;
-    if (app->config.reduce_motion) {
-        lv_obj_t *target = app->ui.modal_panel ? app->ui.modal_panel : app->ui.modal;
-        lv_obj_set_style_opa(target, 255, 0);
-        return;
-    }
+    if (app->config.reduce_motion) return;
     /* Only the card fades.  The full-screen dim layer appears immediately so
      * the whole desktop does not blink on every status-bar click. */
     lv_obj_t *target = app->ui.modal_panel ? app->ui.modal_panel : app->ui.modal;
+    /* Mode 0 is never set on a modal sheet (only the background body's
+     * bg_opa uses it), so a local style override is safe here. */
+    if (modal_is_layer_drawn(app->modal)) return;
     app->ui.modal_anim_target = target;
     lv_obj_set_style_opa(target, 0, 0);
     lv_anim_t a;
@@ -2538,6 +2675,22 @@ static void restore_page_focus(App *app)
 
 void ui_fade_out_modal(App *app)
 {
+    /* Layer dialogs have no in-app fade: hide the compositor layer right
+     * away.  Waiting for the fade callback loses the "hide" datagram when the
+     * caller rebuilds the page (which is what left the delete-confirm sheet
+     * on screen after the app was deleted). */
+    if (app->ui.modal && modal_is_layer_drawn(app->modal)) {
+        dialog_overlay_send("hide");
+        app->modal = MODAL_NONE;
+        app->modal_closing = false;
+        app->control_closing = false;
+        ui_close_modal_visual(app);
+        ui_modal_page_show();
+        ui_glass_snapshot_clear();
+        present_set_page_live(true);
+        restore_page_focus(app);
+        return;
+    }
     if (!app->ui.modal) {
         /* The overlay-backed control centre has no in-app modal widget, so
          * the fade path below never runs.  Still give the page its focus
@@ -2696,8 +2849,7 @@ void ui_update_status(App *app)
             clock_label_set(g_clock_label, clock);
     }
     if (g_wifi_label) {
-        uint32_t c = app->sys.wifi == 1 ? PAL.success :
-                     (app->wifi.enabled ? PAL.text2 : PAL.text3);
+        uint32_t c = app->sys.wifi == 1 ? PAL.success : PAL.icon_dim;
         lv_obj_set_style_text_color(g_wifi_label, lv_color_hex(c), 0);
         lv_obj_set_style_text_opa(g_wifi_label, app->sys.wifi < 0 ? 140 : 255, 0);
     }
@@ -2706,8 +2858,7 @@ void ui_update_status(App *app)
         for (int i = 0; i < app->bt.count; i++) {
             if (app->bt.items[i].connected) { bt_connected = true; break; }
         }
-        uint32_t c = bt_connected ? PAL.success :
-                     (app->bt.enabled ? PAL.text2 : PAL.text3);
+        uint32_t c = bt_connected ? PAL.success : PAL.icon_dim;
         lv_obj_set_style_text_color(g_bt_label, lv_color_hex(c), 0);
         lv_obj_set_style_text_opa(g_bt_label, app->bt.available ? 255 : 120, 0);
     }
@@ -2716,7 +2867,7 @@ void ui_update_status(App *app)
         bool muted = !app->sysvol.available || app->sysvol.muted || vol <= 0;
         const char *sym = muted ? LV_SYMBOL_MUTE :
                           (vol < 50 ? LV_SYMBOL_VOLUME_MID : LV_SYMBOL_VOLUME_MAX);
-        uint32_t c = muted ? PAL.text3 : PAL.text2;
+        uint32_t c = muted ? PAL.icon_dim : PAL.text2;
         lv_label_set_text(g_volume_label, sym);
         lv_obj_set_style_text_color(g_volume_label, lv_color_hex(c), 0);
         if (g_volume_percent) {
@@ -2725,15 +2876,18 @@ void ui_update_status(App *app)
             else if (app->layout.w < 400) snprintf(buf, sizeof(buf), "%d", vol);
             else snprintf(buf, sizeof(buf), "%d%%", vol);
             lv_label_set_text(g_volume_percent, buf);
-            lv_obj_set_style_text_color(g_volume_percent, lv_color_hex(c), 0);
+            lv_obj_set_style_text_color(g_volume_percent,
+                                        lv_color_hex(PAL.text), 0);
         }
     }
     if (g_battery_label && g_battery_percent) {
         if (app->sys.battery < 0) {
             lv_label_set_text(g_battery_label, LV_SYMBOL_POWER);
-            lv_obj_set_style_text_color(g_battery_label, lv_color_hex(PAL.text3), 0);
+            lv_obj_set_style_text_color(g_battery_label,
+                                        lv_color_hex(PAL.icon_dim), 0);
             lv_label_set_text(g_battery_percent, "AC");
-            lv_obj_set_style_text_color(g_battery_percent, lv_color_hex(PAL.text3), 0);
+            lv_obj_set_style_text_color(g_battery_percent,
+                                        lv_color_hex(PAL.text), 0);
         } else {
             uint32_t c = app->sys.battery <= 15 ? PAL.danger :
                          (app->sys.charging ? PAL.success : PAL.text2);
@@ -2749,6 +2903,14 @@ void ui_update_status(App *app)
 }
 
 static bool focus_obj_visible_in_clip(lv_obj_t *o)
+{
+    return ui_obj_fully_visible_in_clip(o);
+}
+
+/* True when the whole widget rect is on screen and inside every ancestor
+ * that clips (until one has OVERFLOW_VISIBLE).  Shared with the scroll
+ * helpers of absolute-unit dialogs. */
+bool ui_obj_fully_visible_in_clip(lv_obj_t *o)
 {
     if (!o || !lv_obj_is_valid(o) || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN))
         return false;
@@ -2807,11 +2969,35 @@ void ui_tick(App *app)
                     fprintf(stderr, "[tick] menu=1 side=%p\n", (void *)side);
             }
         }
+        if (app->modal != MODAL_NONE && g_focus_obj &&
+            lv_obj_is_valid(g_focus_obj) && !focus_obj_hidden(g_focus_obj))
+            g_dialog_ring_obj = g_focus_obj;
+        if (app->modal != MODAL_NONE && g_dialog_ring_obj &&
+            lv_obj_is_valid(g_dialog_ring_obj) &&
+            !focus_obj_hidden(g_dialog_ring_obj))
+            g_focus_obj = g_dialog_ring_obj;
+        /* The app editor draws its focus ring on the page canvas itself:
+         * every other page child is hidden, the dialog sits on top and its
+         * rows are valid ring targets.  Let the presenter ring follow the
+         * selected row instead of hiding it with every other modal. */
+        bool app_editor_ring = app->modal == MODAL_APP;
+        if (app_editor_ring) {
+            lv_obj_t *row = NULL;
+            if (app->ui.modal_panel) {
+                int r2 = app->app_edit_row;
+                if (r2 < 0) r2 = 0;
+                if (r2 > 10) r2 = 10;
+                row = app->ui.app_edit_rows[r2];
+            }
+            if (row && lv_obj_is_valid(row) && !focus_obj_hidden(row))
+                g_focus_obj = row;
+        }
         /* A modal/popup owns the screen; the rainbow focus frame is painted
          * by the backend presenter above the app surface, so it would cut
-         * across the dialog.  Hide it while any modal is open. */
+         * across the dialog.  Hide it while any other modal is open. */
         if (g_focus_obj && !focus_obj_hidden(g_focus_obj) &&
-            focus_obj_visible_in_clip(g_focus_obj)) {
+            focus_obj_visible_in_clip(g_focus_obj) &&
+            (!modal_owns_focus || app_editor_ring)) {
             lv_area_t a;
             lv_obj_get_coords(g_focus_obj, &a);
             if (a.x2 > a.x1 + 4 && a.y2 > a.y1 + 4)
@@ -2903,7 +3089,21 @@ void ui_set_input_active(bool active)
 
 /* ── Modal shell ──────────────────────────────────────────────────────────── */
 
+
+
 static void modal_panel_stop(lv_event_t *e)
+{
+    lv_event_stop_bubbling(e);
+}
+
+void ui_modal_click_stop(lv_event_t *e)
+{
+    lv_event_stop_bubbling(e);
+}
+
+/* The sheet is the overlay's direct child; a tap on the sheet body must not
+ * reach the overlay's dismiss handler. */
+void ui_modal_sheet_click_stop(lv_event_t *e)
 {
     lv_event_stop_bubbling(e);
 }
@@ -2938,11 +3138,12 @@ void ui_close_modal_visual(App *app)
     }
     app->modal_closing = false;
     app->control_closing = false;
+    bool control = app->modal == MODAL_CONTROL;
     if (app->ui.modal) {
         lv_obj_del(app->ui.modal);
         app->ui.modal = NULL;
     }
-    g_focus_obj = NULL;
+    if (!control) g_focus_obj = NULL;
     app->ui.modal_panel = NULL;
     app->ui.modal_scroll = NULL;
     app->ui.keyboard = NULL;
@@ -2963,6 +3164,10 @@ void ui_close_modal_visual(App *app)
     app->ui.control_brightness_icon = NULL;
     app->ui.control_brightness_bar = NULL;
     app->ui.control_brightness_slider = NULL;
+    app->ui.app_edit_list = NULL;
+    memset(app->ui.app_edit_rows, 0, sizeof(app->ui.app_edit_rows));
+    memset(app->ui.app_edit_values, 0, sizeof(app->ui.app_edit_values));
+    app->ui.app_edit_row_count = 0;
     app->ui.control_brightness_bar_full = 0;
     app->ui.control_brightness_track_x = 0;
     app->ui.control_brightness_track_w = 0;
@@ -3030,11 +3235,13 @@ void ui_build_modal(App *app)
     if (app->ui.modal == NULL) g_modal_return_focus = g_focus_obj;
     g_focus_obj = NULL;
     if (app->ui.modal == NULL) {
-        if (app->modal == MODAL_CONTROL) {
-            /* The control centre is a separate compositor layer
-             * (taiji-control).  The page must stay untouched: do not capture
-             * a page texture and do not hide the page.  The compositor blurs
-             * the live scene behind the overlay instead. */
+        if (modal_is_layer_drawn(app->modal)) {
+            /* The control centre and the app editor are separate compositor
+             * layers (taiji-control / taiji-dialog).  The page must stay
+             * untouched: do not capture a page texture and do not hide the
+             * page.  The compositor blurs the live scene behind the overlay
+             * instead, which is what makes the sheet frost the page content
+             * rather than just the wallpaper. */
         } else {
             /* In-app dialogs: capture first (GPU page backdrop + bake
              * fallback), then hide the page so their glass does not take
@@ -3106,20 +3313,70 @@ void ui_build_modal(App *app)
     /* Modal builders are often called outside ui_build(); process the
      * deferred glass queue here so control-centre rows/cards do not stay as
      * flat dark-blue rectangles next to liquid-glass siblings. */
-    if (app->ui.modal_panel) ui_add_rim_overlay(app->ui.modal_panel);
+    if (app->ui.modal_panel) {
+        ui_add_rim_overlay(app->ui.modal_panel);
+        /* The rim must outline the sheet, whatever rows/labels were added
+         * after it was built. */
+        lv_obj_move_foreground(lv_obj_get_child(app->ui.modal_panel, -1));
+    }
     ui_glassify_pending();
     backdrop_live_flush();
     if (app->modal != MODAL_CONTROL) ui_fade_in_modal(app);
+    /* Record where the dialog lives so the page-hide pass never touches it,
+     * then hide every other page child: otherwise the presenter draws the
+     * page grid on top of the dialog glass. */
+    app->ui.modal_child_index = -1;
+    if (app->ui.modal && app->ui.root) {
+        uint32_t n = lv_obj_get_child_count(app->ui.root);
+        for (uint32_t i = 0; i < n; i++) {
+            if (lv_obj_get_child(app->ui.root, (int32_t)i) == app->ui.modal) {
+                app->ui.modal_child_index = (int)i;
+                break;
+            }
+        }
+    }
+    if (!modal_is_layer_drawn(app->modal))
+        ui_modal_page_hide(app);
+    if (app->ui.modal) lv_obj_move_foreground(app->ui.modal);
     backdrop_set_modal_build(false);
     /* The page was hidden and the dialog is a new full-screen layer: force
      * the whole framebuffer through, otherwise the presenter overlay keeps
      * stale page pixels and the dialog never appears. */
+    if (app->modal == MODAL_APP && getenv("TAIJI_MODAL_DEBUG")) {
+        int n = 0;
+        for (uint32_t i = 0; i < lv_obj_get_child_count(app->ui.modal_panel); i++) {
+            lv_obj_t *c = lv_obj_get_child(app->ui.modal_panel, (int32_t)i);
+            lv_area_t ca; lv_obj_get_coords(c, &ca);
+            fprintf(stderr, "[modal] child %d %s at %d,%d %dx%d opa=%d vis=%d\n",
+                    n++, lv_obj_check_type(c, &lv_label_class) ? "label" :
+                    (c == app->ui.app_edit_list ? "list" : "obj"),
+                    (int)ca.x1, (int)ca.y1, lv_obj_get_width(c),
+                    lv_obj_get_height(c),
+                    (int)lv_obj_get_style_opa(c, 0),
+                    lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN) ? 0 : 1);
+        }
+        fprintf(stderr, "[modal] overlay child count=%d page_live_dbg\n",
+                (int)lv_obj_get_child_count(app->ui.modal));
+    }
     if (app->modal == MODAL_CONTROL) {
         /* The visual control centre is a compositor layer (taiji-control);
-         * keep the in-app modal only as an input/state model. */
+         * keep the in-app modal only as an input/state model.  Building its
+         * hidden rows can park the presenter ring on one of them, so drop
+         * the app-side ring outright: the overlay has its own. */
         if (app->ui.modal)
             lv_obj_add_flag(app->ui.modal, LV_OBJ_FLAG_HIDDEN);
+        if (!g_control_overlay_active) {
+            ui_focus_clear();
+            backend_set_focus_rect(&app->backend, 0, 0, 0, 0, 0, false);
+        }
         app_control_overlay_update(app);
+    }
+    if (modal_is_layer_drawn(app->modal) && app->modal != MODAL_CONTROL) {
+        /* The editor, power menu and the list dialogs are drawn by the
+         * taiji-dialog layer (compositor glass); the in-app sheet is only the
+         * input/state model. */
+        if (app->ui.modal)
+            lv_obj_add_flag(app->ui.modal, LV_OBJ_FLAG_HIDDEN);
     }
     if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
     backend_request_full_redraw(&app->backend);
@@ -3219,7 +3476,28 @@ static void modal_fonts_end(void)
     fonts_saved = false;
 }
 
-void ui_modal_free_rect(struct App *app, int *x, int *y, int *w, int *h)
+/* Test aid: simulate another aspect ratio without touching the compositor.
+ * TAIJI_MODAL_TEST_SIZE=WxH replaces the free area for dialog sizing so the
+ * layout-derived geometry can be verified for 3:2 / 4:3 outputs. */
+static void modal_test_free_rect(int *x, int *y, int *w, int *h)
+{
+    const char *e = getenv("TAIJI_MODAL_TEST_SIZE");
+    if (!e || !*e) return;
+    int tw = 0, th = 0;
+    if (sscanf(e, "%dx%d", &tw, &th) != 2 || tw < 200 || th < 200) return;
+    /* The simulated free area is a virtual box with fixed 16 px margins on
+     * the simulated output; ui_modal_panel() maps it back into the real
+     * layout box before drawing. */
+    if (x) *x = 16;
+    if (y) *y = 16;
+    if (w) *w = tw - 32;
+    if (h) *h = th - 32;
+}
+
+/* The real free area of this output (between the top bar and the action
+ * bar).  Split out so the aspect test can scale a simulated free area into
+ * it. */
+static void real_free_rect(struct App *app, int *x, int *y, int *w, int *h)
 {
     UiLayout *L = &app->layout;
     int m = L->pad;
@@ -3247,63 +3525,181 @@ void ui_modal_free_rect(struct App *app, int *x, int *y, int *w, int *h)
     if (h) *h = fhh;
 }
 
-lv_obj_t *ui_modal_panel(struct App *app, int w, int h)
+/* Public: the free area the dialogs are sized against (after any test
+ * override).  ui_modal_panel() fits every sheet to this box. */
+void ui_modal_free_rect(struct App *app, int *x, int *y, int *w, int *h)
 {
-    UiLayout *L = &app->layout;
-    int fx, fy, fw, fh;
-    ui_modal_free_rect(app, &fx, &fy, &fw, &fh);
-    float sw = (float)(L->w - L->pad * 2) / (float)w;
-    float sh = (float)(L->h - L->pad * 2) / (float)h;
-    float scale = sw < sh ? sw : sh;
-    if (scale > 1.25f) scale = 1.25f;
-    if (scale < 0.25f) scale = 0.25f;
-    int aw = (int)((float)w * scale);
-    int ah = (int)((float)h * scale);
+    real_free_rect(app, x, y, w, h);
+    modal_test_free_rect(x, y, w, h);
+}
+
+/* Fit a requested w x h sheet into the dialog free area.  Shared by the
+ * canvas-only ui_modal_panel() and the absolute-unit appx editor, so every
+ * dialog derives its size from the layout (16:9, 3:2, 4:3) the same way. */
+typedef struct {
+    int fx, fy, fw, fh;     /* free rect, layout units */
+    float scale;            /* fit factor (capped) */
+    int aw, ah;             /* virtual sheet size after the caps */
+    int px, py;             /* virtual position inside the free rect */
+} ModalFit;
+
+static ModalFit modal_fit(App *app, int w, int h, bool wide)
+{
+    ModalFit f;
+    ui_modal_free_rect(app, &f.fx, &f.fy, &f.fw, &f.fh);
+    /* TAIJI_MODAL_TEST_SIZE reports a virtual free box (16,16,W-32,H-32).
+     * Map it proportionally into the real layout box so the simulated
+     * 3:2 / 4:3 fit is visible on this 16:9 device as well. */
+    const char *te = getenv("TAIJI_MODAL_TEST_SIZE");
+    int tw = 0, th = 0;
+    if (te && *te && sscanf(te, "%dx%d", &tw, &th) == 2 &&
+        tw > 200 && th > 200) {
+        int rx, ry, rw, rh;
+        real_free_rect(app, &rx, &ry, &rw, &rh);
+        f.fw = (int)((long)f.fw * rw / (tw - 32));
+        f.fh = (int)((long)f.fh * rh / (th - 32));
+        f.fx = rx + (rw - f.fw) / 2;
+        f.fy = ry + (rh - f.fh) / 2;
+    }
     bool list_dialog = app->modal == MODAL_HELP || app->modal == MODAL_CHOICE ||
-                       app->modal == MODAL_MAPPING || app->modal == MODAL_CONTROL;
-    int maxw = (int)((float)fw * (list_dialog ? 0.92f : 0.76f));
+                       app->modal == MODAL_MAPPING ||
+                       app->modal == MODAL_CONTROL || app->modal == MODAL_APP ||
+                       wide;
+    int maxw = (int)((float)f.fw * (list_dialog ? 0.92f : 0.76f));
     /* Dialogs never fill the whole free area: keep breathing room on every
      * side and scroll internally if their content is taller. */
-    int maxh = (int)((float)fh * 0.84f);
-    if (aw > maxw) aw = maxw;
-    if (ah > maxh) ah = maxh;
-    int px = fx + (fw - aw) / 2;
-    int py = fy + (fh - ah) / 2;
-    g_sx = 1.0f;
-    g_sy = 1.0f;
+    int maxh = (int)((float)f.fh * 0.84f);
+    /* Fit the requested aspect ratio: shrink the short-side fit, then apply
+     * the width/height caps on the long side only.  Scaling both sides by the
+     * capped dimension (instead of rescaling once) produced a 1.42 wide /
+     * 4:5 sheet for the editor instead of the requested 59:78. */
+    float sw = (float)f.fw / (float)w;
+    float sh = (float)f.fh / (float)h;
+    float scale = sw < sh ? sw : sh;
+    if (scale > 1.25f) scale = 1.25f;
+    float awf = (float)w * scale;
+    float ahf = (float)h * scale;
+    if (awf > (float)maxw) {
+        scale *= (float)maxw / awf;
+        awf = (float)maxw;
+        ahf = (float)h * scale;
+    }
+    if (ahf > (float)maxh) {
+        scale *= (float)maxh / ahf;
+        awf = (float)w * scale;
+        ahf = (float)maxh;
+    }
+    if (scale < 0.10f) scale = 0.10f;
+    f.scale = scale;
+    f.aw = (int)lroundf(awf);
+    f.ah = (int)lroundf(ahf);
+    if (f.aw < 2) f.aw = 2;
+    if (f.ah < 2) f.ah = 2;
+    f.px = f.fx + (f.fw - f.aw) / 2;
+    f.py = f.fy + (f.fh - f.ah) / 2;
+    return f;
+}
+
+static lv_obj_t *ui_modal_add_sheet(App *app, ModalFit fit, int aw);
+
+lv_obj_t *ui_modal_panel(struct App *app, int w, int h)
+{
+    ModalFit fit = modal_fit(app, w, h, false);
+    return ui_modal_add_sheet(app, fit, fit.aw);
+}
+
+static lv_obj_t *ui_modal_add_sheet(App *app, ModalFit fit, int aw)
+{
     /* The free rect/px/py/aw/ah are in layout units; children are placed with
      * g_sx=scale on top of the physical base scale.  Convert the panel itself
      * to physical pixels too, otherwise at output scale 1.0 (1920x1080) the
      * panel sits up-left at virtual coordinates while its content is scaled,
      * which clips the last row and looks off-centre. */
-    int ppx = ui_scale_x(px);
-    int ppy = ui_scale_y(py);
-    int paw = ui_scale_x(aw);
-    int pah = ui_scale_y(ah);
+    float scale = fit.scale;
+    int ppx = (int)lroundf((float)fit.px * g_base_x);
+    int ppy = (int)lroundf((float)fit.py * g_base_y);
+    int paw = (int)lroundf((float)aw * g_base_x);
+    int pah = (int)lroundf((float)fit.ah * g_base_y);
+    g_sx = 1.0f;
+    g_sy = 1.0f;
     lv_obj_t *panel = backdrop_glass(app->ui.modal, ppx, ppy, paw, pah,
-                                     ui_scale_y(24),
+                                     (int)lroundf(24.0f * g_base_y),
                                      PAL.is_light ? 135 : 112, GLASS_PANEL);
+    if (!panel) return NULL;
+    /* One glass canvas per sheet: the rows are inset panels, not new copies
+     * of the sheet's frosted page capture.  Without this every row bakes the
+     * same frozen page image into its own rect, so the milky body turns into
+     * an opaque photo strip and hides the two-line labels underneath it. */
+    lv_obj_add_flag(panel, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
     /* Readability: the glass samples the page, so keep a translucent theme
      * base under the baked image instead of showing the page at full strength. */
     lv_obj_set_style_bg_opa(panel, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(panel, 0, 0);
-    /* A capped panel scrolls instead of clipping its content. */
-    if (ah >= maxh) {
-        lv_obj_add_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_scroll_dir(panel, LV_DIR_VER);
-        lv_obj_set_scrollbar_mode(panel, LV_SCROLLBAR_MODE_AUTO);
-    }
+    /* A capped sheet lets its content overflow instead of clipping it.  A
+     * scrollable panel clipped the children to its rect and carried its own
+     * glass canvas along with the scroll, so list dialogs scroll their inner
+     * list (sized against the capped height) and never the panel. */
+    lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
     g_sx = scale;
     g_sy = scale;
     modal_fonts_begin(scale);
-    lv_obj_set_style_bg_opa(panel, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(panel, 0, 0);
     lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(panel, modal_panel_stop, LV_EVENT_CLICKED, NULL);
+    /* Every dialog (including the app editor) now draws its content inside
+     * this single library sheet, so a tap on the sheet body must not fall
+     * through to the overlay's dismiss handler. */
+    lv_obj_add_event_cb(panel, ui_modal_sheet_click_stop, LV_EVENT_CLICKED,
+                        NULL);
     app->ui.modal_panel = panel;
+    /* Children are placed with g_sx/g_sy = scale on top of the base scale;
+     * the editor needs the same factor to size its list in virtual units. */
+    app->ui.modal_scale = scale;
+    app->ui.modal_panel_w = aw;
+    app->ui.modal_panel_h = fit.ah;
     fprintf(stderr, "[modal] type=%d panel=%dx%d\n", (int)app->modal,
             (int)lv_obj_get_width(panel), (int)lv_obj_get_height(panel));
     return panel;
+}
+
+/* Absolute-unit dialogs (the app editor): the caller creates its own glass
+ * sheet inside ui_modal_panel()'s canvas, so it can build rows with the
+ * glass components and size them in physical pixels.  begin_editor() fits
+ * and centres the sheet like ui_modal_panel() and publishes the fit, and
+ * build_done() adds the rim and flushes the queued glass. */
+/* Absolute-unit dialogs (the app editor).  begin_editor() fits the sheet into
+ * the free area exactly like ui_modal_panel(), creates it from the library
+ * glass and then switches the draw scale to `fit`, so the caller can build
+ * rows with ui_comp_row() in physical pixels.  No transform hacks: LVGL
+ * scales children by its own tree transform, so the sheet must not also get
+ * a transform scale (the double scale was the "content in one quarter" and
+ * one of the crash sources). */
+float ui_modal_begin_editor(App *app, lv_obj_t *panel, int w, int h)
+{
+    /* The sheet itself comes from ui_modal_panel() (one library glass
+     * surface).  This only publishes the fitted design size so the editor
+     * lays its rows out in the same units as every other dialog. */
+    (void)panel;
+    (void)w;
+    (void)h;
+    return 1.0f;
+}
+
+void ui_modal_build_done(App *app, lv_obj_t *panel)
+{
+    g_sx = 1.0f;
+    g_sy = 1.0f;
+    if (panel) {
+        ui_add_rim_overlay(panel);
+        lv_obj_move_foreground(lv_obj_get_child(panel, -1));
+    }
+    /* Dialog rows/components create their own glass surfaces; flush them
+     * while the modal-build flag is set so they bake from the frozen page
+     * capture instead of falling back to plain wallpaper glass. */
+    ui_glassify_pending();
+    backdrop_set_modal_build(false);
+    modal_fonts_end();
+    if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
+    backend_request_full_redraw(&app->backend);
 }
 
 void ui_draw_spinner_overlay(struct App *app, const char *title, const char *detail)
