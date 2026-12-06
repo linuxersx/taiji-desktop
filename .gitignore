@@ -17,8 +17,10 @@ build-*/
 taiji-src/
 backup/
 
-# Split into its own repository
+# Component projects (built here, packaged into the armdeck rootfs image)
 armdeck-osk/
+armdeck-picker/
+armdeck-install-gui/
 
 # Local notes
 TODO.md
