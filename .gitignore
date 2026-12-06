@@ -6,6 +6,9 @@ build-*/
 *.so
 *.so.*
 
+# Built packages (all projects)
+out/
+
 # Packages and archives
 *.pkg.tar.zst
 *.pkg.tar.xz
