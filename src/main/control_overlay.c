@@ -181,13 +181,13 @@ static bool load_cjk_data(void)
     const char *env = getenv("TAIJI_ASSETS");
     if (env && *env)
         snprintf(env_path, sizeof(env_path), "%s/fonts/TaijiCJK.ttf", env);
-    const char *paths[] = {
-        env_path[0] ? env_path : NULL,
-        "/usr/share/taiji/assets/fonts/TaijiCJK.ttf",
-        "/usr/local/share/taiji/assets/fonts/TaijiCJK.ttf",
-        "assets/fonts/TaijiCJK.ttf",
-        NULL,
-    };
+    const char *paths[5];
+    int np = 0;
+    if (env_path[0]) paths[np++] = env_path;
+    paths[np++] = "/usr/share/taiji/assets/fonts/TaijiCJK.ttf";
+    paths[np++] = "/usr/local/share/taiji/assets/fonts/TaijiCJK.ttf";
+    paths[np++] = "assets/fonts/TaijiCJK.ttf";
+    paths[np] = NULL;
     for (int i = 0; paths[i]; i++) {
         int fd = open(paths[i], O_RDONLY | O_CLOEXEC);
         if (fd < 0) continue;
