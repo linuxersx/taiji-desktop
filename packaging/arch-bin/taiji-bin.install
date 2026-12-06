@@ -1,4 +1,13 @@
 post_install() {
+  # Kiosk session: some rootfs images ship an SDDM default of
+  # DisplayServer=x11, which makes SDDM try to start X and never launch the
+  # Wayland compositor.  /etc/sddm.conf is honoured by every SDDM build, so
+  # make sure it selects Wayland while leaving the rest of the file alone.
+  if [ ! -f /etc/sddm.conf ] || ! grep -qE '^DisplayServer=wayland' /etc/sddm.conf; then
+    mkdir -p /etc
+    printf '\n[General]\nDisplayServer=wayland\n' >> /etc/sddm.conf
+  fi
+
   # Older packages shipped a switch that disabled the compositor glass pass.
   rm -f /etc/taiji/osd-frosted-fallback
   # Hardware tuning now goes through pkexec/polkit; never keep a stale
