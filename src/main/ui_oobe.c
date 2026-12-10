@@ -119,13 +119,13 @@ static const char *oobe_step_hint(App *app)
 {
     switch (app->oobe_step) {
         case OOBE_STEP_WELCOME:  return "{A} 开始";
-        case OOBE_STEP_LANGUAGE: return "左右 选择 / {A} 下一步 / {B} 上一步";
-        case OOBE_STEP_TIMEZONE: return "上下 选择 / {A} 应用 / {Y} 日期 / {B} 上一步";
-        case OOBE_STEP_THEME:    return "左右 选择 / {A} 下一步 / {B} 上一步";
+        case OOBE_STEP_LANGUAGE: return "{A} 下一步 / {B} 上一步";
+        case OOBE_STEP_TIMEZONE: return "{A} 应用 / {Y} 日期 / {B} 上一步";
+        case OOBE_STEP_THEME:    return "{A} 下一步 / {B} 上一步";
         case OOBE_STEP_NETWORK:
-        case OOBE_STEP_GAMES:    return "上下 选择 / {A} 确认 / {B} 上一步";
+        case OOBE_STEP_GAMES:    return "{A} 确认 / {B} 上一步";
         case OOBE_STEP_OTHER:
-            return "上下 选择 / 左右 修改 / {A} 确认 / {B} 上一步";
+            return "{A} 确认 / {B} 上一步";
         default: return "";
     }
 }

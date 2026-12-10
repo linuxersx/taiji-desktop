@@ -1264,7 +1264,7 @@ static void build_power_pane(void)
     }
 
     lv_obj_t *hint = pane_label(g_detail,
-        g_col == 1 ? "上下 换行   左右 调值   A 应用   B 返回"
+        g_col == 1 ? "A 应用   B 返回"
                    : "右键进入电源调节   B 返回",
         g_font_tiny, 0xFFFFFF, pad, y + 4, cw, 34);
     (void)hint;

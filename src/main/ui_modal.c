@@ -429,7 +429,7 @@ void ui_build_modal_search(App *app)
     }
     char search_hint[96];
     ui_button_hint(app, search_hint, sizeof(search_hint),
-                   "上下 选择 / {A} 打开 / {B} 关闭");
+                   "{A} 打开 / {B} 关闭");
     {
         char names[64][128];
         const char *labs[64];
@@ -728,12 +728,12 @@ void ui_build_modal_confirm(App *app)
     ui_focus_rainbow_animate(app->confirm_focus == 0 ? yes : no);
     char confirm_hint[96];
     ui_button_hint(app, confirm_hint, sizeof(confirm_hint),
-                   "左右 选择 / {A} 确认 / {B} 取消");
+                   "{A} 确认 / {B} 取消");
     ui_label_center(panel, confirm_hint, FONT_XS, PAL.text3, 0, 254, 600, 20);
     const char *cl[2] = {"确认", "取消"};
     dialog_publish_list(app, app->modal_title, DLG_SEL_CONFIRM, 0.36f, 0.46f,
                         cl, NULL, 2, app->modal_body,
-                        "左右 选择 / A 确认 / B 取消");
+                        "A 确认 / B 取消");
 }
 
 /* ── Choice ───────────────────────────────────────────────────────────────── */
@@ -871,7 +871,7 @@ void ui_build_modal_choice(App *app)
     if (app->choice_focus >= n) app->choice_focus = n - 1;
     dialog_publish_list(app, app->modal_title, DLG_SEL_CHOICE, 0.44f, 0.70f,
                         (const char *const *)opts, NULL, n, NULL,
-                        "上下 选择 / A 确认 / B 取消");
+                        "A 确认 / B 取消");
 
     int current = -1;
     if (app->choice_purpose == CHOICE_TIMEZONE) {
@@ -1081,15 +1081,15 @@ void ui_build_modal_choice(App *app)
     const char *hint;
     if (app->choice_purpose == CHOICE_CORE)
         hint = app->core_picker_all ?
-            "上下 选择 / {A} 确认 / {B} 返回兼容核心" :
-            "上下 选择 / {A} 确认 / {B} 取消";
+            "{A} 确认 / {B} 返回兼容核心" :
+            "{A} 确认 / {B} 取消";
     else if (app->choice_purpose == CHOICE_OPEN_WITH)
         hint = (app->files_open_with_builtin &&
                 app->files_open_with_count == 0)
-            ? "上下 选择 / {A} 打开 / {B} 返回"
-            : "上下 选择 / {A} 仅本次打开 / {Y} 设为默认 / {B} 返回";
+            ? "{A} 打开 / {B} 返回"
+            : "{A} 仅本次打开 / {Y} 设为默认 / {B} 返回";
     else
-        hint = "上下 选择 / {A} 确认 / {B} 取消";
+        hint = "{A} 确认 / {B} 取消";
     char hintbuf[160];
     ui_button_hint(app, hintbuf, sizeof(hintbuf), hint);
     ui_label_center(panel, hintbuf, FONT_XS, PAL.text3, 0, h - 36, 600, 20);
@@ -1108,7 +1108,7 @@ static void menu_click_cb(lv_event_t *e)
     app_menu_labels(app, labels, acts, &n);
     dialog_publish_list(app, "工具菜单", DLG_SEL_MENU, 0.42f, 0.74f,
                         (const char *const *)labels, NULL, n, NULL,
-                        "上下 选择 / A 确认 / B 关闭");
+                        "A 确认 / B 关闭");
     if (ctx->index >= 0 && ctx->index < n) app_run_menu_action(app, acts[ctx->index]);
 }
 
@@ -1225,7 +1225,7 @@ void ui_build_modal_menu(App *app)
     }
     char hint[128];
     ui_button_hint(app, hint, sizeof(hint),
-                   "{A} 执行 / 上下 滚动 / {B} 关闭");
+                   "{A} 执行 / {B} 关闭");
     ui_label_center(panel, hint, FONT_XS, PAL.text3, 0, h - 34, 560, 20);
 }
 
@@ -1418,7 +1418,7 @@ void ui_build_modal_help(App *app)
         }
         dialog_publish_list(app, "操作帮助", DLG_SEL_NONE, 0.52f, 0.76f,
                             hl, hv, hn, "手柄按键 / 键盘按键",
-                            "上下 滚动 / A / B / Esc 关闭");
+                            "A / B / Esc 关闭");
     }
     int desc_x = 36 + label_w;
     int desc_w = 768 - label_w;
@@ -1451,7 +1451,7 @@ void ui_build_modal_help(App *app)
     app->ui.modal_scroll = scroll;
     char close_hint[96];
     ui_button_hint(app, close_hint, sizeof(close_hint),
-                   "上下 滚动 / {A} / {B} / Esc 关闭");
+                   "{A} / {B} / Esc 关闭");
     ui_label_center(panel, close_hint, FONT_XS, PAL.text3, 0,
                     panel_h - 22, 840, 20);
     (void)app;
@@ -1703,7 +1703,7 @@ void ui_build_modal_power(App *app)
     }
     char power_hint[64];
     ui_button_hint(app, power_hint, sizeof(power_hint),
-                   "上下选择 / {A} 确认 / {B} 关闭");
+                   "{A} 确认 / {B} 关闭");
     ui_label_center(panel, power_hint, FONT_XS, PAL.text3,
                     0, 372, 460, 20);
     ui_update_power_focus(app);
@@ -1839,7 +1839,7 @@ void ui_build_modal_oobe_date(App *app)
 
     char hint[160];
     ui_button_hint(app, hint, sizeof(hint),
-                   tr("左右 选择 / 上下 调整 / {A} 应用 / {B} 取消"));
+                   tr("{A} 应用 / {B} 取消"));
     ui_label_center(panel, hint, FONT_XS, PAL.text3, 0, 310, 640, 20);
     {
         const char *dl[5] = {"年", "月", "日", "时", "分"};

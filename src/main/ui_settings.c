@@ -575,8 +575,8 @@ void ui_build_settings(App *app)
     int hint_w = L->w < 600 ? 170 : 300;
     char hintbuf[160];
     ui_button_hint(app, hintbuf, sizeof(hintbuf),
-                   L->w < 600 ? "上下 移动 / {A} 选择 / 左 返回"
-                              : "上下 移动 / {A} 选择 / 左 返回 / {B} 返回");
+                   L->w < 600 ? "{A} 选择 / {B} 返回"
+                              : "{A} 选择 / {B} 返回");
     lv_obj_t *hint = ui_label(app->ui.root, hintbuf,
                               FONT_XS, PAL.text2, L->w - L->pad - hint_w,
                               L->footer_y + (L->footer_h - 20) / 2,
@@ -587,10 +587,10 @@ void ui_build_settings(App *app)
 
     ui_update_settings(app);
     if (app->settings_about || app->settings_license)
-        ui_footer_pill(app, "设置", 0, "上下 滚动", "B 返回", "", "");
+        ui_footer_pill(app, "设置", 0, "", "B 返回", "", "");
     else
         ui_footer_pill(app, "设置", 0,
-                       "A 选择", "上下 移动", "左右 切换栏", "B 返回");
+                       "A 选择", "", "", "B 返回");
     if (compact) {
         if (app->ui.settings_title) lv_obj_add_flag(app->ui.settings_title, LV_OBJ_FLAG_HIDDEN);
         if (app->ui.settings_subtitle) lv_obj_add_flag(app->ui.settings_subtitle, LV_OBJ_FLAG_HIDDEN);
@@ -610,12 +610,12 @@ void ui_update_settings(App *app)
         char hintbuf[160];
         if (app->settings_on_rail)
             ui_button_hint(app, hintbuf, sizeof(hintbuf),
-                           app->layout.w < 600 ? "上下 分类 / {A} 进入"
-                                               : "上下 分类 / {A} 或右 进入 / {B} 返回");
+                           app->layout.w < 600 ? "{A} 进入"
+                                               : "{A} 进入 / {B} 返回");
         else
             ui_button_hint(app, hintbuf, sizeof(hintbuf),
-                           app->layout.w < 600 ? "上下 移动 / {A} 选择 / 左 返回"
-                                               : "上下 移动 / {A} 选择 / 左 返回 / {B} 返回");
+                           app->layout.w < 600 ? "{A} 选择 / {B} 返回"
+                                               : "{A} 选择 / {B} 返回");
         lv_label_set_text(app->ui.settings_hint_label, hintbuf);
     }
     /* Focus frame owner: the rail row while on the rail, otherwise the row. */

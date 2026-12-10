@@ -1016,7 +1016,7 @@ void ui_build_modal_app(App *app)
                  8 * xs, (sw - inner_x * 2) * xs, title_h * xs);
     char edit_hint[96];
     ui_button_hint(app, edit_hint, sizeof(edit_hint),
-                   "上下 选择 / {A} 编辑 / {B} 取消");
+                   "{A} 编辑 / {B} 取消");
     ui_label_raw(content, edit_hint, FONT_XS, PAL.text, inner_x * xs,
                  (8 + title_h + sub_gap) * xs, (sw - inner_x * 2) * xs,
                  sub_h * xs);
@@ -1024,7 +1024,7 @@ void ui_build_modal_app(App *app)
      * editor carries its own action hints on the sheet. */
     char foot_hint[160];
     ui_button_hint(app, foot_hint, sizeof(foot_hint),
-                   "{A} 编辑 / 上下 移动 / {B} 保存");
+                   "{A} 编辑 / {B} 保存");
     ui_label_raw(content, foot_hint, FONT_XS, PAL.text, inner_x * xs,
                  (sh - foot_h - 8) * xs, (sw - inner_x * 2) * xs,
                  foot_h * xs);

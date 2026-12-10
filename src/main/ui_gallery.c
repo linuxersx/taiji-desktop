@@ -467,10 +467,9 @@ static void build_viewer(App *app, lv_obj_t *parent, int w, int h)
     lv_label_set_long_mode(cap, LV_LABEL_LONG_DOT);
 
     char hint[160];
-    snprintf(hint, sizeof(hint), "%s %s    %s %s    %s %s",
+    snprintf(hint, sizeof(hint), "%s %s    %s %s",
              backend_button_confirm_label(&app->backend), tr("确认"),
-             backend_button_cancel_label(&app->backend), tr("关闭"),
-             tr("左右"), tr("选择"));
+             backend_button_cancel_label(&app->backend), tr("关闭"));
     lv_obj_t *hl = lv_label_create(card);
     lv_obj_remove_style_all(hl);
     lv_label_set_text(hl, hint);

@@ -681,7 +681,7 @@ void ui_build_games(App *app, const char *collection_id)
 
     ui_footer_pill(app, app->collection_name, list.count,
                     list.count == 0 ? "A 添加目录" : "A 开始",
-                    "上下左右 移动", "X 详情", "Y 收藏");
+                    "", "X 详情", "Y 收藏");
     app->ui.game_page_label = NULL;
 
     if (strcmp(cid, "favorites") == 0) {

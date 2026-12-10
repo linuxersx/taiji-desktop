@@ -92,7 +92,7 @@ static int control_required_content_h(App *app, int cw, int base_content_h)
         bool compact = base_card_h < 180;
         int row_h = compact ? 30 : 34;
         const char *hint = !app->sysvol.available ? "系统音量不可用（需要 PipeWire / wpctl）" :
-                           "拖动滑块 / 左右键调节";
+                           "拖动滑块";
         int hint_h = control_text_height(hint, FONT_XS, cw - 8);
         /* Count every volume row (master/output/apps/inputs); the old
          * estimate only reserved two lines, so the input group was clipped. */
@@ -1424,8 +1424,8 @@ void ui_build_modal_control(App *app)
                 if (footer_h > 0) {
                     char hint[96];
                     ui_button_hint(app, hint, sizeof(hint), modules > 1 ?
-                        "上下切换模块 / 左右选择 / {A} 应用" :
-                        "左右选择 / {A} 应用");
+                        "{A} 应用" :
+                        "{A} 应用");
                     ui_label(card, hint, FONT_XS, PAL.text,
                              14, body_y + body_h - 36, cw - 28, 16);
                     const char *detail = (app->power_module == 1 && has_gpu) ?
@@ -1462,7 +1462,7 @@ void ui_build_modal_control(App *app)
                                 0, top, cw, h_big + 4);
 
             const char *hint = !app->sysvol.available ? "系统音量不可用（需要 PipeWire / wpctl）" :
-                               "拖动滑块 / 左右键调节";
+                               "拖动滑块";
             int hint_h = show_hint ? control_text_height(hint, FONT_XS, cw - 8) : 0;
             int hint_y = show_hint ? card_h - hint_h - 4 : card_h;
             int value_bottom = top + h_big + 4;
@@ -1602,7 +1602,7 @@ void ui_build_modal_control(App *app)
     char hintbuf[160];
     ui_button_hint(app, hintbuf, sizeof(hintbuf), compact
         ? "{A} 选择  {X} 开关  {Y} 扫描  {B} 返回"
-        : "左右 切换列表    {A} 展开/连接    {X} 开关    {Y} 刷新    {B} 返回");
+        : "{A} 展开/连接    {X} 开关    {Y} 刷新    {B} 返回");
     const char *hint = hintbuf;
     int bottom_h = control_text_height(hint, FONT_XS, cw - 8) + 4;
     int area_bottom = content_h - bottom_h - 8;
@@ -1836,7 +1836,7 @@ void ui_build_modal_control(App *app)
         char phint[160];
         ui_button_hint(app, phint, sizeof(phint),
                        compact ? "{A} 应用  {B} 返回"
-                               : "上下 切换 CPU/GPU   左右 选择    {A} 应用    {B} 返回");
+                               : "{A} 应用    {B} 返回");
         int hy = content_h - bottom_h - 2;
         ui_label_center(panel, phint, FONT_XS, PAL.text,
                         inner, hy, cw - 8, bottom_h);
@@ -1848,8 +1848,8 @@ void ui_build_modal_control(App *app)
                             area_bottom - y, compact);
         char vhint[160];
         ui_button_hint(app, vhint, sizeof(vhint),
-                       compact ? "上下 选择  {B} 返回"
-                               : "上下 选择   左右 调整    {A} 切换/静音    {B} 返回");
+                       compact ? "{B} 返回"
+                               : "{A} 切换/静音    {B} 返回");
         int hy = content_h - bottom_h - 2;
         ui_label_center(panel, vhint, FONT_XS, PAL.text,
                         inner, hy, cw - 8, bottom_h);

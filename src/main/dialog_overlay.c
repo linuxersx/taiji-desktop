@@ -636,10 +636,10 @@ static void build_ui(void)
     g_title = uik_label(g_panel, "应用设置", g_font_title, uik.white,
                         SC(22), SC(12), g_w - SC(44),
                         lv_font_get_line_height(g_font_title));
-    g_hint = uik_label(g_panel, "上下 选择 / A 编辑 / B 取消", g_font_small,
+    g_hint = uik_label(g_panel, "A 编辑 / B 取消", g_font_small,
                        uik.white, SC(22), 0, g_w - SC(44),
                        lv_font_get_line_height(g_font_small));
-    g_foot = uik_label(g_panel, "A 编辑 / 上下 移动 / B 保存", g_font_small,
+    g_foot = uik_label(g_panel, "A 编辑 / B 保存", g_font_small,
                        uik.white, SC(22), 0, g_w - SC(44),
                        lv_font_get_line_height(g_font_small));
 
@@ -861,12 +861,12 @@ static void apply_state(char *msg)
         }
         if (!foot_set) {
             if (strcmp(title, "电源菜单") == 0)
-                lv_label_set_text(g_foot, "上下 选择 / A 确认 / B 关闭");
+                lv_label_set_text(g_foot, "A 确认 / B 关闭");
             else if (strcmp(title, "操作帮助") == 0 ||
                      strcmp(title, "文本编辑器") == 0)
-                lv_label_set_text(g_foot, "上下 滚动 / A / B 关闭");
+                lv_label_set_text(g_foot, "A / B 关闭");
             else
-                lv_label_set_text(g_foot, "A 编辑 / 上下 移动 / B 保存");
+                lv_label_set_text(g_foot, "A 编辑 / B 保存");
         }
     }
     if (g_input_box) {
