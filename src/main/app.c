@@ -128,6 +128,7 @@ static void app_capture_self_preview(void)
 }
 
 static uint32_t g_last_input_ms;
+static int64_t g_modal_cancel_guard_ms;
 
 static void on_backend_input(void *userdata, InputAction action, const char *text)
 {
@@ -3674,6 +3675,10 @@ static void app_restore_after_control(App *app)
 void app_close_modal(App *app)
 {
     if (app->modal == MODAL_NONE || app->modal_closing) return;
+    /* A physical B can be delivered as more than one logical cancel (pad and
+     * key paths).  Swallow the duplicate so the page underneath does not
+     * interpret it as its own Back and jump from the app library to Home. */
+    g_modal_cancel_guard_ms = lv_tick_get();
     if (app->modal == MODAL_CONTROL) {
         app_control_overlay_hide();
         app_restore_after_control(app);
@@ -7474,6 +7479,10 @@ static void app_trace(const char *fmt, ...)
 void app_input(App *app, InputAction action, const char *text)
 {
     if (action == IN_NONE) return;
+    if ((action == IN_CANCEL || action == IN_B || action == IN_PAD_BACK) &&
+        g_modal_cancel_guard_ms &&
+        lv_tick_get() - g_modal_cancel_guard_ms < 300)
+        return;
     /* Physical B / Circle always closes the control centre, even when the
      * user's face-button mapping swapped A/B or a sub-pane is open. */
     if (action == IN_PAD_BACK) {
