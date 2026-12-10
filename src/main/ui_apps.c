@@ -917,8 +917,8 @@ static void app_edit_publish(App *app)
         usable_h = th - th * 30 / 100;
     }
     if (usable_h <= 0) usable_h = lh * 70 / 100;
-    int w = (int)((float)lw * 0.52f * base);
-    int h = (int)((float)usable_h * 0.86f * base);
+    int w = (int)((float)lw * 0.68f * base);
+    int h = (int)((float)usable_h * 0.90f * base);
     if (w > 1100) w = 1100;
     if (ts || getenv("TAIJI_MODAL_DEBUG"))
         fprintf(stderr, "[dialog] layout=%dx%d sheet=%dx%d\n", lw, lh, w, h);
@@ -949,10 +949,11 @@ void ui_build_modal_app(App *app)
      * it punched through the dialog's 180 ms fade and looked like half the
      * list had lost its glass. */
     backdrop_set_modal_build(true);
-    /* The sheet is the app-editor layout: 59 % x 78 % of the screen before
-     * the free-area fit caps it (16:9, 3:2, 4:3 all derive from this). */
-    int sw = app->layout.w * 59 / 100;
-    int sh = app->layout.h * 78 / 100;
+    /* The sheet is the app-editor layout: keep it close to the page's
+     * physical size so the 11 rows and values stay legible on 3:2/4:3
+     * panels (59 % made the dialog scale ~0.57 and the text tiny). */
+    int sw = app->layout.w * 72 / 100;
+    int sh = app->layout.h * 84 / 100;
     /* A fresh (offscreen) group for the fitted sheet.  A scrollable object
      * created by default stores a pointer to the default group's internal
      * list, and the next create restores that pointer to the *previous*

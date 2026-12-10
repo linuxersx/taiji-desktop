@@ -1084,11 +1084,12 @@ int main(void)
                 msg[n] = 0;
                 if (strncmp(msg, "hide", 4) == 0) {
                     hide_panel();
-                } else if (now_ms() - g_hidden_at > 300) {
-                    /* State first (the layer size comes from it), then show:
-                     * creating the surface and committing it in one go makes
-                     * the compositor send configure immediately.  A show that
-                     * races a just-sent hide is stale and must not re-map. */
+                } else {
+                    /* Datagrams are ordered: a show that follows a hide is a
+                     * real reopen (text dialog -> app editor, confirm ->
+                     * detail, …).  The old 300 ms post-hide guard silently
+                     * dropped those reopens, leaving the previous page and
+                     * hiding the glass. */
                     int pw = 0, ph = 0;
                     float want = g_built_scale;
                     if (peek_size(msg, &pw, &ph))

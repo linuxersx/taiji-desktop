@@ -5356,7 +5356,9 @@ static void finish_text(App *app)
         app->modal = MODAL_APP;
         app->app_edit_from_text = true;
         ui_build_modal(app);
-        app_rebuild(app);
+        /* app_rebuild() starts by cancelling any open modal, which closed the
+         * editor we just reopened.  Refresh the grid in place instead. */
+        ui_update_apps(app);
     }
 }
 
@@ -5497,6 +5499,18 @@ static void modal_text_input(App *app, InputAction action, const char *text)
             ui_set_input_active(false);
             ui_close_modal_visual(app);
             app_rebuild(app);
+            return;
+        }
+        if ((app->text_purpose == TEXT_APP_NAME ||
+             app->text_purpose == TEXT_APP_COMMAND ||
+             app->text_purpose == TEXT_APP_ICON) &&
+            app->app_edit_index >= 0 &&
+            app->app_edit_index < app->apps.count) {
+            /* B from an app-field edit cancels the text change but must
+             * return to the app editor, not the app library. */
+            app_close_modal(app);
+            app->modal = MODAL_APP;
+            ui_build_modal(app);
             return;
         }
         app_close_modal(app);
@@ -7024,7 +7038,9 @@ static void modal_app_input(App *app, InputAction action)
     if (action == IN_CANCEL || action == IN_B) {
         apps_save(&app->apps);
         app_close_modal(app);
-        app_rebuild(app);
+        /* Update the existing cards in place.  Rebuilding the page here reset
+         * the app library to its first view (category/page/focus). */
+        ui_update_apps(app);
         ui_toast(app, "应用设置已保存");
         return;
     }
