@@ -73,10 +73,11 @@ docker cp "$NAME:/payload-stage/out/." "$PKGROOT" >/dev/null
 # same payload as the UI/OSD.  Rebuild it from source first: a stale dist
 # binary once missed the output_live publisher, which left the control centre
 # and dialogs unscaled on 3:2/4:3 panels.
-if docker inspect taiji-arch-build >/dev/null 2>&1; then
-  "$ROOT/compositor/scripts/build-in-container.sh"
+COMP_CONTAINER="${TAIJI_COMPOSITOR_CONTAINER:-taiji-arch-build}"
+if docker inspect "$COMP_CONTAINER" >/dev/null 2>&1; then
+  CONTAINER="$COMP_CONTAINER" "$ROOT/compositor/scripts/build-in-container.sh"
 else
-  echo "warning: taiji-arch-build not found; using existing compositor/dist" >&2
+  echo "warning: $COMP_CONTAINER not found; using existing compositor/dist" >&2
 fi
 if [ -x "$ROOT/compositor/dist/taiji-compositor" ]; then
   mkdir -p "$PKGROOT/usr/bin"

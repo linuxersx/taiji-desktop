@@ -117,7 +117,17 @@ lv_obj_t *ui_comp_setting_row(lv_obj_t *parent, int x, int y, int w, int h,
     lv_obj_set_style_border_width(r, 0, 0);
     lv_obj_set_style_shadow_width(r, 0, 0);
     lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
-    int value_w = w * 48 / 100;
+    /* Size the value column from its real text instead of a fixed 48 %.
+     * A long date needs the room, while a short "开启" must leave the title
+     * ("自动时间同步") intact on 3:2 panels. */
+    int value_w = 0;
+    if (value && *value)
+        value_w = ui_unscale_x(ui_text_width(value, 0,
+                                             (lv_font_t *)value_font, 0)) + 12;
+    int value_max = w * 65 / 100;
+    if (value_w > value_max) value_w = value_max;
+    int value_min = w * 22 / 100;
+    if (value_w < value_min) value_w = value_min;
     int title_w = w - value_w - 24;
     lv_obj_t *tl = ui_label(r, title, (lv_font_t *)title_font, PAL.text, 12,
                             (h - lv_font_get_line_height(title_font)) / 2,
@@ -355,13 +365,15 @@ void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
     int gap = (int)(h * 0.20f + 0.5f);
     int lx = bx + bs + gap;
     if (c->left && c->left[0]) {
-        int lw = (int)((float)w * 0.34f);
+        int lw = (int)((float)w * (w < 1000 ? 0.40f : 0.34f));
         if (lx + lw > w) lw = w - lx - 8;
         if (lw > 20)
             /* Chrome labels sit on the dark slab; use the primary light
-             * foreground so they never lose contrast against the backdrop. */
-            phys_label(bar, c->left, FONT_SM, PAL.text, lx, 0, lw, h,
-                       LV_TEXT_ALIGN_LEFT);
+             * foreground so they never lose contrast against the backdrop.
+             * Compact bars need a smaller hint font or the fourth chord is
+             * clipped ("B 返回 上..." on 960/640). */
+            phys_label(bar, c->left, w < 1000 ? FONT_XS : FONT_SM,
+                       PAL.text, lx, 0, lw, h, LV_TEXT_ALIGN_LEFT);
     }
 
     int tw = (int)((float)w * 0.42f);

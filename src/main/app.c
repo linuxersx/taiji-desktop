@@ -7724,6 +7724,7 @@ static void app_test_tokens(App *app, const char *tokens)
             else if (strcmp(tok, "settings") == 0) app_goto_screen(app, SCREEN_SETTINGS);
             else if (strcmp(tok, "apps") == 0) app_goto_screen(app, SCREEN_APPS);
             else if (strcmp(tok, "store") == 0) app_goto_screen(app, SCREEN_STORE);
+            else if (strcmp(tok, "gallery") == 0) app_goto_screen(app, SCREEN_GALLERY);
             else if (strcmp(tok, "favorites") == 0) app_goto_screen(app, SCREEN_FAVORITES);
             else if (strcmp(tok, "home") == 0) app_goto_screen(app, SCREEN_HOME);
         }

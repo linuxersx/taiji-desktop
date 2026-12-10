@@ -414,6 +414,14 @@ static void build_viewer(App *app, lv_obj_t *parent, int w, int h)
 
     lv_obj_t *card = ui_comp_card(ov, cx, cy, card_w, card_h, 20);
     if (!card) return;
+    /* The preview sits above the full-screen dim overlay, but presenter glass
+     * is composited under the whole app texture, so the dim hides the card's
+     * material and rim.  Give the preview sheet its own visible body. */
+    lv_obj_set_style_bg_color(card, lv_color_hex(PAL.surface), 0);
+    lv_obj_set_style_bg_opa(card, 238, 0);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(PAL.border_focus), 0);
+    lv_obj_set_style_border_opa(card, 150, 0);
     lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(card, gallery_card_stop, LV_EVENT_CLICKED, NULL);
 
