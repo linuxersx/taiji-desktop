@@ -742,8 +742,9 @@ void ui_build_apps(App *app)
     if (app->ui.app_nav_right && lv_obj_is_valid(app->ui.app_nav_right))
         lv_obj_move_foreground(app->ui.app_nav_right);
 
+    /* D-pad movement is implicit; keep the action bar to actions only. */
     ui_footer_pill(app, apps_focus_name(app), count,
-                   "A 启动", "上下左右 移动", "X 编辑", "Y 新增");
+                   "A 启动", "", "X 编辑", "Y 新增");
     app->ui.app_page_label = NULL;
     ui_update_apps(app);
 }
