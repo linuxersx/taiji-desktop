@@ -66,6 +66,7 @@ static char g_cmd_path[PATH_MAX];
 static int g_ptr_x, g_ptr_y;
 static int g_touch_id = -1;
 static int g_touch_x, g_touch_y, g_touch_last_y;
+static bool g_power;                       /* full-screen four-button menu */
 static bool g_touch_drag;
 static const struct wl_seat_listener seat_listener;
 static bool g_visible;
@@ -538,15 +539,15 @@ static void layout_rows(void)
     /* Row height is 120 px at the reference 1080p output, with the type
      * centred in it; the list scrolls, the sheet height is fixed.  Never go
      * below the text plus its padding if the font metrics differ. */
-    int rh = SC(120);
+    int rh = g_power ? SC(128) : SC(120);
     int min_rh = (lh > vh ? lh : vh) + SC(24);
     if (rh < min_rh) rh = min_rh;
-    int gap = SC(8);
+    int gap = g_power ? SC(12) : SC(8);
     /* Derive the row width from the sheet, not lv_obj_get_width(g_list):
      * on the first layout after a resize the list still reports its previous
      * (larger) width, which pushed the right-hand value column outside the
      * sheet and made descriptions disappear on small outputs. */
-    int rw = g_w - SC(44);
+    int rw = g_power && g_list ? lv_obj_get_width(g_list) : (g_w - SC(44));
     if (rw < 10) rw = (g_w > 54) ? g_w - 44 : g_w;
     for (int i = 0; i < g_row_count; i++) {
         lv_obj_t *r = g_rows[i];
@@ -554,8 +555,15 @@ static void layout_rows(void)
         lv_obj_set_pos(r, 0, i * (rh + gap));
         lv_obj_set_size(r, rw, rh);
         if (g_row_labels[i]) {
-            lv_obj_set_pos(g_row_labels[i], SC(20), (rh - lh) / 2);
-            lv_obj_set_size(g_row_labels[i], rw * 40 / 100, lh);
+            if (g_power) {
+                lv_obj_set_pos(g_row_labels[i], 0, (rh - lh) / 2);
+                lv_obj_set_size(g_row_labels[i], rw, lh);
+                lv_obj_set_style_text_align(g_row_labels[i],
+                                            LV_TEXT_ALIGN_CENTER, 0);
+            } else {
+                lv_obj_set_pos(g_row_labels[i], SC(20), (rh - lh) / 2);
+                lv_obj_set_size(g_row_labels[i], rw * 40 / 100, lh);
+            }
         }
         if (g_row_values[i]) {
             lv_obj_set_pos(g_row_values[i], rw * 42 / 100, (rh - vh) / 2);
@@ -706,6 +714,30 @@ static void restyle_rows(void)
 static void fit_panel(void)
 {
     lv_obj_set_size(g_panel, g_w, g_h);
+    if (g_power) {
+        /* Full-screen frost; only the four centred buttons are drawn. */
+        lv_obj_set_style_radius(g_panel, 0, 0);
+        lv_obj_set_style_border_width(g_panel, 0, 0);
+        lv_obj_set_style_bg_opa(g_panel, 46, 0);
+        int rh = SC(128);
+        int min_rh = lv_font_get_line_height(g_font_row) + SC(24);
+        if (rh < min_rh) rh = min_rh;
+        int gap = SC(12);
+        int stack = 4 * (rh + gap) - gap;
+        int rw = (int)((float)g_w * 0.52f);
+        if (rw > SC(560)) rw = SC(560);
+        if (rw < 240) rw = 240;
+        int ly = (g_h - stack) / 2;
+        if (ly < SC(16)) ly = SC(16);
+        lv_obj_set_pos(g_list, (g_w - rw) / 2, ly);
+        lv_obj_set_size(g_list, rw, stack);
+        layout_rows();
+        restyle_rows();
+        return;
+    }
+    lv_obj_set_style_radius(g_panel, SC(uik.radius_panel), 0);
+    lv_obj_set_style_border_width(g_panel, 1, 0);
+    lv_obj_set_style_bg_opa(g_panel, 62, 0);
     int title_h = lv_font_get_line_height(g_font_title);
     int sub_h = lv_font_get_line_height(g_font_small);
     lv_obj_set_pos(g_title, SC(22), SC(12));
@@ -858,8 +890,18 @@ static void apply_state(char *msg)
          * bottom line repeated the same buttons; hide it and let the row
          * list use the freed height. */
         bool app_editor = strcmp(title, "应用设置") == 0;
+        bool power = strcmp(title, "电源菜单") == 0;
+        g_power = power;
+        if (g_title) {
+            if (power) lv_obj_add_flag(g_title, LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_remove_flag(g_title, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (g_hint) {
+            if (power) lv_obj_add_flag(g_hint, LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_remove_flag(g_hint, LV_OBJ_FLAG_HIDDEN);
+        }
         if (g_foot) {
-            if (app_editor) lv_obj_add_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
+            if (app_editor || power) lv_obj_add_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
             else lv_obj_remove_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
         }
         /* The key legend belongs to exactly one line per dialog: the editor

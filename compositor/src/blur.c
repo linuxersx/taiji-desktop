@@ -266,6 +266,7 @@ static const char *glass_fs =
 	"uniform float u_scale;\n"
 	"uniform vec3 u_tint;\n"
 	"uniform float u_tint_amt;\n"
+	"uniform float u_rim;\n"
 	"float sdRound(vec2 p, vec2 b, float r) {\n"
 	"  vec2 q = abs(p) - b + r;\n"
 	"  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;\n"
@@ -331,9 +332,9 @@ static const char *glass_fs =
 	"               (1.0 - smoothstep(0.8, 2.8, dpx));\n"
 	"  float edge_line = 1.0 - smoothstep(0.0, 1.4, abs(dpx - 1.0));\n"
 	"  float fres = pow(1.0 - smoothstep(0.0, 3.0, dpx), 2.0);\n"
-	"  col += vec3(1.0) * band * (0.35 + 0.45 * lit);\n"
-	"  col += vec3(1.0) * edge_line * (0.30 + 0.35 * lit);\n"
-	"  col += vec3(0.86, 0.94, 1.0) * fres * 0.32;\n"
+	"  col += vec3(1.0) * band * (0.35 + 0.45 * lit) * u_rim;\n"
+	"  col += vec3(1.0) * edge_line * (0.30 + 0.35 * lit) * u_rim;\n"
+	"  col += vec3(0.86, 0.94, 1.0) * fres * 0.32 * u_rim;\n"
 	"  vec2 hq = (p - vec2(-0.20 * u_size.x, 0.28 * u_size.y)) /\n"
 	"            vec2(0.44 * u_size.x, 0.22 * u_size.y);\n"
 	"  float hl = exp(-dot(hq, hq) * 1.6);\n"
@@ -363,6 +364,7 @@ struct glass_gpu {
 	int src_w, src_h;
 	int out_w, out_h;
 	GLint loc_size, loc_card, loc_radius, loc_scale, loc_tint, loc_tint_amt;
+	GLint loc_rim;
 };
 
 static struct glass_gpu g_gpu;
@@ -505,6 +507,7 @@ void taiji_blur_gpu_init(struct taiji_server *server) {
 	g_gpu.loc_scale = glGetUniformLocation(g_gpu.prog, "u_scale");
 	g_gpu.loc_tint = glGetUniformLocation(g_gpu.prog, "u_tint");
 	g_gpu.loc_tint_amt = glGetUniformLocation(g_gpu.prog, "u_tint_amt");
+	g_gpu.loc_rim = glGetUniformLocation(g_gpu.prog, "u_rim");
 	glGenTextures(1, &g_gpu.src_tex);
 	glGenTextures(1, &g_gpu.out_tex);
 	glGenFramebuffers(1, &g_gpu.fbo);
@@ -667,7 +670,7 @@ static bool upright_capture(const uint32_t *src, int src_w, int src_h,
 
 static struct taiji_blur_buffer *glass_gpu_render(uint8_t *rgba, int uw, int uh,
 		int card_x, int card_y, int card_w, int card_h,
-		float scale, int radius_logical, float luma) {
+		float scale, int radius_logical, float luma, float rim) {
 	if (!g_gpu.ready || rgba == NULL) {
 		return NULL;
 	}
@@ -759,6 +762,7 @@ static struct taiji_blur_buffer *glass_gpu_render(uint8_t *rgba, int uw, int uh,
 	}
 	glUniform3f(g_gpu.loc_tint, tr, tg, tb);
 	glUniform1f(g_gpu.loc_tint_amt, 0.05f);
+	if (g_gpu.loc_rim >= 0) glUniform1f(g_gpu.loc_rim, rim);
 
 	static const GLfloat verts[] = {
 		-1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f,
@@ -1091,8 +1095,10 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 			if (cpy < 0) cpy = 0;
 			if (cpx + cpw > uw) cpw = uw - cpx;
 			if (cpy + cph > uh) cph = uh - cpy;
+			bool plate = dialog && card_lw >= logical_w &&
+				card_lh >= logical_h;
 			blur = glass_gpu_render(rgba, uw, uh, cpx, cpy, cpw, cph,
-				eff_scale, radius_override, luma);
+				eff_scale, radius_override, luma, plate ? 0.0f : 1.0f);
 			free(rgba);
 		}
 	}
