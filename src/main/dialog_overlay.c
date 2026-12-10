@@ -58,6 +58,16 @@ static struct wl_shm *g_shm;
 static struct zwlr_layer_shell_v1 *g_shell;
 static struct wl_surface *g_surface;
 static struct zwlr_layer_surface_v1 *g_layer;
+static struct wl_seat *g_seat;
+static struct wl_pointer *g_pointer;
+static struct wl_touch *g_touch;
+static int g_cmd_fd = -1;
+static char g_cmd_path[PATH_MAX];
+static int g_ptr_x, g_ptr_y;
+static int g_touch_id = -1;
+static int g_touch_x, g_touch_y, g_touch_last_y;
+static bool g_touch_drag;
+static const struct wl_seat_listener seat_listener;
 static bool g_visible;
 static bool g_configured;
 static bool g_damage_full = true;
@@ -320,6 +330,11 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
     else if (strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0)
         g_shell = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface,
                                    version < 4 ? version : 4);
+    else if (strcmp(iface, wl_seat_interface.name) == 0 && !g_seat) {
+        g_seat = wl_registry_bind(reg, name, &wl_seat_interface,
+                                  version < 7 ? version : 7);
+        wl_seat_add_listener(g_seat, &seat_listener, NULL);
+    }
 }
 
 static void registry_remove(void *data, struct wl_registry *reg, uint32_t name)
@@ -331,6 +346,185 @@ static const struct wl_registry_listener registry_listener = {
 
 static void flush_noop(lv_display_t *d, const lv_area_t *a, uint8_t *p)
 { (void)d; (void)a; (void)p; lv_display_flush_ready(d); }
+
+/* ── touch / pointer ─────────────────────────────────────────────────────── */
+
+/* The sheet is a layer surface, so touches land here and never reach the app
+ * page behind it.  Taps are forwarded to the app as row activations on a
+ * datagram socket; the app owns the state and rebuilds the sheet. */
+static void send_cmd(const char *fmt, ...)
+{
+    if (!fmt || !*fmt) return;
+    char msg[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    if (g_cmd_fd < 0) {
+        const char *rt = getenv("XDG_RUNTIME_DIR");
+        if (!rt || !*rt) rt = "/tmp";
+        char dir[512];
+        snprintf(dir, sizeof(dir), "%s/taiji", rt);
+        mkdir(dir, 0700);
+        snprintf(g_cmd_path, sizeof(g_cmd_path), "%s/dialog-cmd.sock", dir);
+        g_cmd_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (g_cmd_fd < 0) return;
+    }
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", g_cmd_path);
+    sendto(g_cmd_fd, msg, strlen(msg), 0,
+           (struct sockaddr *)&addr, sizeof(addr));
+}
+
+static void dialog_activate_at(int x, int y)
+{
+    if (!g_visible || !g_list || g_row_count <= 0) return;
+    lv_area_t la;
+    lv_obj_get_coords(g_list, &la);
+    if (x < la.x1 || x > la.x2 || y < la.y1 || y > la.y2) return;
+    for (int i = 0; i < g_row_count; i++) {
+        lv_obj_t *r = g_rows[i];
+        if (!r) continue;
+        lv_area_t a;
+        lv_obj_get_coords(r, &a);
+        if (x >= a.x1 && x <= a.x2 && y >= a.y1 && y <= a.y2) {
+            send_cmd("tap %d", i);
+            return;
+        }
+    }
+}
+
+static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial,
+                          struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y)
+{
+    (void)data; (void)p; (void)serial; (void)surface;
+    g_ptr_x = wl_fixed_to_int(x);
+    g_ptr_y = wl_fixed_to_int(y);
+}
+
+static void pointer_leave(void *data, struct wl_pointer *p, uint32_t serial,
+                          struct wl_surface *surface)
+{ (void)data; (void)p; (void)serial; (void)surface; }
+
+static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time,
+                           wl_fixed_t x, wl_fixed_t y)
+{
+    (void)data; (void)p; (void)time;
+    g_ptr_x = wl_fixed_to_int(x);
+    g_ptr_y = wl_fixed_to_int(y);
+}
+
+static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial,
+                           uint32_t time, uint32_t button, uint32_t state)
+{
+    (void)data; (void)p; (void)serial; (void)time; (void)button;
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED)
+        dialog_activate_at(g_ptr_x, g_ptr_y);
+}
+
+static void pointer_axis(void *data, struct wl_pointer *p, uint32_t time,
+                         uint32_t axis, wl_fixed_t value)
+{ (void)data; (void)p; (void)time; (void)axis; (void)value; }
+static void pointer_frame(void *data, struct wl_pointer *p)
+{ (void)data; (void)p; }
+static void pointer_axis_source(void *data, struct wl_pointer *p, uint32_t s)
+{ (void)data; (void)p; (void)s; }
+static void pointer_axis_stop(void *data, struct wl_pointer *p, uint32_t t,
+                              uint32_t axis)
+{ (void)data; (void)p; (void)t; (void)axis; }
+static void pointer_axis_discrete(void *data, struct wl_pointer *p,
+                                  uint32_t axis, int32_t d)
+{ (void)data; (void)p; (void)axis; (void)d; }
+
+static const struct wl_pointer_listener pointer_listener = {
+    .enter = pointer_enter,
+    .leave = pointer_leave,
+    .motion = pointer_motion,
+    .button = pointer_button,
+    .axis = pointer_axis,
+    .frame = pointer_frame,
+    .axis_source = pointer_axis_source,
+    .axis_stop = pointer_axis_stop,
+    .axis_discrete = pointer_axis_discrete,
+};
+
+static void touch_down(void *data, struct wl_touch *t, uint32_t serial,
+                       uint32_t time, struct wl_surface *surface, int32_t id,
+                       wl_fixed_t x, wl_fixed_t y)
+{
+    (void)data; (void)t; (void)serial; (void)time; (void)surface;
+    if (!g_visible) return;
+    g_touch_id = id;
+    g_touch_drag = false;
+    g_touch_x = wl_fixed_to_int(x);
+    g_touch_y = g_touch_last_y = wl_fixed_to_int(y);
+}
+
+static void touch_up(void *data, struct wl_touch *t, uint32_t serial,
+                     uint32_t time, int32_t id)
+{
+    (void)data; (void)t; (void)serial; (void)time;
+    if (id != g_touch_id) return;
+    g_touch_id = -1;
+    if (!g_touch_drag) dialog_activate_at(g_touch_x, g_touch_y);
+}
+
+static void touch_motion(void *data, struct wl_touch *t, uint32_t time,
+                         int32_t id, wl_fixed_t x, wl_fixed_t y)
+{
+    (void)data; (void)t; (void)time; (void)x;
+    if (id != g_touch_id) return;
+    int yy = wl_fixed_to_int(y);
+    if (!g_touch_drag) {
+        if (abs(yy - g_touch_y) < 14) return;
+        g_touch_drag = true;
+    }
+    if (g_list)
+        lv_obj_scroll_by(g_list, 0, g_touch_last_y - yy, LV_ANIM_OFF);
+    g_touch_last_y = yy;
+}
+
+static void touch_frame(void *data, struct wl_touch *t)
+{ (void)data; (void)t; }
+static void touch_cancel(void *data, struct wl_touch *t)
+{ (void)data; (void)t; g_touch_id = -1; }
+static void touch_shape(void *data, struct wl_touch *t, int32_t id,
+                        wl_fixed_t major, wl_fixed_t minor)
+{ (void)data; (void)t; (void)id; (void)major; (void)minor; }
+static void touch_orientation(void *data, struct wl_touch *t, int32_t id,
+                              wl_fixed_t orientation)
+{ (void)data; (void)t; (void)id; (void)orientation; }
+
+static const struct wl_touch_listener touch_listener = {
+    .down = touch_down,
+    .up = touch_up,
+    .motion = touch_motion,
+    .frame = touch_frame,
+    .cancel = touch_cancel,
+    .shape = touch_shape,
+    .orientation = touch_orientation,
+};
+
+static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps)
+{
+    (void)data;
+    if ((caps & WL_SEAT_CAPABILITY_POINTER) && !g_pointer) {
+        g_pointer = wl_seat_get_pointer(seat);
+        wl_pointer_add_listener(g_pointer, &pointer_listener, NULL);
+    }
+    if ((caps & WL_SEAT_CAPABILITY_TOUCH) && !g_touch) {
+        g_touch = wl_seat_get_touch(seat);
+        wl_touch_add_listener(g_touch, &touch_listener, NULL);
+    }
+}
+
+static void seat_name(void *data, struct wl_seat *seat, const char *name)
+{ (void)data; (void)seat; (void)name; }
+
+static const struct wl_seat_listener seat_listener = {
+    .capabilities = seat_capabilities,
+    .name = seat_name,
+};
 
 /* ── ui ──────────────────────────────────────────────────────────────────── */
 

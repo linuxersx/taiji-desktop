@@ -6377,6 +6377,102 @@ static void modal_input(App *app, InputAction action, const char *text)
     if (app->modal == MODAL_SCAN) return;
 }
 
+/* ── touch taps from the layer dialogs ───────────────────────────────────── */
+
+/* taiji-dialog owns the sheet surface, so it forwards "tap <row>" here.  The
+ * app sets the same focus the D-pad would and then activates the row. */
+static int g_dialog_cmd_fd = -1;
+
+static void dialog_cmd_open(void)
+{
+    if (g_dialog_cmd_fd >= 0) return;
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (!rt || !*rt) return;
+    char dir[512], path[600];
+    snprintf(dir, sizeof(dir), "%s/taiji", rt);
+    mkdir(dir, 0700);
+    snprintf(path, sizeof(path), "%s/dialog-cmd.sock", dir);
+    unlink(path);
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return;
+    }
+    chmod(path, 0600);
+    g_dialog_cmd_fd = fd;
+}
+
+static void dialog_cmd_dispatch(App *app, char *cmd)
+{
+    if (!app || !cmd || strncmp(cmd, "tap ", 4) != 0) return;
+    if (app->modal == MODAL_NONE || app->modal_closing) return;
+    int row = atoi(cmd + 4);
+    if (row < 0) return;
+    switch (app->modal) {
+    case MODAL_APP:
+        if (row > 10) return;
+        app->app_edit_row = row;
+        ui_update_modal_app(app);
+        break;
+    case MODAL_POWER:
+        if (row > 3) return;
+        app->power_focus = row;
+        ui_update_power_focus(app);
+        break;
+    case MODAL_CONFIRM:
+        if (row > 1) return;
+        app->confirm_focus = row;
+        ui_refresh_modal(app);
+        break;
+    case MODAL_CHOICE:
+        if (row > 63) return;
+        app->choice_focus = row;
+        ui_choice_focus_update(app);
+        break;
+    case MODAL_MENU:
+        if (row > 19) return;
+        app->menu_focus = row;
+        ui_refresh_modal(app);
+        break;
+    case MODAL_ROOTS:
+        app->roots_focus = row;
+        ui_refresh_modal(app);
+        break;
+    case MODAL_SEARCH:
+        app->search_focus = row;
+        ui_refresh_modal(app);
+        break;
+    case MODAL_SMB_SHARE:
+        app->smb_ui.edit_focus = row;
+        ui_refresh_modal(app);
+        break;
+    case MODAL_OOBE_DATE:
+        app->oobe_date_field = row;
+        ui_refresh_modal(app);
+        break;
+    default:
+        return;
+    }
+    app_input(app, IN_CONFIRM, NULL);
+}
+
+static void dialog_cmd_poll(App *app)
+{
+    if (g_dialog_cmd_fd < 0) return;
+    for (;;) {
+        char buf[256];
+        ssize_t n = recv(g_dialog_cmd_fd, buf, sizeof(buf) - 1, 0);
+        if (n <= 0) break;
+        buf[n] = 0;
+        dialog_cmd_dispatch(app, buf);
+    }
+}
+
 /* ── Main input ───────────────────────────────────────────────────────────── */
 
 static void switch_tab(App *app, int delta)
@@ -8114,12 +8210,14 @@ void app_run(App *app)
     uint32_t last_desktop_watch = 0;
     desktop_watch_init();
     control_cmd_open();
+    dialog_cmd_open();
     app->desktop_recheck_at = lv_tick_get() + 3000;
     bluetooth_scan_async(false);
     while (app->backend.running) {
         backend_poll(&app->backend);
         external_osk_poll(app);
         control_cmd_poll(app);
+        dialog_cmd_poll(app);
         {
             static long cmd_off;
             const char *cmdfile = getenv("TAIJI_TEST_CMDS");
