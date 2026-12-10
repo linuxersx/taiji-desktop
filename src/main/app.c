@@ -1460,6 +1460,12 @@ void app_resume_external(App *app)
 void app_open_app_editor(App *app, int index)
 {
     if (index < 0 || index >= app->apps.count) return;
+    /* The editor belongs to the app library: if X was pressed from a cached
+     * or sidebar-previewed page, pin the real screen so closing B cannot
+     * reveal the game library instead. */
+    if (app->screen != SCREEN_APPS) app->screen = SCREEN_APPS;
+    app->desk_on_side = false;
+    app->menu_bar_focus = false;
     app->app_edit_index = index;
     app->app_edit_row = 0;
     app->app_edit_page = 0;
