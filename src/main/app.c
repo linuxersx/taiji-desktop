@@ -8334,8 +8334,13 @@ void app_run(App *app)
                             snprintf(shot_path, sizeof(shot_path), "%s", pdata);
                         }
                         free(pdata);
-                        app_goto_screen(app, SCREEN_GALLERY);
-                        gallery_open_preview(app, shot_path);
+                        /* Do not stack a preview while one is already open:
+                         * the new capture would contain the preview overlay
+                         * and display it recursively. */
+                        if (!gallery_preview_active()) {
+                            app_goto_screen(app, SCREEN_GALLERY);
+                            gallery_open_preview(app, shot_path);
+                        }
                         osd_send("hide");
                     }
                 }

@@ -387,14 +387,29 @@ static void build_viewer(App *app, lv_obj_t *parent, int w, int h)
     int gap = 10;
     int max_card_w = sw * 72 / 100;
     int max_card_h = free_h * 86 / 100;
+    int img_max_w = max_card_w - pad * 2;
     int img_max_h = max_card_h - pad * 2 - btn_h - name_h - hint_h - gap;
     if (img_max_h < 80) img_max_h = 80;
-    int img_w = max_card_w - pad * 2;
-    int img_h = img_w * 9 / 16;
+    /* Match the captured frame's real aspect ratio.  The old fixed 16:9 box
+     * letterboxed the device's 3:2 screenshots and made the preview look
+     * small with dark side bars. */
+    double img_ratio = 9.0 / 16.0;
+    {
+        char src[PATH_MAX + 3];
+        snprintf(src, sizeof(src), "A:%s", g_shots[g_viewing].path);
+        lv_image_header_t hdr;
+        if (lv_image_decoder_get_info(src, &hdr) == LV_RESULT_OK &&
+            hdr.w > 0 && hdr.h > 0)
+            img_ratio = (double)hdr.h / (double)hdr.w;
+    }
+    int img_w = img_max_w;
+    int img_h = (int)((double)img_w * img_ratio);
     if (img_h > img_max_h) {
         img_h = img_max_h;
-        img_w = img_h * 16 / 9;
+        img_w = (int)((double)img_h / img_ratio);
     }
+    if (img_w < 80) img_w = 80;
+    if (img_h < 60) img_h = 60;
     int card_w = img_w + pad * 2;
     int card_h = pad + img_h + name_h + hint_h + gap + btn_h + pad;
     int cx = (sw - card_w) / 2;
