@@ -67,6 +67,7 @@ static int g_ptr_x, g_ptr_y;
 static int g_touch_id = -1;
 static int g_touch_x, g_touch_y, g_touch_last_y;
 static bool g_power;                       /* full-screen four-button menu */
+static int g_power_row_w;                  /* width set by fit_panel */
 static bool g_touch_drag;
 static const struct wl_seat_listener seat_listener;
 static bool g_visible;
@@ -539,21 +540,37 @@ static void layout_rows(void)
     /* Row height is 120 px at the reference 1080p output, with the type
      * centred in it; the list scrolls, the sheet height is fixed.  Never go
      * below the text plus its padding if the font metrics differ. */
-    int rh = g_power ? SC(128) : SC(120);
+    int rh = g_power ? lh + 2 * SC(30) : SC(120);
     int min_rh = (lh > vh ? lh : vh) + SC(24);
     if (rh < min_rh) rh = min_rh;
-    int gap = g_power ? SC(12) : SC(8);
+    int gap = g_power ? SC(14) : SC(8);
     /* Derive the row width from the sheet, not lv_obj_get_width(g_list):
      * on the first layout after a resize the list still reports its previous
      * (larger) width, which pushed the right-hand value column outside the
      * sheet and made descriptions disappear on small outputs. */
-    int rw = g_power && g_list ? lv_obj_get_width(g_list) : (g_w - SC(44));
+    int rw = g_power ? g_power_row_w : (g_w - SC(44));
     if (rw < 10) rw = (g_w > 54) ? g_w - 44 : g_w;
     for (int i = 0; i < g_row_count; i++) {
         lv_obj_t *r = g_rows[i];
         if (!r) continue;
         lv_obj_set_pos(r, 0, i * (rh + gap));
         lv_obj_set_size(r, rw, rh);
+        if (g_power) {
+            /* Pill buttons with a frosted-glass body: the compositor blur is
+             * behind the full-screen sheet, this translucent fill + bright
+             * rim makes each button read as the same material. */
+            lv_obj_set_style_radius(r, rh / 2, 0);
+            lv_obj_set_style_bg_color(r, lv_color_hex(0xEAF2FF), 0);
+            lv_obj_set_style_bg_grad_color(r, lv_color_hex(0x93AFCB), 0);
+            lv_obj_set_style_bg_grad_dir(r, LV_GRAD_DIR_VER, 0);
+            lv_obj_set_style_bg_opa(r, 46, 0);
+            lv_obj_set_style_border_width(r, 1, 0);
+            lv_obj_set_style_border_color(r, lv_color_hex(0xFFFFFF), 0);
+            lv_obj_set_style_border_opa(r, 52, 0);
+            lv_obj_set_style_shadow_width(r, SC(24), 0);
+            lv_obj_set_style_shadow_color(r, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_shadow_opa(r, 70, 0);
+        }
         if (g_row_labels[i]) {
             if (g_power) {
                 lv_obj_set_pos(g_row_labels[i], 0, (rh - lh) / 2);
@@ -715,22 +732,32 @@ static void fit_panel(void)
 {
     lv_obj_set_size(g_panel, g_w, g_h);
     if (g_power) {
-        /* Full-screen frost; only the four centred buttons are drawn. */
+        /* Full-screen frost; only the four rounded buttons are drawn, sized
+         * from their own labels instead of a fixed box. */
         lv_obj_set_style_radius(g_panel, 0, 0);
         lv_obj_set_style_border_width(g_panel, 0, 0);
         lv_obj_set_style_bg_opa(g_panel, 46, 0);
-        int rh = SC(128);
-        int min_rh = lv_font_get_line_height(g_font_row) + SC(24);
-        if (rh < min_rh) rh = min_rh;
-        int gap = SC(12);
-        int stack = 4 * (rh + gap) - gap;
-        int rw = (int)((float)g_w * 0.52f);
-        if (rw > SC(560)) rw = SC(560);
-        if (rw < 240) rw = 240;
+        int lh = lv_font_get_line_height(g_font_row);
+        int rh = lh + 2 * SC(30);
+        int gap = SC(14);
+        int text_w = 0;
+        for (int i = 0; i < g_row_count; i++) {
+            if (!g_row_labels[i]) continue;
+            lv_point_t sz = {0, 0};
+            lv_txt_get_size(&sz, lv_label_get_text(g_row_labels[i]),
+                            g_font_row, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            if (sz.x > text_w) text_w = sz.x;
+        }
+        int rw = text_w + 2 * SC(64);
+        if (rw < SC(280)) rw = SC(280);
+        int max_w = (int)((float)g_w * 0.64f);
+        if (rw > max_w) rw = max_w;
+        int stack = g_row_count * (rh + gap) - gap;
         int ly = (g_h - stack) / 2;
         if (ly < SC(16)) ly = SC(16);
         lv_obj_set_pos(g_list, (g_w - rw) / 2, ly);
         lv_obj_set_size(g_list, rw, stack);
+        g_power_row_w = rw;
         layout_rows();
         restyle_rows();
         return;

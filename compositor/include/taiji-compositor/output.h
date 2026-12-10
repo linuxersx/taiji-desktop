@@ -19,8 +19,17 @@ struct taiji_output {
 	/* taiji-osd backdrop glass needs a refresh on this output. */
 	bool blur_dirty;
 	bool blur_force;
+
+	/* Mode to restore after an IPC DPMS-off */
+	struct wlr_output_mode *power_mode;
 };
 
 void taiji_output_init(struct taiji_server *server);
+
+/* Power the current output's CRTC on/off without touching the layout, the
+ * scene output, workspaces or focus.  Idempotent; returns false and fills
+ * err on a failed commit. */
+bool taiji_output_set_power(struct taiji_server *server, bool on,
+		char *err, size_t err_size);
 
 #endif

@@ -21,6 +21,16 @@ case "$action" in
         command -v systemctl >/dev/null 2>&1 && systemctl poweroff
         ;;
     logout)
+        # Prefer the ArmDeck session picker when it is installed: stop SDDM,
+        # free the display, run the picker, then SDDM starts the chosen
+        # session again.  Without the picker fall back to a normal logout to
+        # the configured display manager greeter.
+        if command -v armdeck-picker >/dev/null 2>&1 &&
+           systemctl cat armdeck-picker.service >/dev/null 2>&1; then
+            if systemctl start taiji-logout-picker.service >/dev/null 2>&1; then
+                exit 0
+            fi
+        fi
         if [ -n "${XDG_SESSION_ID:-}" ]; then
             loginctl terminate-session "$XDG_SESSION_ID" 2>/dev/null && exit 0
         fi

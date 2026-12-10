@@ -225,6 +225,7 @@ install(PROGRAMS
   scripts/taiji-return
   scripts/taiji-resume
   scripts/taiji-power
+  scripts/taiji-logout-picker
   scripts/taiji-tasks
   scripts/taiji-overview
   scripts/taiji-capture
@@ -437,4 +438,5 @@ target_compile_options(taiji-mtpd PRIVATE -Wall -Wextra)
 target_link_libraries(taiji-mtpd PRIVATE pthread)
 install(TARGETS taiji-mtpd RUNTIME DESTINATION libexec/taiji)
 install(FILES packaging/systemd/system/taiji-mtpd.service
+        packaging/systemd/system/taiji-logout-picker.service
         DESTINATION lib/systemd/system)

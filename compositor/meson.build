@@ -16,6 +16,7 @@ xkbcommon = dependency('xkbcommon')
 egl = dependency('egl')
 glesv2 = dependency('glesv2')
 libpng = dependency('libpng')
+libdrm = dependency('libdrm')
 
 wayland_scanner = find_program('wayland-scanner')
 
@@ -66,7 +67,7 @@ compositor_sources = [
 executable('taiji-compositor',
 	compositor_sources,
 	include_directories: include_directories('include'),
-	dependencies: [wlroots, wayland_server, xkbcommon, egl, glesv2, libpng],
+	dependencies: [wlroots, wayland_server, xkbcommon, egl, glesv2, libpng, libdrm],
 	install: false)
 
 executable('taiji-input-probe',

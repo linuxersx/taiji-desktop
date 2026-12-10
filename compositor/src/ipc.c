@@ -268,7 +268,8 @@ static size_t query_focused(struct taiji_server *server, char *out,
 }
 
 static void handle_command(struct taiji_server *server, char *line,
-		char *out, size_t out_size) {
+		char *out, size_t out_size, int client, bool *deferred) {
+	*deferred = false;
 	char *save = NULL;
 	char *cmd = strtok_r(line, " \t\r\n", &save);
 	if (cmd == NULL) {
@@ -384,6 +385,41 @@ static void handle_command(struct taiji_server *server, char *line,
 		}
 		taiji_server_set_output_scale(server, scale);
 		snprintf(out, out_size, "ok scale=%.2f\n", scale);
+	} else if (strcmp(cmd, "set-output-power") == 0) {
+		char *value = strtok_r(NULL, " \t\r\n", &save);
+		if (value == NULL) {
+			snprintf(out, out_size, "error missing-power\n");
+			return;
+		}
+		bool on = false;
+		if (strcmp(value, "off") == 0) {
+			on = false;
+		} else if (strcmp(value, "on") == 0) {
+			on = true;
+		} else {
+			snprintf(out, out_size, "error invalid-power\n");
+			return;
+		}
+		if (server->output_power_pending) {
+			snprintf(out, out_size, "error busy\n");
+			return;
+		}
+		if (wl_list_empty(&server->outputs)) {
+			snprintf(out, out_size, "error no-output\n");
+			return;
+		}
+		/* Do not commit from the IPC callback: a DRM modeset waits for the
+		 * pending page flip, whose completion needs this event loop.  Stop
+		 * queueing frames and let the timer commit once the last flip has
+		 * retired, then answer the client. */
+		server->output_power_pending = true;
+		server->output_power_on = on;
+		server->output_power_client = client;
+		server->output_power_pause = true;
+		if (server->output_power_timer != NULL) {
+			wl_event_source_timer_update(server->output_power_timer, 60);
+		}
+		*deferred = true;
 	} else if (strcmp(cmd, "query") == 0) {
 		char *what = strtok_r(NULL, " \t\r\n", &save);
 		if (what != NULL && strcmp(what, "focused") == 0) {
@@ -442,7 +478,12 @@ static int handle_ipc_accept(int fd, uint32_t mask, void *data) {
 	ssize_t n = recv(client, line, sizeof(line) - 1, 0);
 	if (n > 0) {
 		char reply[8192];
-		handle_command(server, line, reply, sizeof(reply));
+		bool deferred = false;
+		handle_command(server, line, reply, sizeof(reply), client, &deferred);
+		if (deferred) {
+			/* The output-power timer writes the reply and closes it. */
+			return 0;
+		}
 		size_t len = strlen(reply);
 		size_t off = 0;
 		while (off < len) {
@@ -454,6 +495,64 @@ static int handle_ipc_accept(int fd, uint32_t mask, void *data) {
 		}
 	}
 	close(client);
+	return 0;
+}
+
+void taiji_ipc_finish_output_power(struct taiji_server *server, bool ok,
+		const char *err) {
+	int client = server->output_power_client;
+	bool on = server->output_power_on;
+	server->output_power_client = -1;
+	server->output_power_pending = false;
+	if (client < 0) {
+		return;
+	}
+	char reply[160];
+	if (ok) {
+		snprintf(reply, sizeof(reply), "ok output-power=%s\n",
+			on ? "on" : "off");
+	} else {
+		snprintf(reply, sizeof(reply), "error %s\n",
+			err != NULL && err[0] != '\0' ? err : "output-power-failed");
+	}
+	size_t len = strlen(reply), off = 0;
+	while (off < len) {
+		ssize_t written = write(client, reply + off, len - off);
+		if (written <= 0) {
+			break;
+		}
+		off += (size_t)written;
+	}
+	close(client);
+
+	if (on) {
+		/* Resume the normal frame path and repaint everything. */
+		server->output_power_pause = false;
+		if (!wl_list_empty(&server->outputs)) {
+			struct taiji_output *out =
+				wl_container_of(server->outputs.next, out, link);
+			struct wlr_scene_output *scene_output =
+				wlr_scene_get_scene_output(server->scene, out->wlr_output);
+			if (scene_output != NULL) {
+				wlr_damage_ring_add_whole(&scene_output->damage_ring);
+			}
+			if (out->wlr_output != NULL) {
+				wlr_output_schedule_frame(out->wlr_output);
+			}
+		}
+	}
+}
+
+static int output_power_timer_cb(void *data) {
+	struct taiji_server *server = data;
+	if (!server->output_power_pending) {
+		return 0;
+	}
+	bool on = server->output_power_on;
+	char err[128] = {0};
+	bool ok = taiji_output_set_power(server, on, err, sizeof(err));
+	server->output_power_pause = !on && ok;
+	taiji_ipc_finish_output_power(server, ok, err);
 	return 0;
 }
 
@@ -472,6 +571,13 @@ bool taiji_ipc_init(struct taiji_server *server) {
 		return false;
 	}
 	chmod(server->ipc_path, 0600);
+
+	server->output_power_client = -1;
+	server->output_power_pending = false;
+	server->output_power_pause = false;
+	server->output_power_timer = wl_event_loop_add_timer(
+		wl_display_get_event_loop(server->wl_display),
+		output_power_timer_cb, server);
 
 	server->ipc_fd = fd;
 	server->ipc_source = wl_event_loop_add_fd(

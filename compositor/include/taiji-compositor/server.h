@@ -179,6 +179,14 @@ struct taiji_server {
 	int orientation_override; /* -1 auto, else WL_OUTPUT_TRANSFORM_* */
 	int repaint_hz;
 
+	/* Deferred output-power IPC: stop issuing frames, let the pending page
+	 * flip retire, then commit from a short timer and answer the client. */
+	int output_power_client;
+	bool output_power_pending;
+	bool output_power_on;
+	bool output_power_pause;
+	struct wl_event_source *output_power_timer;
+
 	struct wl_event_source *ipc_source;
 	struct wl_event_source *repaint_source;
 	struct wl_event_source *osd_source;

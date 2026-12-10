@@ -14,6 +14,7 @@ static void usage(const char *argv0) {
 		"Commands: workspace NAME | focus next|APP_ID | fullscreen [on|off]\n"
 		"          query focused | query windows | get_tree | get_outputs\n"
 		"          set-output-scale F | set-output-transform normal|90|180|270|auto\n"
+		"          set-output-power off|on\n"
 		"          workspaces | ping\n"
 		"Socket defaults to $TAIJI_COMPOSITOR_SOCKET or\n"
 		"$XDG_RUNTIME_DIR/taiji-compositor.sock\n",

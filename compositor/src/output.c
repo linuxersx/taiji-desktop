@@ -4,7 +4,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <wlr/backend.h>
 #include <wlr/backend/drm.h>
+#include <xf86drmMode.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/util/log.h>
@@ -89,6 +91,15 @@ static void output_frame(struct wl_listener *listener, void *data) {
 	struct wlr_scene_output *scene_output =
 		wlr_scene_get_scene_output(server->scene, output->wlr_output);
 	if (scene_output == NULL) {
+		return;
+	}
+
+	if (server->output_power_pause) {
+		/* A power change was requested: stop queueing page flips so the last
+		 * one can retire, then the deferred timer performs the commit. */
+		struct timespec now_pause;
+		clock_gettime(CLOCK_MONOTONIC, &now_pause);
+		wlr_scene_output_send_frame_done(scene_output, &now_pause);
 		return;
 	}
 
@@ -293,4 +304,67 @@ void taiji_server_set_output_scale(struct taiji_server *server, double scale) {
 void taiji_output_init(struct taiji_server *server) {
 	server->new_output.notify = server_new_output;
 	wl_signal_add(&server->backend->events.new_output, &server->new_output);
+}
+
+bool taiji_output_set_power(struct taiji_server *server, bool on,
+		char *err, size_t err_size) {
+	if (server == NULL || wl_list_empty(&server->outputs)) {
+		if (err != NULL && err_size > 0) {
+			snprintf(err, err_size, "no-output");
+		}
+		return false;
+	}
+	struct taiji_output *out =
+		wl_container_of(server->outputs.next, out, link);
+	struct wlr_output *output = out->wlr_output;
+	if (output == NULL) {
+		if (err != NULL && err_size > 0) {
+			snprintf(err, err_size, "no-output");
+		}
+		return false;
+	}
+
+	/* Idempotent: off/off and on/on are success. */
+	if (output->enabled == on) {
+		return true;
+	}
+
+	struct wlr_output_state state;
+	wlr_output_state_init(&state);
+	if (on) {
+		wlr_output_state_set_enabled(&state, true);
+		struct wlr_output_mode *mode =
+			out->power_mode != NULL ? out->power_mode : output->current_mode;
+		if (mode == NULL) {
+			mode = wlr_output_preferred_mode(output);
+		}
+		if (mode != NULL) {
+			wlr_output_state_set_mode(&state, mode);
+		}
+	} else {
+		out->power_mode = output->current_mode;
+		wlr_output_state_set_enabled(&state, false);
+	}
+	if (!wlr_output_commit_state(output, &state)) {
+		wlr_output_state_finish(&state);
+		if (err != NULL && err_size > 0) {
+			snprintf(err, err_size, "commit-failed");
+		}
+		wlr_log(WLR_ERROR, "taiji: output power %s failed (%s)",
+			on ? "on" : "off", output->name);
+		return false;
+	}
+	wlr_output_state_finish(&state);
+
+	if (on) {
+		struct wlr_scene_output *scene_output =
+			wlr_scene_get_scene_output(server->scene, output);
+		if (scene_output != NULL) {
+			wlr_damage_ring_add_whole(&scene_output->damage_ring);
+		}
+		taiji_blur_mark_force(server, output);
+	}
+	wlr_log(WLR_INFO, "taiji: output power %s (%s)",
+		on ? "on" : "off", output->name);
+	return true;
 }

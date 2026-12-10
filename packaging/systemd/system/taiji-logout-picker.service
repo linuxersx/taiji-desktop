@@ -1,0 +1,16 @@
+[Unit]
+Description=Taiji logout to the ArmDeck session picker
+Documentation=file:/usr/share/doc/armdeck-picker/README
+After=sddm.service
+# The picker unit is ordered before SDDM and starts it again after the
+# selection; this wrapper only exists so the kiosk session can request the
+# flow through a narrowly-scoped polkit rule.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/taiji/taiji-logout-picker
+# The picker waits for the user, so this helper must not time out.
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target

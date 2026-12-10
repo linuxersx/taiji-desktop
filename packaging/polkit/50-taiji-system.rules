@@ -9,3 +9,15 @@ polkit.addRule(function(action, subject) {
         return polkit.Result.YES;
     }
 });
+
+// Allow the active local kiosk session to request the "logout to the
+// ArmDeck session picker" oneshot.  Only that unit and only its start verb
+// are permitted; everything else still needs authentication.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") == "taiji-logout-picker.service" &&
+        action.lookup("verb") == "start" &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

@@ -1,0 +1,35 @@
+#!/bin/sh
+# Log out of Taiji into the ArmDeck session picker.
+#
+# Runs as a root oneshot unit: stopping SDDM and ending the seat's sessions
+# also tears down the Taiji session that requested this, so the work must not
+# depend on any user process surviving.
+set -u
+
+# Stop the display manager first so it cannot bring the greeter or the
+# autologin session straight back while the picker owns the display.
+systemctl stop sddm >/dev/null 2>&1 || true
+
+# End any session still holding the DRM master (the kiosk session normally
+# lives in its own logind scope, not in sddm.service's cgroup).
+loginctl terminate-seat seat0 >/dev/null 2>&1 || true
+
+# Give the compositor a moment to release /dev/dri before the picker maps it.
+i=0
+while [ "$i" -lt 20 ]; do
+    if ! pgrep -x taiji-compositor >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.1
+    i=$((i + 1))
+done
+sleep 0.3
+
+# armdeck-picker.service is ordered Before=sddm.service and Wants=sddm.service,
+# so SDDM comes back with the session the user selects.
+if ! systemctl start armdeck-picker.service; then
+    # Never leave the display without a session manager if the picker unit
+    # disappeared between detection and this call.
+    systemctl start sddm >/dev/null 2>&1 || true
+    exit 1
+fi
