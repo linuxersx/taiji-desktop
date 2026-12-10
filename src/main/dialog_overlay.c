@@ -783,6 +783,7 @@ static void apply_state(char *msg)
     int field = 0;
     char *title = NULL;
     bool foot_set = false;
+    bool hint_set = false;
     g_has_input = false;
     g_has_progress = false;
     g_has_image = false;
@@ -803,7 +804,7 @@ static void apply_state(char *msg)
             char *val = strtok_r(NULL, DLG_FIELD, &fsave);
             /* Optional metadata rows, not list entries. */
             if (lab && strcmp(lab, "@body") == 0) {
-                if (val) lv_label_set_text(g_hint, val);
+                if (val) { lv_label_set_text(g_hint, val); hint_set = true; }
                 break;
             }
             if (lab && strcmp(lab, "@hint") == 0) {
@@ -861,6 +862,11 @@ static void apply_state(char *msg)
             if (app_editor) lv_obj_add_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
             else lv_obj_remove_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
         }
+        /* The key legend belongs to exactly one line per dialog: the editor
+         * keeps it under the title (its footer is hidden), every other sheet
+         * uses the footer and the top line only carries a body/subtitle. */
+        if (g_hint && !hint_set)
+            lv_label_set_text(g_hint, app_editor ? "A 编辑 / B 取消" : "");
         if (!foot_set) {
             if (strcmp(title, "电源菜单") == 0)
                 lv_label_set_text(g_foot, "A 确认 / B 关闭");

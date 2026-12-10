@@ -1632,11 +1632,19 @@ static void power_publish(App *app)
     if (base < 0.1f) base = 1.0f;
     int usable_h = app->layout.content_h;
     if (usable_h <= 0) usable_h = app->layout.h * 70 / 100;
-    int w = (int)((float)app->layout.w * 0.46f * base);
-    int h = (int)((float)usable_h * 0.62f * base);
+    /* Four rows only: size the sheet from its content instead of a fixed
+     * tall box.  A wider sheet also raises the dialog scale, so the labels
+     * and row heights are readable on the 960x640 panel. */
+    int w = (int)((float)app->layout.w * 0.62f * base);
     if (w > 1000) w = 1000;
     if (w < 300) w = 300;
-    if (h < 420) h = 420;
+    float g = (float)w / 998.0f;
+    if (g < 0.50f) g = 0.50f;
+    /* title + subtitle + 4 rows + footer, in the overlay's own units. */
+    int h = (int)(678.0f * g);
+    int max_h = (int)((float)usable_h * 0.94f * base);
+    if (h > max_h) h = max_h;
+    if (h < 300) h = 300;
     char msg[2048];
     size_t used = (size_t)snprintf(msg, sizeof(msg),
                                    "show\x1f电源菜单\x1f%d\x1f%d\x1f%d",
