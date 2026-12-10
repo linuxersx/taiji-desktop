@@ -750,7 +750,9 @@ static void fit_panel(void)
             lv_obj_set_pos(g_input_label, SC(18), (SC(64) -
                             lv_font_get_line_height(g_font_row)) / 2);
         }
-        top += SC(64) + SC(12);
+        /* Only dialogs with a text field pay for its row; a hidden box used
+         * to push the list ~50 px down and left a gap under the title. */
+        if (g_has_input) top += SC(64) + SC(12);
     }
     if (g_list) {
         int list_h = g_h - top - bottom;
