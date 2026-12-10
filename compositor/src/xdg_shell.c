@@ -37,6 +37,8 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 		view->xdg_toplevel->title != NULL ? view->xdg_toplevel->title : "?",
 		taiji_workspace_name(view->workspace));
 
+	const char *app_id = view->xdg_toplevel->app_id;
+	bool shell = app_id != NULL && strcmp(app_id, "taiji") == 0;
 	if (view->xdg_toplevel->requested.fullscreen) {
 		if (!view->fullscreen) {
 			taiji_view_set_fullscreen(view, true);
@@ -45,6 +47,12 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 		}
 	} else if (view->fullscreen) {
 		taiji_view_apply_geometry(view);
+	} else if (!shell) {
+		/* The kernel is a kiosk: an app launched from the library owns the
+		 * whole panel.  Clients that never ask for fullscreen used to open as
+		 * a small floating window, which left the desktop visible around
+		 * them. */
+		taiji_view_set_fullscreen(view, true);
 	}
 	if (view->workspace == server->active_workspace) {
 		taiji_focus_view(view);

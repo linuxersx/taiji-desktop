@@ -442,13 +442,28 @@ static void server_cursor_frame(struct wl_listener *listener, void *data) {
 	wlr_seat_pointer_notify_frame(server->seat);
 }
 
+/* The handheld's touchscreen is a portrait 640x960 digitizer on a panel the
+ * output rotates by 270 degrees.  Its raw x axis runs along the display's
+ * vertical (reversed) and raw y along the horizontal, so an untouched mapping
+ * puts every tap in the wrong place (the left sidebar becomes unreachable). */
+static void touch_map_coords(struct wlr_touch *touch, double *x, double *y) {
+	const char *name = touch != NULL ? touch->base.name : NULL;
+	if (name == NULL || strstr(name, "Sitronix") == NULL) {
+		return;
+	}
+	double nx = *x, ny = *y;
+	*x = ny;
+	*y = 1.0 - nx;
+}
+
 static void server_touch_down(struct wl_listener *listener, void *data) {
 	struct taiji_server *server =
 		wl_container_of(listener, server, cursor_touch_down);
 	struct wlr_touch_down_event *event = data;
 
-	wlr_cursor_warp_absolute(server->cursor, &event->touch->base,
-		event->x, event->y);
+	double tx = event->x, ty = event->y;
+	touch_map_coords(event->touch, &tx, &ty);
+	wlr_cursor_warp_absolute(server->cursor, &event->touch->base, tx, ty);
 
 	double sx, sy;
 	struct taiji_scene_tag *tag = NULL;
@@ -478,8 +493,9 @@ static void server_touch_motion(struct wl_listener *listener, void *data) {
 		wl_container_of(listener, server, cursor_touch_motion);
 	struct wlr_touch_motion_event *event = data;
 
-	wlr_cursor_warp_absolute(server->cursor, &event->touch->base,
-		event->x, event->y);
+	double tx = event->x, ty = event->y;
+	touch_map_coords(event->touch, &tx, &ty);
+	wlr_cursor_warp_absolute(server->cursor, &event->touch->base, tx, ty);
 
 	double sx, sy;
 	struct taiji_scene_tag *tag = NULL;

@@ -260,7 +260,13 @@ static void x11_map(struct wl_listener *listener, void *data) {
 		x11_title(view) != NULL ? x11_title(view) : "?",
 		taiji_workspace_name(view->workspace));
 
-	if (view->fullscreen) {
+	if (!view->fullscreen && view->workspace == TAIJI_WORKSPACE_APP) {
+		/* Launched apps open fullscreen by default; a client that never asks
+		 * for it used to stay a small window on the desktop. */
+		view->fullscreen = true;
+		wlr_xwayland_surface_set_fullscreen(view->xsurface, true);
+		x11_apply_geometry(view);
+	} else if (view->fullscreen) {
 		x11_apply_geometry(view);
 	}
 	if (view->workspace == view->server->active_workspace) {
