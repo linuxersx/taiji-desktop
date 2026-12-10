@@ -347,10 +347,9 @@ static void viewer_refresh(void)
         lv_obj_t *l = g_view_labels[i];
         if (!b || !lv_obj_is_valid(b)) continue;
         bool on = (g_view_action == i);
-        lv_obj_set_style_border_width(b, on ? 2 : 1, 0);
-        lv_obj_set_style_border_color(b, lv_color_hex(
-            on ? (i == 0 ? PAL.danger : PAL.accent) : PAL.border), 0);
-        lv_obj_set_style_border_opa(b, on ? 230 : 110, 0);
+        /* The presenter's flowing ring is the only selection frame; a second
+         * blue outline around 保存 read as an extra selected box. */
+        lv_obj_set_style_border_width(b, 0, 0);
         if (l && lv_obj_is_valid(l)) {
             lv_obj_set_style_text_color(l, lv_color_hex(
                 on ? (i == 0 ? PAL.danger : PAL.accent) : PAL.text2), 0);
@@ -477,10 +476,7 @@ static void build_viewer(App *app, lv_obj_t *parent, int w, int h)
         btns[i] = b;
         g_view_buttons[i] = b;
         lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_border_width(b, on ? 2 : 1, 0);
-        lv_obj_set_style_border_color(b, lv_color_hex(
-            on ? (i == 0 ? PAL.danger : PAL.accent) : PAL.border), 0);
-        lv_obj_set_style_border_opa(b, on ? 230 : 110, 0);
+        lv_obj_set_style_border_width(b, 0, 0);
         lv_obj_add_event_cb(b, i == 0 ? viewer_delete_cb : viewer_save_cb,
                             LV_EVENT_CLICKED, app);
         lv_obj_t *l = lv_label_create(b);
