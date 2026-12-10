@@ -146,6 +146,11 @@ static void layer_surface_map(struct wl_listener *listener, void *data) {
 	struct wlr_layer_surface_v1 *surface = layer->layer_surface;
 	(void)data;
 
+	/* A remapped layer becomes visible again (the hide path disables it). */
+	if (layer->scene_layer != NULL) {
+		wlr_scene_node_set_enabled(&layer->scene_layer->tree->node, true);
+	}
+
 	if (layer_is_glass(surface)) {
 		taiji_blur_mark_force(layer->server, surface->output);
 	}
@@ -176,6 +181,17 @@ static void layer_surface_unmap(struct wl_listener *listener, void *data) {
 	struct taiji_server *server = layer->server;
 	(void)data;
 
+	wlr_log(WLR_INFO, "layer unmapped ns=%s",
+		layer->layer_surface->namespace != NULL ?
+		layer->layer_surface->namespace : "?");
+	/* Hide the scene node as soon as the surface unmaps.  Some clients hide a
+	 * dialog by destroying its layer surface; until the next commit the scene
+	 * still held the last sheet frame, so the closed dialog stayed on screen
+	 * (and its compositor glass covered the page).  Disabling the node damages
+	 * its rect and schedules a frame, which repaints the live page. */
+	if (layer->scene_layer != NULL) {
+		wlr_scene_node_set_enabled(&layer->scene_layer->tree->node, false);
+	}
 	if (server->seat->keyboard_state.focused_surface ==
 			layer->layer_surface->surface) {
 		wlr_seat_keyboard_clear_focus(server->seat);
@@ -189,6 +205,9 @@ static void layer_surface_destroy(struct wl_listener *listener, void *data) {
 	struct taiji_layer_surface *layer =
 		wl_container_of(listener, layer, destroy);
 	(void)data;
+	wlr_log(WLR_INFO, "layer destroyed ns=%s",
+		layer->layer_surface->namespace != NULL ?
+		layer->layer_surface->namespace : "?");
 
 	if (layer_is_glass(layer->layer_surface)) {
 		taiji_blur_mark_dirty(layer->server, layer->layer_surface->output);

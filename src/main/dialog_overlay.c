@@ -522,7 +522,9 @@ static void fit_panel(void)
     lv_obj_set_pos(g_foot, SC(22), g_h - foot_h - SC(12));
     lv_obj_set_size(g_foot, g_w - SC(44), foot_h);
     int top = SC(12) + title_h + SC(6) + sub_h + SC(12);
-    int bottom = foot_h + SC(16);
+    bool foot_shown = g_foot &&
+                      !lv_obj_has_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
+    int bottom = foot_shown ? foot_h + SC(16) : SC(12);
     int content_h = g_h - top - bottom;
     if (content_h < SC(60)) content_h = SC(60);
     if (g_image) {
@@ -655,6 +657,14 @@ static void apply_state(char *msg)
     restyle_rows();
     if (title) {
         lv_label_set_text(g_title, title);
+        /* The app editor already shows the key legend under its title.  Its
+         * bottom line repeated the same buttons; hide it and let the row
+         * list use the freed height. */
+        bool app_editor = strcmp(title, "应用设置") == 0;
+        if (g_foot) {
+            if (app_editor) lv_obj_add_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_remove_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
+        }
         if (!foot_set) {
             if (strcmp(title, "电源菜单") == 0)
                 lv_label_set_text(g_foot, "上下 选择 / A 确认 / B 关闭");

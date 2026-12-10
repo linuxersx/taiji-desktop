@@ -3674,6 +3674,9 @@ static void app_restore_after_control(App *app)
 
 void app_close_modal(App *app)
 {
+    taiji_debug_log("close_modal enter modal=%d closing=%d ui_modal=%p",
+                    (int)app->modal, app->modal_closing,
+                    (void *)app->ui.modal);
     if (app->modal == MODAL_NONE || app->modal_closing) return;
     /* A physical B can be delivered as more than one logical cancel (pad and
      * key paths).  Swallow the duplicate so the page underneath does not
@@ -7479,7 +7482,12 @@ static void app_trace(const char *fmt, ...)
 void app_input(App *app, InputAction action, const char *text)
 {
     if (action == IN_NONE) return;
-    if ((action == IN_CANCEL || action == IN_B || action == IN_PAD_BACK) &&
+    taiji_debug_log("app_input action=%d modal=%d closing=%d screen=%d guard=%lld tick=%u",
+                    (int)action, (int)app->modal, app->modal_closing,
+                    (int)app->screen, (long long)g_modal_cancel_guard_ms,
+                    (unsigned)lv_tick_get());
+    if ((action == IN_CANCEL || action == IN_B || action == IN_PAD_BACK ||
+         action == IN_PAD_CANCEL) &&
         g_modal_cancel_guard_ms &&
         lv_tick_get() - g_modal_cancel_guard_ms < 300)
         return;
@@ -7497,6 +7505,7 @@ void app_input(App *app, InputAction action, const char *text)
      * search box) would swallow the key and the editor could never close. */
     if (app->modal == MODAL_APP &&
         (action == IN_CANCEL || action == IN_B)) {
+        taiji_debug_log("close app editor");
         app_close_modal(app);
         return;
     }
@@ -7697,6 +7706,7 @@ static void app_test_tokens(App *app, const char *tokens)
             else if (strcmp(tok, "confirm") == 0) app_input(app, IN_CONFIRM, NULL);
             else if (strcmp(tok, "pada") == 0) app_input(app, IN_PAD_CONFIRM, NULL);
             else if (strcmp(tok, "padb") == 0) app_input(app, IN_PAD_CANCEL, NULL);
+            else if (strcmp(tok, "padback") == 0) app_input(app, IN_PAD_BACK, NULL);
             else if (strcmp(tok, "back") == 0) app_input(app, IN_CANCEL, NULL);
             else if (strcmp(tok, "x") == 0) app_input(app, IN_X, NULL);
             else if (strcmp(tok, "y") == 0) app_input(app, IN_Y, NULL);

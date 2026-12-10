@@ -2702,7 +2702,8 @@ void ui_fade_out_modal(App *app)
      * caller rebuilds the page (which is what left the delete-confirm sheet
      * on screen after the app was deleted). */
     if (app->ui.modal && modal_is_layer_drawn(app->modal)) {
-        dialog_overlay_send("hide");
+        taiji_debug_log("fade_out layer modal=%d hide_ok=%d", (int)app->modal,
+                        dialog_overlay_send("hide") ? 1 : 0);
         app->modal = MODAL_NONE;
         app->modal_closing = false;
         app->control_closing = false;

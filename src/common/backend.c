@@ -227,6 +227,7 @@ static bool g_nav_present;
 
 static void emit(Backend *b, InputAction a, const char *text)
 {
+    taiji_debug_log("emit action=%d text=%s", (int)a, text ? text : "");
     if (b->input_cb) b->input_cb(b->input_userdata, a, text);
 }
 
@@ -514,12 +515,16 @@ static void process_gamepad(Backend *b)
                             : SDL_CONTROLLER_BUTTON_B;
     if (button_edge(phys_back_btn)) emit(b, IN_PAD_BACK, NULL);
 
-    /* Menu/action buttons: one action per physical press. */
+    /* Menu/action buttons: one action per physical press.  The physical back
+     * button already emitted IN_PAD_BACK above; emitting its mapped action too
+     * sent a second cancel (or, with swap_ab, a confirm) for the same press,
+     * so one B closed the dialog and the next went to the page underneath. */
     int face_btns[4] = {
         SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B,
         SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y
     };
     for (int i = 0; i < 4; i++) {
+        if (face_btns[i] == phys_back_btn) continue;
         if (button_edge(face_btns[i])) {
             InputAction a = map_face_button(b, face_btns[i], true);
             if (a != IN_NONE) emit(b, a, NULL);
