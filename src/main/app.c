@@ -565,6 +565,8 @@ static bool g_side_preview_active;
 
 void app_goto_screen(App *app, Screen screen)
 {
+    if (app->screen == SCREEN_GALLERY && screen != SCREEN_GALLERY)
+        gallery_reset_overlays();
     app->side_nav = false;
     if (app->modal != MODAL_NONE) {
         app->modal = MODAL_NONE;

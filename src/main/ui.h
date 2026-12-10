@@ -361,6 +361,7 @@ void gallery_tick(struct App *app);
 void gallery_focus_first(struct App *app);
 void gallery_open_preview(struct App *app, const char *path);
 bool gallery_preview_active(void);
+void gallery_reset_overlays(void);
 void gallery_raise_overlays(void);
 /* Media viewer inside the detail overlay (screenshot / label / box front). */
 /* SWAP_OUT of the overlay that is still on screen (called before a shelf tab

@@ -267,6 +267,23 @@ bool gallery_preview_active(void)
     return g_viewing >= 0;
 }
 
+/* The preview/confirm overlays live on the screen, not the page root, so a
+ * page switch would otherwise leave them above the new page. */
+void gallery_reset_overlays(void)
+{
+    if (g_viewer_overlay) {
+        if (lv_obj_is_valid(g_viewer_overlay)) lv_obj_del(g_viewer_overlay);
+        g_viewer_overlay = NULL;
+    }
+    if (g_confirm_overlay) {
+        if (lv_obj_is_valid(g_confirm_overlay)) lv_obj_del(g_confirm_overlay);
+        g_confirm_overlay = NULL;
+    }
+    g_viewing = -1;
+    g_confirm_delete = -1;
+    g_confirm_batch = false;
+}
+
 /* Open the preview for a specific file (used by the capture key). */
 void gallery_open_preview(App *app, const char *path)
 {
@@ -605,8 +622,19 @@ static int visible_count(void)
 
 static void gallery_build_content_inner(App *app)
 {
-    g_viewer_overlay = NULL;
-    g_confirm_overlay = NULL;
+    /* These overlays are created on the screen (not the page root) so they
+     * survive parent cleanup.  Delete them before resetting the pointers:
+     * assigning NULL first made the delete branches below dead code, leaving
+     * the preview/dim overlay on top of the rebuilt page (stale focus box and
+     * invisible glass). */
+    if (g_confirm_overlay) {
+        if (lv_obj_is_valid(g_confirm_overlay)) lv_obj_del(g_confirm_overlay);
+        g_confirm_overlay = NULL;
+    }
+    if (g_viewer_overlay) {
+        if (lv_obj_is_valid(g_viewer_overlay)) lv_obj_del(g_viewer_overlay);
+        g_viewer_overlay = NULL;
+    }
     lv_obj_t *root = app->ui.root;
     UiLayout *L = &app->layout;
 
@@ -616,14 +644,6 @@ static void gallery_build_content_inner(App *app)
     int ph = (int)((float)L->h * g_build_base + 0.5f);
     if (pw < 64 || ph < 64) return;
 
-    if (g_confirm_overlay) {
-        if (lv_obj_is_valid(g_confirm_overlay)) lv_obj_del(g_confirm_overlay);
-        g_confirm_overlay = NULL;
-    }
-    if (g_viewer_overlay) {
-        if (lv_obj_is_valid(g_viewer_overlay)) lv_obj_del(g_viewer_overlay);
-        g_viewer_overlay = NULL;
-    }
     gallery_scan();
     if (g_shot_count == 0) {
         lv_obj_t *t = lv_label_create(root);
