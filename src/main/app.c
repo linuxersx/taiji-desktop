@@ -5802,11 +5802,19 @@ static void modal_input(App *app, InputAction action, const char *text)
     if (app->modal == MODAL_TEXT) { modal_text_input(app, action, text); return; }
     if (app->modal == MODAL_APP) { modal_app_input(app, action); return; }
     if (app->modal == MODAL_CONTROL) {
-        /* B, R2 and Start always dismiss the whole control centre.  Drilling
-         * back out of a pane with B made the panel look impossible to close;
-         * use the D-pad/left to move between rows and panes instead. */
-        if (action == IN_CANCEL || action == IN_B || action == IN_START ||
-            action == IN_RT) {
+        /* B backs out one level: from the right-hand pane it returns to the
+         * option column, and only closes the control centre from that column.
+         * R2 and Start still dismiss the whole panel from anywhere. */
+        if (action == IN_CANCEL || action == IN_B) {
+            if (app->control_col == 1) {
+                app->control_col = 0;
+                ui_refresh_control_modal(app);
+                return;
+            }
+            app_close_modal(app);
+            return;
+        }
+        if (action == IN_START || action == IN_RT) {
             app_close_modal(app);
             return;
         }
