@@ -15,6 +15,7 @@
 
 #include "taiji-compositor/input.h"
 #include "taiji-compositor/layer_shell.h"
+#include "taiji-compositor/output.h"
 #include "taiji-compositor/server.h"
 #include "taiji-compositor/view.h"
 #include "taiji-compositor/xwayland.h"
@@ -442,18 +443,45 @@ static void server_cursor_frame(struct wl_listener *listener, void *data) {
 	wlr_seat_pointer_notify_frame(server->seat);
 }
 
-/* The handheld's touchscreen is a portrait 640x960 digitizer on a panel the
- * output rotates by 270 degrees.  Its raw x axis runs along the display's
- * vertical (reversed) and raw y along the horizontal, so an untouched mapping
- * puts every tap in the wrong place (the left sidebar becomes unreachable). */
-static void touch_map_coords(struct wlr_touch *touch, double *x, double *y) {
+/* The handheld's touchscreen is a portrait 640x960 digitizer whose raw
+ * x runs along the panel's short side and raw y along the long side.  The
+ * logical layout is the panel rotated by the output transform, so the mapping
+ * must follow the current transform; a fixed 270-degree mapping made every
+ * tap miss after a rotation. */
+static void touch_map_coords(struct taiji_server *server,
+		struct wlr_touch *touch, double *x, double *y) {
 	const char *name = touch != NULL ? touch->base.name : NULL;
 	if (name == NULL || strstr(name, "Sitronix") == NULL) {
 		return;
 	}
-	double nx = *x, ny = *y;
-	*x = ny;
-	*y = 1.0 - nx;
+	int transform = WL_OUTPUT_TRANSFORM_270;
+	if (server != NULL && !wl_list_empty(&server->outputs)) {
+		struct taiji_output *out =
+			wl_container_of(server->outputs.next, out, link);
+		if (out->wlr_output != NULL) {
+			transform = out->wlr_output->transform;
+		}
+	}
+	double u = *x, v = *y;
+	switch (transform) {
+	case WL_OUTPUT_TRANSFORM_NORMAL:
+		*x = u;
+		*y = v;
+		break;
+	case WL_OUTPUT_TRANSFORM_90:
+		*x = 1.0 - v;
+		*y = u;
+		break;
+	case WL_OUTPUT_TRANSFORM_180:
+		*x = 1.0 - u;
+		*y = 1.0 - v;
+		break;
+	case WL_OUTPUT_TRANSFORM_270:
+	default:
+		*x = v;
+		*y = 1.0 - u;
+		break;
+	}
 }
 
 static void server_touch_down(struct wl_listener *listener, void *data) {
@@ -462,7 +490,7 @@ static void server_touch_down(struct wl_listener *listener, void *data) {
 	struct wlr_touch_down_event *event = data;
 
 	double tx = event->x, ty = event->y;
-	touch_map_coords(event->touch, &tx, &ty);
+	touch_map_coords(server, event->touch, &tx, &ty);
 	wlr_cursor_warp_absolute(server->cursor, &event->touch->base, tx, ty);
 
 	double sx, sy;
@@ -494,7 +522,7 @@ static void server_touch_motion(struct wl_listener *listener, void *data) {
 	struct wlr_touch_motion_event *event = data;
 
 	double tx = event->x, ty = event->y;
-	touch_map_coords(event->touch, &tx, &ty);
+	touch_map_coords(server, event->touch, &tx, &ty);
 	wlr_cursor_warp_absolute(server->cursor, &event->touch->base, tx, ty);
 
 	double sx, sy;
