@@ -1,3 +1,5 @@
+#include <dirent.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -306,6 +308,98 @@ void taiji_output_init(struct taiji_server *server) {
 	wl_signal_add(&server->backend->events.new_output, &server->new_output);
 }
 
+static char g_backlight_dir[512];
+static int g_backlight_saved = -1;
+
+static bool backlight_probe(void) {
+	if (g_backlight_dir[0] != '\0') {
+		return true;
+	}
+	const char *base = getenv("TAIJI_BACKLIGHT_DIR");
+	if (base == NULL || *base == '\0') {
+		base = "/sys/class/backlight";
+	}
+	DIR *dir = opendir(base);
+	if (dir == NULL) {
+		return false;
+	}
+	struct dirent *ent;
+	while ((ent = readdir(dir)) != NULL) {
+		if (ent->d_name[0] == '.') {
+			continue;
+		}
+		char path[640];
+		snprintf(path, sizeof(path), "%s/%s/brightness", base, ent->d_name);
+		if (access(path, F_OK) == 0) {
+			snprintf(g_backlight_dir, sizeof(g_backlight_dir), "%s/%s",
+				base, ent->d_name);
+			break;
+		}
+	}
+	closedir(dir);
+	return g_backlight_dir[0] != '\0';
+}
+
+static bool write_text(const char *path, const char *text) {
+	int fd = open(path, O_WRONLY | O_CLOEXEC);
+	if (fd < 0) {
+		return false;
+	}
+	ssize_t n = write(fd, text, strlen(text));
+	close(fd);
+	return n == (ssize_t)strlen(text);
+}
+
+/* Turn the panel backlight off before the (slow) DPMS commit: the screen goes
+ * dark immediately even though the CRTC disable takes ~0.5 s.  Prefer
+ * bl_power, fall back to brightness=0 where the HAL only exposes brightness. */
+void taiji_output_backlight_off(void) {
+	if (!backlight_probe()) {
+		return;
+	}
+	char path[640];
+	snprintf(path, sizeof(path), "%s/bl_power", g_backlight_dir);
+	if (write_text(path, "4\n")) {
+		return;
+	}
+	snprintf(path, sizeof(path), "%s/brightness", g_backlight_dir);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		return;
+	}
+	char buf[32] = {0};
+	ssize_t n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0) {
+		return;
+	}
+	int value = atoi(buf);
+	if (value <= 0) {
+		return;
+	}
+	g_backlight_saved = value;
+	write_text(path, "0\n");
+}
+
+void taiji_output_backlight_on(void) {
+	if (!backlight_probe()) {
+		return;
+	}
+	char path[640];
+	snprintf(path, sizeof(path), "%s/bl_power", g_backlight_dir);
+	if (write_text(path, "0\n")) {
+		return;
+	}
+	if (g_backlight_saved < 0) {
+		return;
+	}
+	snprintf(path, sizeof(path), "%s/brightness", g_backlight_dir);
+	char buf[32];
+	snprintf(buf, sizeof(buf), "%d\n", g_backlight_saved);
+	write_text(path, buf);
+	g_backlight_saved = -1;
+}
+
 bool taiji_output_set_power(struct taiji_server *server, bool on,
 		char *err, size_t err_size) {
 	if (server == NULL || wl_list_empty(&server->outputs)) {
@@ -347,6 +441,9 @@ bool taiji_output_set_power(struct taiji_server *server, bool on,
 	}
 	if (!wlr_output_commit_state(output, &state)) {
 		wlr_output_state_finish(&state);
+		if (!on) {
+			taiji_output_backlight_on();
+		}
 		if (err != NULL && err_size > 0) {
 			snprintf(err, err_size, "commit-failed");
 		}
@@ -357,6 +454,7 @@ bool taiji_output_set_power(struct taiji_server *server, bool on,
 	wlr_output_state_finish(&state);
 
 	if (on) {
+		taiji_output_backlight_on();
 		struct wlr_scene_output *scene_output =
 			wlr_scene_get_scene_output(server->scene, output);
 		if (scene_output != NULL) {

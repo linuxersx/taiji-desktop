@@ -416,6 +416,10 @@ static void handle_command(struct taiji_server *server, char *line,
 		server->output_power_on = on;
 		server->output_power_client = client;
 		server->output_power_pause = true;
+		if (!on) {
+			/* Darken immediately; the CRTC disable takes ~0.5 s. */
+			taiji_output_backlight_off();
+		}
 		if (server->output_power_timer != NULL) {
 			wl_event_source_timer_update(server->output_power_timer, 60);
 		}

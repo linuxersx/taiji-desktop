@@ -32,4 +32,8 @@ void taiji_output_init(struct taiji_server *server);
 bool taiji_output_set_power(struct taiji_server *server, bool on,
 		char *err, size_t err_size);
 
+/* Screen darkening/restore around the (slow) DPMS commit. */
+void taiji_output_backlight_off(void);
+void taiji_output_backlight_on(void);
+
 #endif

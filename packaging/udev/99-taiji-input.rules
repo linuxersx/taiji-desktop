@@ -6,4 +6,5 @@ KERNEL=="event*", SUBSYSTEM=="input", TAG+="uaccess"
 KERNEL=="fb0", SUBSYSTEM=="graphics", TAG+="uaccess"
 
 # Let the active seat user adjust the panel backlight.
-SUBSYSTEM=="backlight", ACTION=="add|change", RUN+="/bin/sh -c 'chgrp seat /sys/class/backlight/%k/brightness 2>/dev/null; chmod 0660 /sys/class/backlight/%k/brightness 2>/dev/null'"
+# Let the kiosk user both dim the panel and power the backlight off for DPMS.
+SUBSYSTEM=="backlight", ACTION=="add|change", RUN+="/bin/sh -c 'for f in brightness bl_power; do chgrp input /sys/class/backlight/%k/$f 2>/dev/null; chmod 0660 /sys/class/backlight/%k/$f 2>/dev/null; done'"
