@@ -1617,13 +1617,13 @@ void ui_build_store(App *app)
     if (app->store_settings) {
         if (app->store_dropdown_open)
             ui_footer_pill(app, "商店设置", 2,
-                           "A 选择", "上下 选择", "左 侧栏", "B 关闭");
+                           "A 选择", "", "", "B 关闭");
         else
             ui_footer_pill(app, "商店设置", store_source_count(app) + 1,
-                           "A 选择", "上下 选择", "左 侧栏", "B 返回");
+                           "A 选择", "", "", "B 返回");
     } else
         ui_footer_pill(app, "应用商店", app->store_filter_count,
-                       "A 打开", "上下左右 移动", "X 搜索", "B 返回");
+                       "A 打开", "", "X 搜索", "B 返回");
 
     if (app->store_detail && app->store_detail_index >= 0 &&
         app->store_detail_index < app->store_filter_count) {

@@ -68,6 +68,7 @@ static struct wl_display *g_dpy;
 static struct wl_compositor *g_comp;
 static struct wl_shm *g_shm;
 static struct wl_seat *g_seat;
+static const struct wl_seat_listener seat_listener;
 static struct wl_pointer *g_pointer;
 static struct wl_touch *g_touch;
 static struct zwlr_layer_shell_v1 *g_shell;
@@ -376,8 +377,13 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
         g_shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
     else if (strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0)
         g_shell = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, 1);
-    else if (strcmp(iface, wl_seat_interface.name) == 0)
+    else if (strcmp(iface, wl_seat_interface.name) == 0 && !g_seat) {
         g_seat = wl_registry_bind(reg, name, &wl_seat_interface, 5);
+        /* The seat's initial capabilities event is sent right after the bind.
+         * Adding the listener after the registry roundtrip loses it, so the
+         * overlay never learns the seat has touch (control centre touch dead). */
+        wl_seat_add_listener(g_seat, &seat_listener, NULL);
+    }
 }
 
 static void registry_remove(void *data, struct wl_registry *reg, uint32_t name)
@@ -1135,7 +1141,7 @@ static void build_power_pane(void)
     else snprintf(bpct, sizeof(bpct), "--");
     pane_label(g_detail, "亮度", g_font_small, 0xFFFFFF, pad, y, 120, 40);
     lv_obj_t *bv = pane_label(g_detail, bpct, g_font_small, 0xFFFFFF,
-                              pad + cw - 90, y, 90, 40);
+                              pad + cw - 98, y, 90, 40);
     lv_obj_set_style_text_align(bv, LV_TEXT_ALIGN_RIGHT, 0);
     pane_slider(g_detail, pad, y + 42, cw, g_bright,
                 g_bright_avail ? "bright %d" : NULL, 1, 100);
@@ -2039,10 +2045,6 @@ int main(void)
      * geometry/mode events arrive here.  The centring fallback needs them. */
     wl_display_roundtrip(g_dpy);
     if (!g_comp || !g_shm || !g_shell) return 1;
-    if (g_seat) {
-        wl_seat_add_listener(g_seat, &seat_listener, NULL);
-        wl_display_roundtrip(g_dpy);
-    }
 
     compute_ui_scale();
     lv_init();

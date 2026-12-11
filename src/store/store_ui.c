@@ -626,7 +626,7 @@ void store_ui_build(StoreApp *app)
 
     char footer[256];
     snprintf(footer, sizeof(footer),
-             "左右 切换   %s 打开   %s 搜索   %s 刷新   %s 退出   %s 全部更新",
+             "%s 打开   %s 搜索   %s 刷新   %s 退出   %s 全部更新",
              backend_button_confirm_label(&app->backend),
              backend_button_west_label(&app->backend),
              backend_button_north_label(&app->backend),
