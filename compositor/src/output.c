@@ -308,36 +308,54 @@ void taiji_output_init(struct taiji_server *server) {
 	wl_signal_add(&server->backend->events.new_output, &server->new_output);
 }
 
-static char g_backlight_dir[512];
-static int g_backlight_saved = -1;
+#define BACKLIGHT_MAX 8
 
+struct backlight_dev {
+	char dir[512];
+	int saved;
+	bool used_power;
+};
+
+static struct backlight_dev g_backlights[BACKLIGHT_MAX];
+static int g_backlight_count = -1;
+
+/* Enumerate every backlight; do not assume one fixed sysfs path. */
 static bool backlight_probe(void) {
-	if (g_backlight_dir[0] != '\0') {
-		return true;
+	if (g_backlight_count >= 0) {
+		return g_backlight_count > 0;
 	}
+	g_backlight_count = 0;
 	const char *base = getenv("TAIJI_BACKLIGHT_DIR");
 	if (base == NULL || *base == '\0') {
 		base = "/sys/class/backlight";
 	}
 	DIR *dir = opendir(base);
 	if (dir == NULL) {
+		g_backlight_count = -1;
 		return false;
 	}
 	struct dirent *ent;
-	while ((ent = readdir(dir)) != NULL) {
+	while ((ent = readdir(dir)) != NULL && g_backlight_count < BACKLIGHT_MAX) {
 		if (ent->d_name[0] == '.') {
 			continue;
 		}
 		char path[640];
 		snprintf(path, sizeof(path), "%s/%s/brightness", base, ent->d_name);
-		if (access(path, F_OK) == 0) {
-			snprintf(g_backlight_dir, sizeof(g_backlight_dir), "%s/%s",
-				base, ent->d_name);
-			break;
+		if (access(path, F_OK) != 0) {
+			continue;
 		}
+		struct backlight_dev *bl = &g_backlights[g_backlight_count++];
+		snprintf(bl->dir, sizeof(bl->dir), "%s/%s", base, ent->d_name);
+		bl->saved = -1;
+		bl->used_power = false;
 	}
 	closedir(dir);
-	return g_backlight_dir[0] != '\0';
+	if (g_backlight_count == 0) {
+		/* The sysfs node can appear after the session starts; retry. */
+		g_backlight_count = -1;
+		return false;
+	}
+	return true;
 }
 
 static bool write_text(const char *path, const char *text) {
@@ -350,54 +368,59 @@ static bool write_text(const char *path, const char *text) {
 	return n == (ssize_t)strlen(text);
 }
 
-/* Turn the panel backlight off before the (slow) DPMS commit: the screen goes
- * dark immediately even though the CRTC disable takes ~0.5 s.  Prefer
- * bl_power, fall back to brightness=0 where the HAL only exposes brightness. */
+/* Turn every connected panel's backlight off before the (slow) DPMS commit:
+ * the screen goes dark immediately even though the CRTC disable takes ~0.5 s. */
 void taiji_output_backlight_off(void) {
 	if (!backlight_probe()) {
 		return;
 	}
-	char path[640];
-	snprintf(path, sizeof(path), "%s/bl_power", g_backlight_dir);
-	if (write_text(path, "4\n")) {
-		return;
+	for (int i = 0; i < g_backlight_count; i++) {
+		struct backlight_dev *bl = &g_backlights[i];
+		char path[640];
+		snprintf(path, sizeof(path), "%s/bl_power", bl->dir);
+		if (write_text(path, "4\n")) {
+			bl->used_power = true;
+			continue;
+		}
+		snprintf(path, sizeof(path), "%s/brightness", bl->dir);
+		int fd = open(path, O_RDONLY | O_CLOEXEC);
+		if (fd < 0) {
+			continue;
+		}
+		char buf[32] = {0};
+		ssize_t n = read(fd, buf, sizeof(buf) - 1);
+		close(fd);
+		if (n <= 0) {
+			continue;
+		}
+		int value = atoi(buf);
+		if (value > 0) {
+			bl->saved = value;
+			write_text(path, "0\n");
+		}
 	}
-	snprintf(path, sizeof(path), "%s/brightness", g_backlight_dir);
-	int fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0) {
-		return;
-	}
-	char buf[32] = {0};
-	ssize_t n = read(fd, buf, sizeof(buf) - 1);
-	close(fd);
-	if (n <= 0) {
-		return;
-	}
-	int value = atoi(buf);
-	if (value <= 0) {
-		return;
-	}
-	g_backlight_saved = value;
-	write_text(path, "0\n");
 }
 
 void taiji_output_backlight_on(void) {
 	if (!backlight_probe()) {
 		return;
 	}
-	char path[640];
-	snprintf(path, sizeof(path), "%s/bl_power", g_backlight_dir);
-	if (write_text(path, "0\n")) {
-		return;
+	for (int i = 0; i < g_backlight_count; i++) {
+		struct backlight_dev *bl = &g_backlights[i];
+		char path[640];
+		if (bl->used_power) {
+			snprintf(path, sizeof(path), "%s/bl_power", bl->dir);
+			write_text(path, "0\n");
+			bl->used_power = false;
+		}
+		if (bl->saved > 0) {
+			snprintf(path, sizeof(path), "%s/brightness", bl->dir);
+			char buf[32];
+			snprintf(buf, sizeof(buf), "%d\n", bl->saved);
+			write_text(path, buf);
+			bl->saved = -1;
+		}
 	}
-	if (g_backlight_saved < 0) {
-		return;
-	}
-	snprintf(path, sizeof(path), "%s/brightness", g_backlight_dir);
-	char buf[32];
-	snprintf(buf, sizeof(buf), "%d\n", g_backlight_saved);
-	write_text(path, buf);
-	g_backlight_saved = -1;
 }
 
 bool taiji_output_set_power(struct taiji_server *server, bool on,
@@ -408,61 +431,117 @@ bool taiji_output_set_power(struct taiji_server *server, bool on,
 		}
 		return false;
 	}
-	struct taiji_output *out =
-		wl_container_of(server->outputs.next, out, link);
-	struct wlr_output *output = out->wlr_output;
-	if (output == NULL) {
-		if (err != NULL && err_size > 0) {
-			snprintf(err, err_size, "no-output");
-		}
-		return false;
-	}
 
-	/* Idempotent: off/off and on/on are success. */
-	if (output->enabled == on) {
-		return true;
-	}
+	/* Every connected output is handled; "on" only restores outputs this
+	 * interface turned off (power_off), never ones that were already off. */
+	struct taiji_output *turned[16];
+	int turned_count = 0;
+	bool any = false;
+	bool failed = false;
 
-	struct wlr_output_state state;
-	wlr_output_state_init(&state);
+	struct taiji_output *out;
 	if (on) {
-		wlr_output_state_set_enabled(&state, true);
-		struct wlr_output_mode *mode =
-			out->power_mode != NULL ? out->power_mode : output->current_mode;
-		if (mode == NULL) {
-			mode = wlr_output_preferred_mode(output);
+		wl_list_for_each(out, &server->outputs, link) {
+			struct wlr_output *output = out->wlr_output;
+			if (output == NULL || !out->power_off) {
+				continue;
+			}
+			any = true;
+			struct wlr_output_state state;
+			wlr_output_state_init(&state);
+			wlr_output_state_set_enabled(&state, true);
+			struct wlr_output_mode *mode = out->power_mode != NULL ?
+				out->power_mode : output->current_mode;
+			if (mode == NULL) {
+				mode = wlr_output_preferred_mode(output);
+			}
+			if (mode != NULL) {
+				wlr_output_state_set_mode(&state, mode);
+			}
+			if (!wlr_output_commit_state(output, &state)) {
+				wlr_output_state_finish(&state);
+				wlr_log(WLR_ERROR, "taiji: output power on failed (%s)",
+					output->name);
+				failed = true;
+				continue;
+			}
+			wlr_output_state_finish(&state);
+			out->power_off = false;
+			out->power_mode = NULL;
+			taiji_blur_mark_force(server, output);
+			struct wlr_scene_output *scene_output =
+				wlr_scene_get_scene_output(server->scene, output);
+			if (scene_output != NULL) {
+				wlr_damage_ring_add_whole(&scene_output->damage_ring);
+			}
+			wlr_output_schedule_frame(output);
+			wlr_log(WLR_INFO, "taiji: output power on (%s)", output->name);
 		}
-		if (mode != NULL) {
-			wlr_output_state_set_mode(&state, mode);
-		}
-	} else {
-		out->power_mode = output->current_mode;
-		wlr_output_state_set_enabled(&state, false);
-	}
-	if (!wlr_output_commit_state(output, &state)) {
-		wlr_output_state_finish(&state);
-		if (!on) {
+		if (any) {
 			taiji_output_backlight_on();
 		}
-		if (err != NULL && err_size > 0) {
-			snprintf(err, err_size, "commit-failed");
+		if (failed) {
+			if (err != NULL && err_size > 0) {
+				snprintf(err, err_size, "commit-failed");
+			}
+			return false;
 		}
-		wlr_log(WLR_ERROR, "taiji: output power %s failed (%s)",
-			on ? "on" : "off", output->name);
-		return false;
-	}
-	wlr_output_state_finish(&state);
-
-	if (on) {
-		taiji_output_backlight_on();
-		struct wlr_scene_output *scene_output =
-			wlr_scene_get_scene_output(server->scene, output);
-		if (scene_output != NULL) {
-			wlr_damage_ring_add_whole(&scene_output->damage_ring);
+	} else {
+		wl_list_for_each(out, &server->outputs, link) {
+			struct wlr_output *output = out->wlr_output;
+			if (output == NULL || out->power_off || !output->enabled) {
+				continue;
+			}
+			any = true;
+			out->power_mode = output->current_mode;
+			struct wlr_output_state state;
+			wlr_output_state_init(&state);
+			wlr_output_state_set_enabled(&state, false);
+			if (!wlr_output_commit_state(output, &state)) {
+				wlr_output_state_finish(&state);
+				out->power_mode = NULL;
+				wlr_log(WLR_ERROR, "taiji: output power off failed (%s)",
+					output->name);
+				failed = true;
+				continue;
+			}
+			wlr_output_state_finish(&state);
+			out->power_off = true;
+			if (turned_count < (int)(sizeof(turned) / sizeof(turned[0]))) {
+				turned[turned_count++] = out;
+			}
+			wlr_log(WLR_INFO, "taiji: output power off (%s)", output->name);
 		}
-		taiji_blur_mark_force(server, output);
+		if (failed) {
+			/* Do not leave the desktop half dark: re-enable what this call
+			 * just disabled and bring the backlight back. */
+			for (int i = 0; i < turned_count; i++) {
+				struct taiji_output *t = turned[i];
+				struct wlr_output *output = t->wlr_output;
+				struct wlr_output_state state;
+				wlr_output_state_init(&state);
+				wlr_output_state_set_enabled(&state, true);
+				struct wlr_output_mode *mode = t->power_mode != NULL ?
+					t->power_mode : output->current_mode;
+				if (mode == NULL) {
+					mode = wlr_output_preferred_mode(output);
+				}
+				if (mode != NULL) {
+					wlr_output_state_set_mode(&state, mode);
+				}
+				if (wlr_output_commit_state(output, &state)) {
+					t->power_off = false;
+					t->power_mode = NULL;
+				}
+				wlr_output_state_finish(&state);
+			}
+			taiji_output_backlight_on();
+			if (err != NULL && err_size > 0) {
+				snprintf(err, err_size, "commit-failed");
+			}
+			return false;
+		}
 	}
-	wlr_log(WLR_INFO, "taiji: output power %s (%s)",
-		on ? "on" : "off", output->name);
+	(void)any;
 	return true;
 }

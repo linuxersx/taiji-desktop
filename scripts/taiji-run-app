@@ -141,7 +141,16 @@ fi
 printf '[taiji] workspace=%s\n' "$WS" >> "$LOG_FILE"
 printf '[taiji] %s\n' "$CMD" >> "$LOG_FILE"
 
-setsid sh -c "$CMD" >> "$LOG_FILE" 2>&1 < /dev/null &
+# A foreground game/video is a legitimate "do not idle yet" case.  Hold an
+# idle-only delay inhibitor for its lifetime; it never blocks suspend and the
+# kernel/logind sleep path stays available.  Background apps do not inhibit.
+if [ "$BACKGROUND" = "0" ] && command -v systemd-inhibit >/dev/null 2>&1; then
+    setsid systemd-inhibit --what=idle --mode=delay \
+        --who=Taiji --why="应用运行中：$NAME" \
+        sh -c "$CMD" >> "$LOG_FILE" 2>&1 < /dev/null &
+else
+    setsid sh -c "$CMD" >> "$LOG_FILE" 2>&1 < /dev/null &
+fi
 PID=$!
 PGID=$PID
 FULLSCREEN_PID=""

@@ -25,7 +25,6 @@ export LIBSEAT_BACKEND="${LIBSEAT_BACKEND:-logind}"
 COMP_PID=""
 LOOP_PID=""
 HOTKEY_PID=""
-INHIBIT_PID=""
 
 log() { printf '[%s] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo --:--:--)" "$*" >>"$LOG"; }
 
@@ -34,7 +33,6 @@ cleanup() {
     log "shutdown requested"
     [ -n "$LOOP_PID" ] && kill -TERM "-$LOOP_PID" 2>/dev/null || true
     [ -n "$HOTKEY_PID" ] && kill -TERM "$HOTKEY_PID" 2>/dev/null || true
-    [ -n "$INHIBIT_PID" ] && kill -TERM "$INHIBIT_PID" 2>/dev/null || true
     [ -n "$COMP_PID" ] && kill -TERM "$COMP_PID" 2>/dev/null || true
     sleep 1
     [ -n "$LOOP_PID" ] && kill -KILL "-$LOOP_PID" 2>/dev/null || true
@@ -81,15 +79,6 @@ start_session() {
         log "hotkeyd pid=$HOTKEY_PID"
     fi
 }
-
-# Keep the kiosk awake: no idle suspend/lock while the session is up.
-if command -v systemd-inhibit >/dev/null 2>&1; then
-    systemd-inhibit --what=idle:sleep:handle-lid-switch \
-        --who=Taiji --why="Taiji kiosk" --mode=block sleep infinity \
-        >/dev/null 2>&1 &
-    INHIBIT_PID=$!
-    log "sleep inhibitor pid=$INHIBIT_PID"
-fi
 
 log "supervisor start runtime=$RUNTIME"
 RETRIES=0

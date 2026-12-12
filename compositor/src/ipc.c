@@ -530,19 +530,19 @@ void taiji_ipc_finish_output_power(struct taiji_server *server, bool ok,
 	close(client);
 
 	if (on) {
-		/* Resume the normal frame path and repaint everything. */
+		/* Resume the normal frame path and repaint every output. */
 		server->output_power_pause = false;
-		if (!wl_list_empty(&server->outputs)) {
-			struct taiji_output *out =
-				wl_container_of(server->outputs.next, out, link);
+		struct taiji_output *out;
+		wl_list_for_each(out, &server->outputs, link) {
+			if (out->wlr_output == NULL) {
+				continue;
+			}
 			struct wlr_scene_output *scene_output =
 				wlr_scene_get_scene_output(server->scene, out->wlr_output);
 			if (scene_output != NULL) {
 				wlr_damage_ring_add_whole(&scene_output->damage_ring);
 			}
-			if (out->wlr_output != NULL) {
-				wlr_output_schedule_frame(out->wlr_output);
-			}
+			wlr_output_schedule_frame(out->wlr_output);
 		}
 	}
 }

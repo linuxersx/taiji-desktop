@@ -1,5 +1,10 @@
 #include <stdlib.h>
 
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include <linux/input.h>
+
 #include <linux/input-event-codes.h>
 #include <wayland-server-core.h>
 #include <wlr/types/wlr_data_device.h>
@@ -448,39 +453,94 @@ static void server_cursor_frame(struct wl_listener *listener, void *data) {
  * logical layout is the panel rotated by the output transform, so the mapping
  * must follow the current transform; a fixed 270-degree mapping made every
  * tap miss after a rotation. */
+/* Read the digitizer's raw X/Y range from its evdev node.  The device name is
+ * matched because wlroots does not expose the absinfo through wlr_touch; the
+ * result is cached per name (one touchscreen per handheld). */
+static bool touch_abs_range(const char *name, int *rx, int *ry) {
+	static char cached_name[128];
+	static int cached_rx;
+	static int cached_ry;
+	if (name == NULL || *name == '\0') {
+		return false;
+	}
+	if (strcmp(cached_name, name) == 0 && cached_rx > 0 && cached_ry > 0) {
+		* rx = cached_rx;
+		*ry = cached_ry;
+		return true;
+	}
+	for (int i = 0; i < 64; i++) {
+		char path[64];
+		snprintf(path, sizeof(path), "/dev/input/event%d", i);
+		int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+		if (fd < 0) {
+			continue;
+		}
+		char nm[256] = {0};
+		int n = ioctl(fd, EVIOCGNAME(sizeof(nm) - 1), nm);
+		if (n <= 0 || strcmp(nm, name) != 0) {
+			close(fd);
+			continue;
+		}
+		struct input_absinfo ax, ay;
+		bool ok = ioctl(fd, EVIOCGABS(ABS_X), &ax) == 0 &&
+			ioctl(fd, EVIOCGABS(ABS_Y), &ay) == 0 &&
+			ax.maximum > 0 && ay.maximum > 0;
+		close(fd);
+		if (!ok) {
+			return false;
+		}
+		snprintf(cached_name, sizeof(cached_name), "%s", name);
+		cached_rx = ax.maximum;
+		cached_ry = ay.maximum;
+		* rx = cached_rx;
+		*ry = cached_ry;
+		return true;
+	}
+	return false;
+}
+
+/* The digitizer's raw grid may or may not be aligned with the panel's native
+ * buffer.  When the two orientations agree (the normal case: both portrait or
+ * both landscape), the logical layout is the panel rotated by the output
+ * transform, so map the raw axes through that transform.  When they differ the
+ * digitizer is mounted 90 degrees relative to the panel and the required flip
+ * is panel-specific, so leave the raw mapping alone. */
 static void touch_map_coords(struct taiji_server *server,
 		struct wlr_touch *touch, double *x, double *y) {
 	const char *name = touch != NULL ? touch->base.name : NULL;
-	if (name == NULL || strstr(name, "Sitronix") == NULL) {
+	int rx = 0, ry = 0;
+	if (!touch_abs_range(name, &rx, &ry) || rx == ry) {
 		return;
 	}
-	int transform = WL_OUTPUT_TRANSFORM_270;
+	struct wlr_output *output = NULL;
 	if (server != NULL && !wl_list_empty(&server->outputs)) {
 		struct taiji_output *out =
 			wl_container_of(server->outputs.next, out, link);
-		if (out->wlr_output != NULL) {
-			transform = out->wlr_output->transform;
-		}
+		output = out->wlr_output;
 	}
-	double u = *x, v = *y;
-	switch (transform) {
-	case WL_OUTPUT_TRANSFORM_NORMAL:
-		*x = u;
-		*y = v;
-		break;
-	case WL_OUTPUT_TRANSFORM_90:
-		*x = 1.0 - v;
-		*y = u;
-		break;
-	case WL_OUTPUT_TRANSFORM_180:
-		*x = 1.0 - u;
-		*y = 1.0 - v;
-		break;
-	case WL_OUTPUT_TRANSFORM_270:
-	default:
-		*x = v;
-		*y = 1.0 - u;
-		break;
+	if (output == NULL) {
+		return;
+	}
+	bool raw_portrait = ry > rx;
+	bool panel_portrait = output->current_mode != NULL ?
+		output->current_mode->height > output->current_mode->width :
+		output->height > output->width;
+	if (raw_portrait != panel_portrait) {
+		return;
+	}
+	/* One 90-degree CCW step per transform quarter: no per-rotation table. */
+	int steps = 0;
+	switch (output->transform) {
+	case WL_OUTPUT_TRANSFORM_90: steps = 1; break;
+	case WL_OUTPUT_TRANSFORM_180: steps = 2; break;
+	case WL_OUTPUT_TRANSFORM_270: steps = 3; break;
+	default: steps = 0; break;
+	}
+	for (int i = 0; i < steps; i++) {
+		double nx = 1.0 - *y;
+		double ny = *x;
+		*x = nx;
+		*y = ny;
 	}
 }
 

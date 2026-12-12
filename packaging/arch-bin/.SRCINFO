@@ -1,7 +1,7 @@
 pkgbase = taiji-bin
 	pkgdesc = Taiji retro game library, app launcher and kiosk frontend (prebuilt aarch64)
 	pkgver = 1.0.0
-	pkgrel = 140
+	pkgrel = 141
 	install = taiji-bin.install
 	arch = aarch64
 	license = GPL-3.0-or-later
@@ -71,6 +71,6 @@ pkgbase = taiji-bin
 	backup = etc/sddm.conf.d/taiji.conf
 	backup = etc/sddm.conf.d/10-armdeck-autologin.conf
 	source = taiji-1.0.0-aarch64.tar.gz
-	sha256sums = aa47b3409fb6db04329163795d15c20382f933e060d31dc4d114b0158b6f5477
+	sha256sums = f4bb7c596fa5228575b612864e8737a1d885749798ae16ab6052859c33b4f5cb
 
 pkgname = taiji-bin
