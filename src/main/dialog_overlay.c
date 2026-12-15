@@ -767,17 +767,15 @@ static void fit_panel(void)
     lv_obj_set_style_bg_opa(g_panel, 62, 0);
     int title_h = lv_font_get_line_height(g_font_title);
     int sub_h = lv_font_get_line_height(g_font_small);
+    bool hint_shown = g_hint &&
+                      !lv_obj_has_flag(g_hint, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_pos(g_title, SC(22), SC(12));
     lv_obj_set_size(g_title, g_w - SC(44), title_h);
     lv_obj_set_pos(g_hint, SC(22), SC(12) + title_h + SC(6));
     lv_obj_set_size(g_hint, g_w - SC(44), sub_h);
-    int foot_h = lv_font_get_line_height(g_font_small);
-    lv_obj_set_pos(g_foot, SC(22), g_h - foot_h - SC(12));
-    lv_obj_set_size(g_foot, g_w - SC(44), foot_h);
-    int top = SC(12) + title_h + SC(6) + sub_h + SC(12);
-    bool foot_shown = g_foot &&
-                      !lv_obj_has_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
-    int bottom = foot_shown ? foot_h + SC(16) : SC(12);
+    if (g_foot) lv_obj_add_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
+    int top = SC(12) + title_h + (hint_shown ? SC(6) + sub_h : 0) + SC(12);
+    int bottom = SC(12);
     int content_h = g_h - top - bottom;
     if (content_h < SC(60)) content_h = SC(60);
     if (g_image) {
@@ -867,8 +865,9 @@ static void apply_state(char *msg)
                 break;
             }
             if (lab && strcmp(lab, "@hint") == 0) {
-                if (val) lv_label_set_text(g_foot, val);
-                foot_set = true;
+                /* Bottom key hints are intentionally ignored: the main UI's
+                 * footer pill already carries the button legend. */
+                foot_set = false;
                 break;
             }
             if (lab && strcmp(lab, "@input") == 0) {
@@ -913,38 +912,26 @@ static void apply_state(char *msg)
     restyle_rows();
     if (title) {
         lv_label_set_text(g_title, title);
-        /* The app editor already shows the key legend under its title.  Its
-         * bottom line repeated the same buttons; hide it and let the row
-         * list use the freed height. */
-        bool app_editor = strcmp(title, "应用设置") == 0;
         bool power = strcmp(title, "电源菜单") == 0;
         g_power = power;
         if (g_title) {
             if (power) lv_obj_add_flag(g_title, LV_OBJ_FLAG_HIDDEN);
             else lv_obj_remove_flag(g_title, LV_OBJ_FLAG_HIDDEN);
         }
+        /* No key legend inside the sheet: the app's footer pill carries the
+         * button hints.  The line under the title is only a body/subtitle. */
         if (g_hint) {
-            if (power) lv_obj_add_flag(g_hint, LV_OBJ_FLAG_HIDDEN);
-            else lv_obj_remove_flag(g_hint, LV_OBJ_FLAG_HIDDEN);
+            const char *ht = lv_label_get_text(g_hint);
+            bool has_body = hint_set && ht && ht[0];
+            if (power || !has_body) {
+                lv_obj_add_flag(g_hint, LV_OBJ_FLAG_HIDDEN);
+                if (!power && !hint_set) lv_label_set_text(g_hint, "");
+            } else {
+                lv_obj_remove_flag(g_hint, LV_OBJ_FLAG_HIDDEN);
+            }
         }
-        if (g_foot) {
-            if (app_editor || power) lv_obj_add_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
-            else lv_obj_remove_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
-        }
-        /* The key legend belongs to exactly one line per dialog: the editor
-         * keeps it under the title (its footer is hidden), every other sheet
-         * uses the footer and the top line only carries a body/subtitle. */
-        if (g_hint && !hint_set)
-            lv_label_set_text(g_hint, app_editor ? "A 编辑 / B 取消" : "");
-        if (!foot_set) {
-            if (strcmp(title, "电源菜单") == 0)
-                lv_label_set_text(g_foot, "A 确认 / B 关闭");
-            else if (strcmp(title, "操作帮助") == 0 ||
-                     strcmp(title, "文本编辑器") == 0)
-                lv_label_set_text(g_foot, "A / B 关闭");
-            else
-                lv_label_set_text(g_foot, "A 编辑 / B 保存");
-        }
+        if (g_foot) lv_obj_add_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
+        (void)foot_set;
     }
     if (g_input_box) {
         if (g_has_input) lv_obj_remove_flag(g_input_box, LV_OBJ_FLAG_HIDDEN);

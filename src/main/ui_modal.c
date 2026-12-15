@@ -198,9 +198,8 @@ static void list_dlg_send(App *app)
     for (int i = 0; i < g_list_dlg.n && used < 32000; i++)
         used += (size_t)snprintf(msg + used, 32768 - used, "\x1f%s\x1e%s",
                                  g_list_dlg.labels[i], g_list_dlg.values[i]);
-    if (g_list_dlg.footer[0] && used < 32000)
-        used += (size_t)snprintf(msg + used, 32768 - used,
-                                 "\x1f@hint\x1e%s", g_list_dlg.footer);
+    /* Key hints live in the main UI's footer pill; dialogs no longer draw
+     * their own bottom hint line (it duplicated / conflicted with it). */
     dialog_overlay_send(msg);
     free(msg);
 }
@@ -449,7 +448,7 @@ void ui_build_modal_search(App *app)
             snprintf(in, sizeof(in), "输入游戏名称...");
         dialog_publish_form(app, "搜索游戏", "在所有平台中按名称查找",
                             in, NULL, labs, vals, rn, search_hint,
-                            0.52f, 0.74f);
+                            0.58f, 0.82f);
     }
     ui_label(panel, search_hint, FONT_XS, PAL.text3, 30, 474, 700, 20);
     if (app->search_focus >= 0 && app->search_focus < app->ui.modal_list_count &&
@@ -585,7 +584,7 @@ void ui_build_modal_detail(App *app)
         };
         dialog_publish_rich(app, DLG_SEL_NONE, g->name, meta_line,
                             NULL, NULL, img, desc_text,
-                            dlabs, dvals, 4, detail_hint, 0.52f, 0.80f);
+                            dlabs, dvals, 4, detail_hint, 0.60f, 0.86f);
         free(img);
     }
 }
@@ -683,7 +682,7 @@ void ui_build_modal_text(App *app)
         }
         if (!in[0]) snprintf(in, sizeof(in), "输入内容...");
         dialog_publish_form(app, app->modal_title, app->modal_hint, in, NULL,
-                            NULL, NULL, 0, text_hint, 0.50f, 0.44f);
+                            NULL, NULL, 0, text_hint, 0.54f, 0.52f);
     }
 }
 
@@ -731,7 +730,7 @@ void ui_build_modal_confirm(App *app)
                    "{A} 确认 / {B} 取消");
     ui_label_center(panel, confirm_hint, FONT_XS, PAL.text3, 0, 254, 600, 20);
     const char *cl[2] = {"确认", "取消"};
-    dialog_publish_list(app, app->modal_title, DLG_SEL_CONFIRM, 0.36f, 0.46f,
+    dialog_publish_list(app, app->modal_title, DLG_SEL_CONFIRM, 0.50f, 0.56f,
                         cl, NULL, 2, app->modal_body,
                         "A 确认 / B 取消");
 }
@@ -869,7 +868,7 @@ void ui_build_modal_choice(App *app)
      * points past the end; clamp before indexing options[]. */
     if (app->choice_focus < 0) app->choice_focus = 0;
     if (app->choice_focus >= n) app->choice_focus = n - 1;
-    dialog_publish_list(app, app->modal_title, DLG_SEL_CHOICE, 0.44f, 0.70f,
+    dialog_publish_list(app, app->modal_title, DLG_SEL_CHOICE, 0.58f, 0.88f,
                         (const char *const *)opts, NULL, n, NULL,
                         "A 确认 / B 取消");
 
@@ -1106,7 +1105,7 @@ static void menu_click_cb(lv_event_t *e)
     MenuAction acts[20];
     int n = 0;
     app_menu_labels(app, labels, acts, &n);
-    dialog_publish_list(app, "工具菜单", DLG_SEL_MENU, 0.42f, 0.74f,
+    dialog_publish_list(app, "工具菜单", DLG_SEL_MENU, 0.52f, 0.84f,
                         (const char *const *)labels, NULL, n, NULL,
                         "A 确认 / B 关闭");
     if (ctx->index >= 0 && ctx->index < n) app_run_menu_action(app, acts[ctx->index]);
@@ -1147,7 +1146,7 @@ static void ui_build_modal_menu_info(App *app)
     ui_button_hint(app, hint, sizeof(hint), "{A} / {B} / Esc 关闭");
     ui_label_center(panel, hint, FONT_XS, PAL.text3, 0, h - 34, 560, 20);
     dialog_publish_rows(app, DLG_SEL_NONE, "文件属性", NULL,
-                        keys, vals, n, hint, 0.44f, 0.54f);
+                        keys, vals, n, hint, 0.52f, 0.64f);
 }
 
 static int g_menu_scroll_y;
@@ -1303,7 +1302,7 @@ void ui_build_modal_roots(App *app)
         for (int i = 0; i < rn; i++) rlabs[i] = app->config.roots[i];
         dialog_publish_rows(app, DLG_SEL_ROOTS, "游戏目录",
                             "太极会扫描这些目录下的平台子文件夹",
-                            rlabs, NULL, rn, roots_hint, 0.50f, 0.68f);
+                            rlabs, NULL, rn, roots_hint, 0.56f, 0.78f);
     }
 }
 
@@ -1367,7 +1366,7 @@ void ui_build_modal_mapping(App *app)
                             "依次按下手柄上要绑定的按键。Esc 取消。",
                             ml, (const char *const *)mv, 4,
                             "捕获后会自动保存并启用自定义映射 / Esc 取消",
-                            0.44f, 0.60f);
+                            0.52f, 0.66f);
     }
     (void)panel_title;
 }
@@ -1416,7 +1415,7 @@ void ui_build_modal_help(App *app)
             hl[i] = hk[i];
             hv[i] = rows[i].d;
         }
-        dialog_publish_list(app, "操作帮助", DLG_SEL_NONE, 0.52f, 0.76f,
+        dialog_publish_list(app, "操作帮助", DLG_SEL_NONE, 0.60f, 0.84f,
                             hl, hv, hn, "手柄按键 / 键盘按键",
                             "A / B / Esc 关闭");
     }
@@ -1494,7 +1493,7 @@ void ui_build_modal_editor_help(App *app)
             el[i] = ek[i];
             ev[i] = rows[i].desc;
         }
-        dialog_publish_list(app, "文本编辑器", DLG_SEL_NONE, 0.46f, 0.64f,
+        dialog_publish_list(app, "文本编辑器", DLG_SEL_NONE, 0.54f, 0.72f,
                             el, ev, en, "手柄按键 / 键盘按键",
                             "A / B 关闭");
     }
@@ -1607,7 +1606,7 @@ void ui_build_modal_smb_share(App *app)
         snprintf(sbody, sizeof(sbody), "%s  ·  %s", sh->name, sh->path);
         dialog_publish_rows(app, DLG_SEL_SMB,
                             is_new ? "共享文件夹" : "共享设置", sbody,
-                            sl, sv, 2, hintbuf, 0.46f, 0.50f);
+                            sl, sv, 2, hintbuf, 0.54f, 0.60f);
     }
 }
 
@@ -1730,7 +1729,7 @@ void ui_build_modal_scan(App *app)
              40, 146, 380, 20);
     dialog_publish_form(app, "正在扫描游戏库...", "识别平台、封面与游戏资料",
                         NULL, "文件较多时可能需要几秒", NULL, NULL, 0,
-                        NULL, 0.34f, 0.40f);
+                        NULL, 0.38f, 0.44f);
     (void)app;
 }
 
@@ -1852,7 +1851,7 @@ void ui_build_modal_oobe_date(App *app)
         dialog_publish_rows(app, DLG_SEL_DATE, tr("设置日期与时间"),
                             tr("左右选择要修改的部分，上下调整数值；应用后会关闭自动时间同步。"),
                             dl, (const char *const *)dv, 5, hint,
-                            0.44f, 0.64f);
+                            0.52f, 0.70f);
     }
 }
 
