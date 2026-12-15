@@ -45,6 +45,12 @@ typedef struct {
 #define MTP_HELPER "/usr/libexec/armdeck-usb-mtp"
 #define MTP_FLAG   "/etc/armdeck-usb-mtp.enabled"
 #define MTP_MODE   "/etc/armdeck-usb-mtp.mode"
+/* Same truth the helper's `status` reports: the flag file only records the
+ * requested state and can be left set when adbd fails to bring the function
+ * up; the gadget's ffs.mtp link is what the USB host actually sees. */
+#define MTP_UDC_DIR  "/sys/class/udc"
+#define MTP_GADGET   "/sys/kernel/config/usb_gadget/armdeck"
+#define MTP_LINK     MTP_GADGET "/configs/c.1/ffs.mtp"
 
 static void files_mtp_apply(App *app, int focus);
 
@@ -55,6 +61,14 @@ static bool mtp_supported(void)
 
 static bool mtp_enabled(void)
 {
+    struct stat st;
+    /* Mirror armdeck-usb-mtp's `status`: when the USB gadget exists at all,
+     * the ffs.mtp link is the real state the host sees.  The flag file is
+     * only the requested state and can stay set after a failed bind (or be
+     * cleared while the link is still live). */
+    if (stat(MTP_UDC_DIR, &st) == 0 && S_ISDIR(st.st_mode) &&
+        stat(MTP_GADGET, &st) == 0 && S_ISDIR(st.st_mode))
+        return lstat(MTP_LINK, &st) == 0;
     return access(MTP_FLAG, F_OK) == 0;
 }
 
