@@ -4,6 +4,13 @@
 #include "layout.h"
 
 bool g_embedded_page = false;
+
+/* The outer display/layout size, captured outside embedded page builds.  The
+ * About page runs inside ui_embed_panel(), which temporarily shrinks
+ * app->backend.width and app->layout to the slot it is being drawn into;
+ * using those values there reported the panel size instead of the screen. */
+static int g_real_display_w, g_real_display_h;
+static int g_real_layout_w, g_real_layout_h;
 static bool g_layout_skip_fonts = false;
 static bool g_embed_compact = false;
 bool ui_embedded_compact(void) { return g_embed_compact; }
@@ -743,6 +750,16 @@ void ui_set_base_scale(float scale)
     g_base_y = scale;
 }
 float ui_get_base_scale(void) { return g_base_x; }
+void ui_real_display_size(int *w, int *h)
+{
+    if (w) *w = g_real_display_w;
+    if (h) *h = g_real_display_h;
+}
+void ui_real_layout_size(int *w, int *h)
+{
+    if (w) *w = g_real_layout_w;
+    if (h) *h = g_real_layout_h;
+}
 float ui_draw_scale(void) { return g_sx; }
 int ui_scale_y(int v) { return syv(v); }
 int ui_text_width(const char *text, size_t len, const lv_font_t *font,
@@ -794,6 +811,12 @@ void ui_layout_update(App *app)
     if (h < 120) h = 120;
     g_base_x = (float)phys_w / (float)w;
     g_base_y = (float)phys_h / (float)h;
+    if (!g_embedded_page) {
+        g_real_display_w = phys_w;
+        g_real_display_h = phys_h;
+        g_real_layout_w = w;
+        g_real_layout_h = h;
+    }
     L->w = w;
     L->h = h;
     L->pad = ui_clamp(ui_min(w, h) * 5 / 100, 10, 72);

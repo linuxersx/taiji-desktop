@@ -213,6 +213,17 @@ static void settings_sysinfo_text(App *app, char *out, size_t out_size)
 #ifndef TAIJI_VERSION
 #define TAIJI_VERSION "1.0.0"
 #endif
+    int disp_w = 0, disp_h = 0, lay_w = 0, lay_h = 0;
+    ui_real_display_size(&disp_w, &disp_h);
+    ui_real_layout_size(&lay_w, &lay_h);
+    if (disp_w <= 0 || disp_h <= 0) {
+        disp_w = app->backend.width;
+        disp_h = app->backend.height;
+    }
+    if (lay_w <= 0 || lay_h <= 0) {
+        lay_w = app->layout.w;
+        lay_h = app->layout.h;
+    }
     snprintf(out, out_size,
              "太极 / Taiji " TAIJI_VERSION "\n"
              "许可证：GPL-3.0-or-later\n"
@@ -229,8 +240,7 @@ static void settings_sysinfo_text(App *app, char *out, size_t out_size)
              "内核：%s %s\n",
              osname, model,
              u.nodename[0] ? u.nodename : "未知",
-             app->backend.width, app->backend.height,
-             app->layout.w, app->layout.h,
+             disp_w, disp_h, lay_w, lay_h,
              app->renderer_name[0] ? app->renderer_name : "自动",
              session,
              mem_used, mem_all, root_used, root_total, sd_line,

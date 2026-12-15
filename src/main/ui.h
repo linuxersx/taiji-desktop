@@ -30,6 +30,10 @@ typedef struct {
 } UiLayout;
 
 void ui_layout_update(struct App *app);
+/* Outer display / virtual layout size (safe to call while building an
+ * embedded page, where app->backend.width and app->layout are the slot). */
+void ui_real_display_size(int *w, int *h);
+void ui_real_layout_size(int *w, int *h);
 int ui_clamp(int v, int lo, int hi);
 int ui_min(int a, int b);
 int ui_scale_x(int v);
