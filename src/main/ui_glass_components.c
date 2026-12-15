@@ -386,8 +386,15 @@ void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
     }
 
     if (c->primary_key && c->primary_key[0] && c->primary_text) {
-        int pw = (int)((float)h * 3.02f);
         int ph = (int)((float)h * 0.70f);
+        int ks = (int)((float)ph * 0.667f);
+        int gap = (int)((float)ph * 0.18f);
+        int tw = ui_text_width(c->primary_text, 0, FONT_MD, 1);
+        int group = ks + gap + tw;
+        /* Shrink the pill to just wrap the badge + text, with even padding. */
+        int padx = (int)((float)ph * 0.36f);
+        int pw = group + padx * 2;
+        if (pw < ph) pw = ph;
         if (pw > w / 2) pw = w / 2;
         int px0 = w - pw - (int)(h * 0.28f + 0.5f);
         int py0 = (h - ph) / 2;
@@ -395,10 +402,6 @@ void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
          * buttons (instead of the old flat translucent surface). */
         lv_obj_t *pill = backdrop_liquid(bar, px0, py0, pw, ph, ph / 2, false);
         if (pill) {
-            int ks = (int)((float)ph * 0.667f);
-            int gap = (int)((float)ph * 0.18f);
-            int tw = ui_text_width(c->primary_text, 0, FONT_MD, 1);
-            int group = ks + gap + tw;
             int gx = (pw - group) / 2;
             if (gx < 4) gx = 4;
             int lw = pw - (gx + ks + gap) - gx;
