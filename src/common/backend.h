@@ -35,6 +35,10 @@ typedef enum {
 
 typedef struct Backend Backend;
 typedef void (*BackendInputCb)(void *userdata, InputAction action, const char *text);
+/* Called at the start of every backend_present(), before the frame is drawn.
+ * Lets the UI refresh presenter-composited glass quads for frames presented
+ * from event handlers (navigation, page switches) as well as the main loop. */
+typedef void (*BackendPrePresentCb)(void *userdata);
 
 struct Backend {
     SDL_Window *window;
@@ -77,6 +81,8 @@ struct Backend {
 
     BackendInputCb input_cb;
     void *input_userdata;
+    BackendPrePresentCb pre_present_cb;
+    void *pre_present_userdata;
 
     uint32_t last_frame_ms;
 };
@@ -84,6 +90,7 @@ struct Backend {
 bool backend_init(Backend *b, int width, int height, BackendInputCb cb, void *userdata);
 void backend_poll(Backend *b);
 void backend_present(Backend *b);
+void backend_set_pre_present(Backend *b, BackendPrePresentCb cb, void *userdata);
 /* Force the next present to upload and redraw the entire overlay.  Used on
  * screen switches so no stale pixels from the previous page can survive. */
 void backend_request_full_redraw(Backend *b);

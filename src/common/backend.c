@@ -1118,10 +1118,22 @@ void backend_clear_frame(Backend *b)
     backend_request_full_redraw(b);
 }
 
+void backend_set_pre_present(Backend *b, BackendPrePresentCb cb, void *userdata)
+{
+    if (!b) return;
+    b->pre_present_cb = cb;
+    b->pre_present_userdata = userdata;
+}
+
 void backend_present(Backend *b)
 {
     if (!b) return;
     if (!b->framebuffer || b->width <= 0 || b->height <= 0) return;
+    /* Presenter glass quads are consumed once per frame by the presenter.
+     * Any present outside the main loop (navigation/paging immediate
+     * presents) must push the current quad list again, otherwise that frame
+     * is drawn with no glass and the panels blink out. */
+    if (b->pre_present_cb) b->pre_present_cb(b->pre_present_userdata);
 
     /* Always commit one frame per loop iteration. Sparse commits make the
      * 120 Hz compositor schedule frames badly on this panel (the UI visibly

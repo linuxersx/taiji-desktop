@@ -8022,6 +8022,12 @@ static void tgd_cycle_cb(lv_timer_t *t)
     app_set_app_category(app, "game");
 }
 
+static void app_pre_present(void *userdata)
+{
+    (void)userdata;
+    backdrop_push_glass();
+}
+
 void app_run(App *app)
 {
     if (!backend_init(&app->backend, 1280, 720, on_backend_input, app)) {
@@ -8041,6 +8047,7 @@ void app_run(App *app)
             return;
         }
     }
+    backend_set_pre_present(&app->backend, app_pre_present, app);
 
     system_status_poll(&app->sys);
     system_volume_poll(&app->sysvol);
