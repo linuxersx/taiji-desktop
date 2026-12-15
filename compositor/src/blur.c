@@ -259,7 +259,8 @@ static const char *glass_vs =
 static const char *glass_fs =
 	"precision highp float;\n"
 	"varying vec2 v_uv;\n"
-	"uniform sampler2D u_tex;\n"
+	"uniform sampler2D u_sharp;\n"
+	"uniform sampler2D u_blur;\n"
 	"uniform vec2 u_size;\n"
 	"uniform vec4 u_card;\n"
 	"uniform float u_radius;\n"
@@ -268,88 +269,108 @@ static const char *glass_fs =
 	"uniform float u_tint_amt;\n"
 	"uniform float u_rim;\n"
 	"float sdRound(vec2 p, vec2 b, float r) {\n"
-	"  vec2 q = abs(p) - b + r;\n"
+	"  vec2 q = abs(p) - b + vec2(r);\n"
 	"  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;\n"
 	"}\n"
-	"vec3 tap(vec2 uv) {\n"
-	"  return texture2D(u_tex, clamp(uv, vec2(0.0005), vec2(0.9995))).rgb;\n"
+	"vec3 sharpAt(vec2 uv) {\n"
+	"  return texture2D(u_sharp, clamp(uv, vec2(0.0005), vec2(0.9995))).rgb;\n"
 	"}\n"
-	"float squircle_h(float x) {\n"
-	"  x = clamp(x, 0.0, 1.0);\n"
-	"  return pow(1.0 - pow(1.0 - x, 4.0), 0.25);\n"
+	"vec3 blurAt(vec2 uv) {\n"
+	"  return texture2D(u_blur, clamp(uv, vec2(0.0005), vec2(0.9995))).rgb;\n"
 	"}\n"
-	"/* Snell (air n=1 -> glass n=1.5) deflection through the bezel profile,\n"
-	" * normalised so the outer edge is 1.0. */\n"
-	"float lens_profile(float t) {\n"
-	"  float e = 0.001;\n"
-	"  float slope = (squircle_h(t + e) - squircle_h(t - e)) / (2.0 * e);\n"
-	"  float th1 = atan(slope);\n"
-	"  float th2 = asin(clamp((1.0 / 1.5) * sin(th1), -1.0, 1.0));\n"
-	"  return tan(th1 - th2) / 1.10;\n"
-	"}\n"
-	"vec3 frost(vec2 uv, float radius) {\n"
-	"  vec2 px = vec2(1.0) / u_size;\n"
-	"  vec3 acc = tap(uv) * 0.36;\n"
-	"  float wsum = 0.36;\n"
-	"  for (int i = 0; i < 8; i++) {\n"
-	"    float a = float(i) * 0.7853982;\n"
-	"    vec2 dir = vec2(cos(a), sin(a));\n"
-	"    acc += tap(uv + dir * px * radius * 0.5) * 0.08;\n"
-	"    acc += tap(uv + dir * px * radius) * 0.04;\n"
-	"    wsum += 0.12;\n"
-	"  }\n"
-	"  return acc / wsum;\n"
+	"vec3 sharpDisp(vec2 uv, vec2 off, float disp) {\n"
+	"  vec3 c;\n"
+	"  c.r = sharpAt(uv + off * (1.0 + disp)).r;\n"
+	"  c.g = sharpAt(uv + off).g;\n"
+	"  c.b = sharpAt(uv + off * (1.0 - disp)).b;\n"
+	"  return c;\n"
 	"}\n"
 	"void main() {\n"
 	"  vec2 pc = v_uv * u_size;\n"
 	"  vec2 p = pc - (u_card.xy + u_card.zw * 0.5);\n"
 	"  vec2 b = u_card.zw * 0.5 - 1.0;\n"
-	"  float d = -sdRound(p, b, u_radius);\n"
-	"  float alpha = smoothstep(-1.2, 1.2, d);\n"
-	"  float e = 1.5;\n"
-	"  float dx = -sdRound(p + vec2(e, 0.0), b, u_radius) +\n"
-	"             sdRound(p - vec2(e, 0.0), b, u_radius);\n"
-	"  float dy = -sdRound(p + vec2(0.0, e), b, u_radius) +\n"
-	"             sdRound(p - vec2(0.0, e), b, u_radius);\n"
-	"  vec2 n = normalize(vec2(-dx, -dy) + vec2(1e-5));\n"
-	"  float bezel = max(10.0, 14.0 * u_scale);\n"
-	"  float depth = max(d, 0.0);\n"
-	"  vec2 uvpx = 1.0 / u_size;\n"
-	"  float mag = 0.0;\n"
-	"  if (depth < bezel) mag = lens_profile(depth / bezel);\n"
-	"  vec2 disp = n * mag * (18.0 * u_scale) * uvpx;\n"
-	"  /* Whole-pane lens: a gentle magnification around the card centre so\n"
-	"   * the background visibly shifts inside the glass, not just at the rim. */\n"
-	"  vec2 card_uv = (u_card.xy + u_card.zw * 0.5) / u_size;\n"
-	"  vec2 body = card_uv + (v_uv - card_uv) * 0.94;\n"
-	"  vec3 col = frost(body + disp, max(6.0, 10.0 * u_scale));\n"
-	"  col = mix(col, u_tint, u_tint_amt * 0.35);\n"
-	"  float lit = max(dot(n, normalize(vec2(-0.65, -0.75))), 0.0);\n"
-	"  float rim = smoothstep(bezel / u_scale, 0.0, depth / u_scale);\n"
-	"  col *= 1.0 - 0.05 * rim * (1.0 - lit);\n"
-	"  float dpx = max(d, 0.0) / u_scale;\n"
-	"  float band = smoothstep(0.0, 0.8, dpx) *\n"
-	"               (1.0 - smoothstep(0.8, 2.8, dpx));\n"
-	"  float edge_line = 1.0 - smoothstep(0.0, 1.4, abs(dpx - 1.0));\n"
-	"  float fres = pow(1.0 - smoothstep(0.0, 3.0, dpx), 2.0);\n"
-	"  col += vec3(1.0) * band * (0.35 + 0.45 * lit) * u_rim;\n"
-	"  col += vec3(1.0) * edge_line * (0.30 + 0.35 * lit) * u_rim;\n"
-	"  col += vec3(0.86, 0.94, 1.0) * fres * 0.32 * u_rim;\n"
-	"  vec2 hq = (p - vec2(-0.20 * u_size.x, 0.28 * u_size.y)) /\n"
-	"            vec2(0.44 * u_size.x, 0.22 * u_size.y);\n"
-	"  float hl = exp(-dot(hq, hq) * 1.6);\n"
-	"  col += vec3(1.0) * hl * 0.06;\n"
-	"  float sheen = smoothstep(0.45, 0.98, v_uv.y);\n"
-	"  col += vec3(1.0) * sheen * 0.045;\n"
-	"  col = max(col, 0.0);\n"
+	"  float r = min(u_radius, min(b.x, b.y));\n"
+	"  float sd = sdRound(p, b, r);\n"
+	"  float d = -sd;\n"
+	"  float aa = max(1.0, u_scale);\n"
+	"  float alpha = smoothstep(-aa, aa, d);\n"
 	"  if (d < 0.0) {\n"
-	"    float ds = sdRound(p + vec2(0.0, 5.0 * u_scale), b, u_radius);\n"
+	"    float ds = sdRound(p + vec2(0.0, 5.0 * u_scale), b, r);\n"
 	"    float a = 0.12 * (1.0 - smoothstep(-18.0 * u_scale, 0.0, ds));\n"
 	"    if (a <= 0.002) discard;\n"
 	"    gl_FragColor = vec4(0.0, 0.0, 0.0, a);\n"
 	"    return;\n"
 	"  }\n"
+	"  float e = 1.5;\n"
+	"  vec2 g = vec2(sdRound(p + vec2(e, 0.0), b, r) -\n"
+	"                sdRound(p - vec2(e, 0.0), b, r),\n"
+	"                sdRound(p + vec2(0.0, e), b, r) -\n"
+	"                sdRound(p - vec2(0.0, e), b, r));\n"
+	"  float gl = length(g);\n"
+	"  vec2 n = gl > 1e-5 ? g / gl : vec2(0.0);\n"
+	"  float depth = max(d, 0.0);\n"
+	"  float edge = max(12.0, 18.0 * u_scale);\n"
+	"  float refract = edge * 0.85;\n"
+	"  float t = clamp(1.0 - depth / edge, 0.0, 1.0);\n"
+	"  float profile = 1.0 - sqrt(max(1.0 - t * t, 0.0));\n"
+	"  vec2 off = -n * refract * profile;\n"
+	"  vec2 off_uv = off / u_size;\n"
+	"  vec3 col = blurAt(v_uv + off_uv);\n"
+	"  float rimW = clamp(1.0 - depth / max(edge * 1.6, 1.0), 0.0, 1.0) *\n"
+	"               0.55 * u_rim;\n"
+	"  if (rimW > 0.01) {\n"
+	"    vec3 sharp = sharpDisp(v_uv, off_uv, 0.25);\n"
+	"    col = mix(col, sharp, rimW);\n"
+	"  }\n"
+	"  float hl = u_rim;\n"
+	"  float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
+	"  col = mix(vec3(luma), col, 1.0 + 0.18 * hl) * (1.0 + 0.04 * hl);\n"
+	"  col = mix(col, u_tint, u_tint_amt * 0.35);\n"
+	"  vec2 lightDir = normalize(vec2(-0.65, -0.75));\n"
+	"  float lit = clamp(dot(n, lightDir), 0.0, 1.0);\n"
+	"  float back = clamp(dot(n, -lightDir), 0.0, 1.0);\n"
+	"  float rimLine = 1.0 - smoothstep(0.0, 1.6 * u_scale, depth);\n"
+	"  float glow = clamp(1.0 - depth / max(edge * 1.6, 1.0), 0.0, 1.0);\n"
+	"  col += hl * rimLine * (0.22 + 0.78 * lit + 0.35 * back);\n"
+	"  col += hl * glow * glow * lit * 0.16;\n"
+	"  float sheen = clamp(1.0 - (pc.y - u_card.y) / max(u_card.w, 1.0), 0.0, 1.0);\n"
+	"  col += hl * 0.045 * sheen * sheen;\n"
+	"  float bot = clamp(n.y, 0.0, 1.0);\n"
+	"  col *= 1.0 - (0.06 + 0.12 * bot) *\n"
+	"         (1.0 - smoothstep(0.0, 2.0 * u_scale, depth));\n"
+	"  float band = smoothstep(0.0, edge * 0.5, depth) *\n"
+	"               (1.0 - smoothstep(edge * 0.5, edge * 1.3, depth));\n"
+	"  float cl = dot(clamp(col, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));\n"
+	"  float shadeWeight = 0.025 * (1.0 - smoothstep(0.50, 0.88, cl)) *\n"
+	"                      (1.0 - 0.75 * min(u_tint_amt * 4.0, 1.0));\n"
+	"  col *= 1.0 - shadeWeight * band * (1.0 - lit);\n"
+	"  col = clamp(col, 0.0, 1.0);\n"
 	"  gl_FragColor = vec4(col * alpha, alpha);\n"
+	"}\n";
+
+/* Separable Gaussian blur on the GPU: the sharp capture is uploaded once and
+ * blurred into a half-pair of textures; the material samples the sharp copy
+ * for the refracted rim and the blurred copy for the frosted body. */
+static const char *blur_fs =
+	"precision highp float;\n"
+	"varying vec2 v_uv;\n"
+	"uniform sampler2D u_tex;\n"
+	"uniform vec2 u_step;\n"
+	"void main() {\n"
+	"  vec3 c = texture2D(u_tex, v_uv).rgb * 0.161;\n"
+	"  c += (texture2D(u_tex, v_uv + u_step).rgb +\n"
+	"        texture2D(u_tex, v_uv - u_step).rgb) * 0.149;\n"
+	"  c += (texture2D(u_tex, v_uv + u_step * 2.0).rgb +\n"
+	"        texture2D(u_tex, v_uv - u_step * 2.0).rgb) * 0.117;\n"
+	"  c += (texture2D(u_tex, v_uv + u_step * 3.0).rgb +\n"
+	"        texture2D(u_tex, v_uv - u_step * 3.0).rgb) * 0.078;\n"
+	"  c += (texture2D(u_tex, v_uv + u_step * 4.0).rgb +\n"
+	"        texture2D(u_tex, v_uv - u_step * 4.0).rgb) * 0.045;\n"
+	"  c += (texture2D(u_tex, v_uv + u_step * 5.0).rgb +\n"
+	"        texture2D(u_tex, v_uv - u_step * 5.0).rgb) * 0.022;\n"
+	"  c += (texture2D(u_tex, v_uv + u_step * 6.0).rgb +\n"
+	"        texture2D(u_tex, v_uv - u_step * 6.0).rgb) * 0.009;\n"
+	"  gl_FragColor = vec4(c, 1.0);\n"
 	"}\n";
 
 struct glass_gpu {
@@ -358,13 +379,18 @@ struct glass_gpu {
 	EGLDisplay dpy;
 	EGLContext ctx;
 	GLuint prog;
+	GLuint blur_prog;
 	GLuint src_tex;
+	GLuint blur_a_tex;
+	GLuint blur_b_tex;
 	GLuint out_tex;
 	GLuint fbo;
 	int src_w, src_h;
+	int blur_w, blur_h;
 	int out_w, out_h;
 	GLint loc_size, loc_card, loc_radius, loc_scale, loc_tint, loc_tint_amt;
-	GLint loc_rim;
+	GLint loc_rim, loc_sharp, loc_blur;
+	GLint loc_blur_tex, loc_blur_step;
 };
 
 static struct glass_gpu g_gpu;
@@ -489,8 +515,6 @@ void taiji_blur_gpu_init(struct taiji_server *server) {
 	glAttachShader(g_gpu.prog, fs);
 	glBindAttribLocation(g_gpu.prog, 0, "a_pos");
 	glLinkProgram(g_gpu.prog);
-	glDeleteShader(vs);
-	glDeleteShader(fs);
 	GLint linked = 0;
 	glGetProgramiv(g_gpu.prog, GL_LINK_STATUS, &linked);
 	if (!linked) {
@@ -499,6 +523,32 @@ void taiji_blur_gpu_init(struct taiji_server *server) {
 		wlr_log(WLR_ERROR, "glass shader link: %s", log);
 		glDeleteProgram(g_gpu.prog);
 		g_gpu.prog = 0;
+		glDeleteShader(vs);
+		glDeleteShader(fs);
+		return;
+	}
+	GLuint bfs = compile_shader(GL_FRAGMENT_SHADER, blur_fs);
+	if (bfs == 0) {
+		glDeleteShader(vs);
+		glDeleteShader(fs);
+		return;
+	}
+	g_gpu.blur_prog = glCreateProgram();
+	glAttachShader(g_gpu.blur_prog, vs);
+	glAttachShader(g_gpu.blur_prog, bfs);
+	glBindAttribLocation(g_gpu.blur_prog, 0, "a_pos");
+	glLinkProgram(g_gpu.blur_prog);
+	GLint blink = 0;
+	glGetProgramiv(g_gpu.blur_prog, GL_LINK_STATUS, &blink);
+	glDeleteShader(vs);
+	glDeleteShader(fs);
+	glDeleteShader(bfs);
+	if (!blink) {
+		char log[2048] = {0};
+		glGetProgramInfoLog(g_gpu.blur_prog, sizeof(log), NULL, log);
+		wlr_log(WLR_ERROR, "glass blur shader link: %s", log);
+		glDeleteProgram(g_gpu.blur_prog);
+		g_gpu.blur_prog = 0;
 		return;
 	}
 	g_gpu.loc_size = glGetUniformLocation(g_gpu.prog, "u_size");
@@ -508,11 +558,17 @@ void taiji_blur_gpu_init(struct taiji_server *server) {
 	g_gpu.loc_tint = glGetUniformLocation(g_gpu.prog, "u_tint");
 	g_gpu.loc_tint_amt = glGetUniformLocation(g_gpu.prog, "u_tint_amt");
 	g_gpu.loc_rim = glGetUniformLocation(g_gpu.prog, "u_rim");
+	g_gpu.loc_sharp = glGetUniformLocation(g_gpu.prog, "u_sharp");
+	g_gpu.loc_blur = glGetUniformLocation(g_gpu.prog, "u_blur");
+	g_gpu.loc_blur_tex = glGetUniformLocation(g_gpu.blur_prog, "u_tex");
+	g_gpu.loc_blur_step = glGetUniformLocation(g_gpu.blur_prog, "u_step");
 	glGenTextures(1, &g_gpu.src_tex);
+	glGenTextures(1, &g_gpu.blur_a_tex);
+	glGenTextures(1, &g_gpu.blur_b_tex);
 	glGenTextures(1, &g_gpu.out_tex);
 	glGenFramebuffers(1, &g_gpu.fbo);
 	g_gpu.ready = true;
-	wlr_log(WLR_INFO, "osd glass: GPU liquid-glass material ready");
+	wlr_log(WLR_INFO, "osd glass: GPU liquid-glass material v2 ready");
 }
 
 /* Separable box blur over an upright RGBA8 image.  The material shader samples
@@ -668,6 +724,16 @@ static bool upright_capture(const uint32_t *src, int src_w, int src_h,
 	return true;
 }
 
+static void gpu_tex_alloc(GLuint tex, int uw, int uh) {
+	glBindTexture(GL_TEXTURE_2D, tex);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, uw, uh, 0, GL_RGBA,
+		GL_UNSIGNED_BYTE, NULL);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
 static struct taiji_blur_buffer *glass_gpu_render(uint8_t *rgba, int uw, int uh,
 		int card_x, int card_y, int card_w, int card_h,
 		float scale, int radius_logical, float luma, float rim) {
@@ -695,13 +761,7 @@ static struct taiji_blur_buffer *glass_gpu_render(uint8_t *rgba, int uw, int uh,
 	glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
 
 	if (g_gpu.src_w != uw || g_gpu.src_h != uh) {
-		glBindTexture(GL_TEXTURE_2D, g_gpu.src_tex);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, uw, uh, 0, GL_RGBA,
-			GL_UNSIGNED_BYTE, NULL);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		gpu_tex_alloc(g_gpu.src_tex, uw, uh);
 		g_gpu.src_w = uw;
 		g_gpu.src_h = uh;
 	}
@@ -709,39 +769,77 @@ static struct taiji_blur_buffer *glass_gpu_render(uint8_t *rgba, int uw, int uh,
 	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, uw, uh, GL_RGBA,
 		GL_UNSIGNED_BYTE, rgba);
 
+	if (g_gpu.blur_w != uw || g_gpu.blur_h != uh) {
+		gpu_tex_alloc(g_gpu.blur_a_tex, uw, uh);
+		gpu_tex_alloc(g_gpu.blur_b_tex, uw, uh);
+		g_gpu.blur_w = uw;
+		g_gpu.blur_h = uh;
+	}
 	if (g_gpu.out_w != uw || g_gpu.out_h != uh) {
-		glBindTexture(GL_TEXTURE_2D, g_gpu.out_tex);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, uw, uh, 0, GL_RGBA,
-			GL_UNSIGNED_BYTE, NULL);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		glBindFramebuffer(GL_FRAMEBUFFER, g_gpu.fbo);
-		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-			GL_TEXTURE_2D, g_gpu.out_tex, 0);
-		GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-		if (status != GL_FRAMEBUFFER_COMPLETE) {
-			wlr_log(WLR_ERROR, "osd glass: FBO incomplete 0x%x", status);
-			glBindFramebuffer(GL_FRAMEBUFFER, prev_fbo);
-			glBindTexture(GL_TEXTURE_2D, prev_tex);
-			glUseProgram(prev_prog);
-			glViewport(prev_viewport[0], prev_viewport[1],
-				prev_viewport[2], prev_viewport[3]);
-			return NULL;
-		}
+		gpu_tex_alloc(g_gpu.out_tex, uw, uh);
 		g_gpu.out_w = uw;
 		g_gpu.out_h = uh;
 	}
 
+	static const GLfloat verts[] = {
+		-1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f,
+	};
 	glBindFramebuffer(GL_FRAMEBUFFER, g_gpu.fbo);
 	glViewport(0, 0, uw, uh);
 	glDisable(GL_BLEND);
 	glDisable(GL_SCISSOR_TEST);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, verts);
+	glEnableVertexAttribArray(0);
+
+	/* GPU-only blur: horizontal pass then vertical pass into a texture. */
+	float blur_px = BLUR_LOGICAL_RADIUS * scale;
+	if (blur_px < 2.0f) blur_px = 2.0f;
+	if (blur_px > 24.0f) blur_px = 24.0f;
+	float bstep = blur_px * 0.25f;
+	if (bstep < 1.0f) bstep = 1.0f;
+	glUseProgram(g_gpu.blur_prog);
+	glActiveTexture(GL_TEXTURE0);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+		GL_TEXTURE_2D, g_gpu.blur_a_tex, 0);
+	glBindTexture(GL_TEXTURE_2D, g_gpu.src_tex);
+	glUniform1i(g_gpu.loc_blur_tex, 0);
+	glUniform2f(g_gpu.loc_blur_step, bstep / (float)uw, 0.0f);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+		GL_TEXTURE_2D, g_gpu.blur_b_tex, 0);
+	glBindTexture(GL_TEXTURE_2D, g_gpu.blur_a_tex);
+	glUniform2f(g_gpu.loc_blur_step, 0.0f, bstep / (float)uh);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+		GL_TEXTURE_2D, g_gpu.out_tex, 0);
+	GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+	if (status != GL_FRAMEBUFFER_COMPLETE) {
+		wlr_log(WLR_ERROR, "osd glass: FBO incomplete 0x%x", status);
+		glDisableVertexAttribArray(0);
+		glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+		glUseProgram((GLuint)prev_prog);
+		glActiveTexture(GL_TEXTURE1);
+		glBindTexture(GL_TEXTURE_2D, 0);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+		glActiveTexture((GLenum)prev_active);
+		glViewport(prev_viewport[0], prev_viewport[1],
+			prev_viewport[2], prev_viewport[3]);
+		if (prev_blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+		if (prev_scissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
+		return NULL;
+	}
 	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 	glClear(GL_COLOR_BUFFER_BIT);
 	glUseProgram(g_gpu.prog);
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, g_gpu.src_tex);
-	glUniform1i(glGetUniformLocation(g_gpu.prog, "u_tex"), 0);
+	glUniform1i(g_gpu.loc_sharp, 0);
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, g_gpu.blur_b_tex);
+	glUniform1i(g_gpu.loc_blur, 1);
+	glActiveTexture(GL_TEXTURE0);
 	glUniform2f(g_gpu.loc_size, (float)uw, (float)uh);
 	if (g_gpu.loc_card >= 0)
 		glUniform4f(g_gpu.loc_card, (float)card_x, (float)card_y,
@@ -763,31 +861,34 @@ static struct taiji_blur_buffer *glass_gpu_render(uint8_t *rgba, int uw, int uh,
 	glUniform3f(g_gpu.loc_tint, tr, tg, tb);
 	glUniform1f(g_gpu.loc_tint_amt, 0.05f);
 	if (g_gpu.loc_rim >= 0) glUniform1f(g_gpu.loc_rim, rim);
-
-	static const GLfloat verts[] = {
-		-1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f,
-	};
-	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, verts);
-	glEnableVertexAttribArray(0);
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 	glDisableVertexAttribArray(0);
 
 	struct taiji_blur_buffer *blur = blur_buffer_create(uw, uh,
 		DRM_FORMAT_ABGR8888);
 	if (blur == NULL) {
-		glBindFramebuffer(GL_FRAMEBUFFER, prev_fbo);
-		glBindTexture(GL_TEXTURE_2D, prev_tex);
-		glUseProgram(prev_prog);
+		glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+		glUseProgram((GLuint)prev_prog);
+		glActiveTexture(GL_TEXTURE1);
+		glBindTexture(GL_TEXTURE_2D, 0);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+		glActiveTexture((GLenum)prev_active);
 		glViewport(prev_viewport[0], prev_viewport[1],
 			prev_viewport[2], prev_viewport[3]);
+		if (prev_blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+		if (prev_scissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
 		return NULL;
 	}
 	glReadPixels(0, 0, uw, uh, GL_RGBA, GL_UNSIGNED_BYTE, blur->data);
 
-	glBindFramebuffer(GL_FRAMEBUFFER, prev_fbo);
-	glBindTexture(GL_TEXTURE_2D, prev_tex);
-	glActiveTexture((GLenum)prev_active);
+	glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
 	glUseProgram((GLuint)prev_prog);
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+	glActiveTexture((GLenum)prev_active);
 	glViewport(prev_viewport[0], prev_viewport[1], prev_viewport[2],
 		prev_viewport[3]);
 	if (prev_blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
@@ -1078,15 +1179,8 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 		if (upright_capture(capture, cap_w, cap_h, &cap_box, wlr_output,
 				lx - scene_output->x, ly - scene_output->y, scale, uw, uh,
 				(int)read_format, &rgba, &luma, &upright_err)) {
-			/* The material shader samples the backdrop sparsely for the
-			 * lens/rim and its frost() taps are only a subtle refinement.
-			 * A 2-3 px pre-blur therefore left page text clearly legible
-			 * behind the panel, so the backdrop read as "not blurred".
-			 * Frost it with the same logical radius the CPU path uses;
-			 * the lens can still bend the already-blurred backdrop. */
-			blur_rgba_box(rgba, uw, uh,
-				clamp_int((int)lround(BLUR_LOGICAL_RADIUS * eff_scale),
-					2, 24));
+			/* Both the frosted body and the sharp refracted rim are
+			 * computed on the GPU inside glass_gpu_render(). */
 			int cpx = (int)lround((double)(card_lx - lx) * eff_scale);
 			int cpy = (int)lround((double)(card_ly - ly) * eff_scale);
 			int cpw = (int)lround((double)card_lw * eff_scale);
