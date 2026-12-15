@@ -3353,6 +3353,24 @@ void ui_build_files(App *app)
         return;
     }
 
+    /* The MTP panel replaces the file list entirely (same as the share
+     * connect/manage panels).  Building the toolbar and list underneath made
+     * their text/icons bleed through the translucent glass card. */
+    if (app->files_mtp_panel) {
+        files_build_mtp_panel(app, content_x, L->content_y, content_w,
+                              L->footer_y - L->content_y);
+        if (show_side) {
+            int side_x = 0;
+            int side_y = overlay ? L->content_y + 30 : L->content_y;
+            int side_h = L->footer_y - side_y;
+            if (side_h < 60) side_h = 60;
+            files_build_sidebar(app, side_x, side_y, side_w, side_h, overlay);
+        }
+        ui_footer_pill(app, "MTP", 2, "A 切换", "B 返回", "", "");
+        ui_update_files(app);
+        return;
+    }
+
     int toolbar_y = L->content_y;
     int content_right = content_x + content_w;
     int tbtn = files_tool_size();
@@ -3546,14 +3564,6 @@ void ui_build_files(App *app)
         int side_h = L->footer_y - side_y;
         if (side_h < 60) side_h = 60;
         files_build_sidebar(app, side_x, side_y, side_w, side_h, overlay);
-    }
-
-    if (app->files_mtp_panel) {
-        files_build_mtp_panel(app, content_x, L->content_y, content_w,
-                              L->footer_y - L->content_y);
-        ui_footer_pill(app, "MTP", 2, "A 切换", "B 返回", "", "");
-        ui_update_files(app);
-        return;
     }
 
     if (app->files_on_sidebar) {
