@@ -13,6 +13,7 @@
 #include "ui.h"
 #include "util.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -342,22 +343,129 @@ lv_obj_t *ui_comp_key_badge(lv_obj_t *parent, int x, int y, int d,
     return b;
 }
 
+typedef struct {
+    lv_image_dsc_t top_dsc;
+    lv_image_dsc_t bot_dsc;
+    uint32_t *top_px;
+    uint32_t *bot_px;
+    lv_obj_t *top_img;
+    lv_obj_t *bot_img;
+} BarGlow;
+
+static void bar_glow_delete_cb(lv_event_t *e)
+{
+    BarGlow *g = lv_event_get_user_data(e);
+    if (!g) return;
+    free(g->top_px);
+    free(g->bot_px);
+    free(g);
+}
+
+/* Soft luminous streak: a thin white-hot core hugging the bar edge, a blue
+ * halo bleeding inward/outward, and a horizontal window that is brightest at
+ * the centre and fades to nothing toward the rounded ends. */
+static uint32_t *bar_glow_layer(int gw, int gh, float strength)
+{
+    if (gw < 16 || gh < 8) return NULL;
+    uint32_t *px = calloc((size_t)gw * (size_t)gh, sizeof(uint32_t));
+    if (!px) return NULL;
+    float yc = (float)(gh - 1) * 0.5f;
+    float sx = (float)gw * 0.24f;
+    float sy = (float)gh * 0.22f;
+    if (sy < 4.0f) sy = 4.0f;
+    for (int y = 0; y < gh; y++) {
+        float dy = (float)y - yc;
+        float line_y = expf(-(dy * dy) / (2.0f * 1.35f * 1.35f));
+        float halo_y = expf(-(dy * dy) / (2.0f * sy * sy));
+        for (int x = 0; x < gw; x++) {
+            float dx = (float)x - (float)(gw - 1) * 0.5f;
+            float hx = expf(-(dx * dx) / (2.0f * sx * sx));
+            float u = ((float)(x + 0.5f) / (float)gw) * 2.0f - 1.0f;
+            float win = 1.0f - u * u;
+            if (win <= 0.0f) continue;
+            win *= win;
+            float core = hx * line_y * win * strength * 0.62f;
+            float halo = hx * halo_y * win * strength * 0.38f;
+            float a = core + halo;
+            if (a > 1.0f) a = 1.0f;
+            if (a < 0.004f) continue;
+            float t = core / (core + halo + 1e-6f);
+            float r = 0.26f + (0.92f - 0.26f) * t;
+            float g = 0.58f + (0.97f - 0.58f) * t;
+            uint32_t ai = (uint32_t)(a * 255.0f + 0.5f);
+            uint32_t ri = (uint32_t)(r * 255.0f + 0.5f);
+            uint32_t gi = (uint32_t)(g * 255.0f + 0.5f);
+            px[(size_t)y * (size_t)gw + (size_t)x] =
+                (ai << 24) | (ri << 16) | (gi << 8) | 0xFFu;
+        }
+    }
+    return px;
+}
+
 void ui_comp_bar_glow(lv_obj_t *bar, bool on)
 {
     if (!bar) return;
+    lv_obj_set_style_border_width(bar, 0, 0);
+    lv_obj_set_style_shadow_width(bar, 0, 0);
+    BarGlow *g = lv_obj_get_user_data(bar);
     if (!on) {
-        lv_obj_set_style_border_width(bar, 0, 0);
-        lv_obj_set_style_shadow_width(bar, 0, 0);
+        if (g) {
+            if (g->top_img) lv_obj_add_flag(g->top_img, LV_OBJ_FLAG_HIDDEN);
+            if (g->bot_img) lv_obj_add_flag(g->bot_img, LV_OBJ_FLAG_HIDDEN);
+        }
         return;
     }
-    /* Only the top and bottom edges carry a thin lit white rim (the rounded
-     * end caps stay natural), like the reference action bar. */
-    lv_obj_set_style_border_width(bar, 1, 0);
-    lv_obj_set_style_border_side(bar,
-                                 LV_BORDER_SIDE_TOP | LV_BORDER_SIDE_BOTTOM, 0);
-    lv_obj_set_style_border_color(bar, lv_color_hex(0xE8F5FF), 0);
-    lv_obj_set_style_border_opa(bar, 225, 0);
-    lv_obj_set_style_shadow_width(bar, 0, 0);
+    if (g) {
+        if (g->top_img) lv_obj_remove_flag(g->top_img, LV_OBJ_FLAG_HIDDEN);
+        if (g->bot_img) lv_obj_remove_flag(g->bot_img, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    int w = lv_obj_get_width(bar);
+    int h = lv_obj_get_height(bar);
+    if (w < 120 || h < 20) return;
+    int gw = (int)((float)w * 0.80f);
+    if (gw > w - 80) gw = w - 80;
+    if (gw < 120) return;
+    int gh = (int)((float)h * 0.52f);
+    if (gh < 24) gh = 24;
+    if (gh > 72) gh = 72;
+    g = calloc(1, sizeof(*g));
+    if (!g) return;
+    g->top_px = bar_glow_layer(gw, gh, 1.0f);
+    g->bot_px = bar_glow_layer(gw, gh, 0.85f);
+    if (!g->top_px || !g->bot_px) {
+        free(g->top_px);
+        free(g->bot_px);
+        free(g);
+        return;
+    }
+    lv_obj_add_flag(bar, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    lv_obj_set_user_data(bar, g);
+    lv_obj_add_event_cb(bar, bar_glow_delete_cb, LV_EVENT_DELETE, g);
+    int gx = (w - gw) / 2;
+    g->top_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    g->top_dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+    g->top_dsc.header.w = (uint32_t)gw;
+    g->top_dsc.header.h = (uint32_t)gh;
+    g->top_dsc.header.stride = (uint32_t)(gw * 4);
+    g->top_dsc.data = (const uint8_t *)g->top_px;
+    g->top_dsc.data_size = (uint32_t)((size_t)gw * (size_t)gh * 4u);
+    g->bot_dsc = g->top_dsc;
+    g->bot_dsc.data = (const uint8_t *)g->bot_px;
+
+    g->top_img = lv_image_create(bar);
+    lv_obj_remove_style_all(g->top_img);
+    lv_obj_remove_flag(g->top_img, LV_OBJ_FLAG_CLICKABLE);
+    lv_image_set_src(g->top_img, &g->top_dsc);
+    lv_obj_set_pos(g->top_img, gx, -gh / 2);
+    lv_obj_move_background(g->top_img);
+
+    g->bot_img = lv_image_create(bar);
+    lv_obj_remove_style_all(g->bot_img);
+    lv_obj_remove_flag(g->bot_img, LV_OBJ_FLAG_CLICKABLE);
+    lv_image_set_src(g->bot_img, &g->bot_dsc);
+    lv_obj_set_pos(g->bot_img, gx, h - gh / 2);
+    lv_obj_move_background(g->bot_img);
 }
 
 void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
