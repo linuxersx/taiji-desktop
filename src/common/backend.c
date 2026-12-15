@@ -230,7 +230,10 @@ static int g_trig_dbg_lt = -1, g_trig_dbg_rt = -1;
 #define TRIG_DOWN 18000
 #define TRIG_UP   14000
 #define TRIG_HOLD_MS 90
-#define TRIG_GRACE_MS 400
+/* Some pads take over a second after SDL opens them before the first real
+ * HID report arrives (the initial poll reads 0, then a phantom all-pressed
+ * report); cover that whole window. */
+#define TRIG_GRACE_MS 2500
 static int g_nav_dir;
 static uint32_t g_nav_next;
 static int g_stick_dir;
