@@ -351,6 +351,7 @@ void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
     snprintf(g_key_pad_name, sizeof(g_key_pad_name), "%s",
              c->controller ? c->controller : "");
     lv_obj_update_layout(bar);
+    lv_obj_add_flag(bar, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
     int w = lv_obj_get_width(bar);
     int h = lv_obj_get_height(bar);
     if (w < 120 || h < 20) return;
@@ -360,7 +361,21 @@ void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
     if (bs < 14) bs = 14;
     int bx = (int)(h * 0.28f + 0.5f);
     int by = (h - bs) / 2;
-    ui_comp_pad_badge(bar, bx, by, bs, c->controller);
+    lv_obj_t *badge = ui_comp_pad_badge(bar, bx, by, bs, c->controller);
+    if (badge) {
+        /* Soft glow around the connected-controller badge, tinted by family. */
+        UiPadKind kind = ui_pad_kind(c->controller);
+        uint32_t glow = 0x9FB8D8;
+        if (kind == UI_PAD_PS) glow = 0x3E8BFF;
+        else if (kind == UI_PAD_XBOX) glow = 0x3FCF55;
+        else if (kind == UI_PAD_SWITCH) glow = 0xFF4A52;
+        lv_obj_set_style_shadow_color(badge, lv_color_hex(glow), 0);
+        lv_obj_set_style_shadow_opa(badge, 135, 0);
+        lv_obj_set_style_shadow_width(badge, (int)((float)bs * 0.60f), 0);
+        lv_obj_set_style_shadow_spread(badge, (int)((float)bs * 0.03f), 0);
+        lv_obj_set_style_shadow_offset_x(badge, 0, 0);
+        lv_obj_set_style_shadow_offset_y(badge, 0, 0);
+    }
 
     int gap = (int)(h * 0.20f + 0.5f);
     int lx = bx + bs + gap;
@@ -388,10 +403,12 @@ void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
     if (c->primary_key && c->primary_key[0] && c->primary_text) {
         int ph = (int)((float)h * 0.70f);
         int ks = (int)((float)ph * 0.667f);
-        int gap = (int)((float)ph * 0.18f);
+        int gap1 = (int)((float)ph * 0.14f);
+        int gap2 = (int)((float)ph * 0.16f);
+        int pre_w = ui_text_width("按", 0, FONT_MD, 1);
         int tw = ui_text_width(c->primary_text, 0, FONT_MD, 1);
-        int group = ks + gap + tw;
-        /* Shrink the pill to just wrap the badge + text, with even padding. */
+        int group = pre_w + gap1 + ks + gap2 + tw;
+        /* Shrink the pill to just wrap "按 A 启动", with even padding. */
         int padx = (int)((float)ph * 0.36f);
         int pw = group + padx * 2;
         if (pw < ph) pw = ph;
@@ -404,12 +421,16 @@ void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
         if (pill) {
             int gx = (pw - group) / 2;
             if (gx < 4) gx = 4;
-            int lw = pw - (gx + ks + gap) - gx;
+            int lw = pw - (gx + pre_w + gap1 + ks + gap2) - gx;
             if (lw < 4) lw = 4;
-            /* Centre the badge + label group both ways inside the pill. */
-            ui_comp_key_badge(pill, gx, (ph - ks) / 2, ks, c->primary_key);
+            /* Centre the "按 A 启动" group both ways inside the pill. */
+            phys_label(pill, "按", FONT_MD, PAL.text, gx, 0, pre_w, ph,
+                       LV_TEXT_ALIGN_LEFT);
+            ui_comp_key_badge(pill, gx + pre_w + gap1, (ph - ks) / 2, ks,
+                              c->primary_key);
             phys_label(pill, c->primary_text, FONT_MD, PAL.text,
-                       gx + ks + gap, 0, lw, ph, LV_TEXT_ALIGN_LEFT);
+                       gx + pre_w + gap1 + ks + gap2, 0, lw, ph,
+                       LV_TEXT_ALIGN_LEFT);
         }
     } else if (c->count > 0) {
         char cb[32];

@@ -2203,9 +2203,10 @@ static void build_action_bar(void)
 
     /* Contents come from the shared component so the home bar and the bar on
      * every framed page are byte-for-byte the same layout. */
+    const char *ctrl = backend_controller_name(&g_app->backend);
     UiCompBarContent bc = {
-        .controller = backend_controller_name(&g_app->backend),
-        .left = plat,
+        .controller = ctrl,
+        .left = (ctrl && *ctrl) ? ctrl : plat,
         .title = title,
         .primary_key = backend_button_confirm_label(&g_app->backend),
         .primary_text = "启动",
