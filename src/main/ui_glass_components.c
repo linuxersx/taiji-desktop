@@ -391,17 +391,23 @@ void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
         if (pw > w / 2) pw = w / 2;
         int px0 = w - pw - (int)(h * 0.28f + 0.5f);
         int py0 = (h - ph) / 2;
-        lv_obj_t *pill = phys_obj(bar, px0, py0, pw, ph, ph / 2, PAL.surface);
-        lv_obj_set_style_bg_opa(pill, 90, 0);
-        lv_obj_set_style_border_width(pill, 1, 0);
-        lv_obj_set_style_border_color(pill, lv_color_hex(PAL.border), 0);
-        lv_obj_set_style_border_opa(pill, 110, 0);
-        int ks = (int)((float)ph * 0.667f);
-        int kx = (int)((float)ph * 0.30f);
-        ui_comp_key_badge(pill, kx, (ph - ks) / 2, ks, c->primary_key);
-        phys_label(pill, c->primary_text, FONT_MD, PAL.text,
-                   kx + ks + (int)(ph * 0.18f), 0,
-                   pw - kx - ks - (int)(ph * 0.30f), ph, LV_TEXT_ALIGN_LEFT);
+        /* Same liquid-glass pill material as the sidebar / main-menu
+         * buttons (instead of the old flat translucent surface). */
+        lv_obj_t *pill = backdrop_liquid(bar, px0, py0, pw, ph, ph / 2, false);
+        if (pill) {
+            int ks = (int)((float)ph * 0.667f);
+            int gap = (int)((float)ph * 0.18f);
+            int tw = ui_text_width(c->primary_text, 0, FONT_MD, 1);
+            int group = ks + gap + tw;
+            int gx = (pw - group) / 2;
+            if (gx < 4) gx = 4;
+            int lw = pw - (gx + ks + gap) - gx;
+            if (lw < 4) lw = 4;
+            /* Centre the badge + label group both ways inside the pill. */
+            ui_comp_key_badge(pill, gx, (ph - ks) / 2, ks, c->primary_key);
+            phys_label(pill, c->primary_text, FONT_MD, PAL.text,
+                       gx + ks + gap, 0, lw, ph, LV_TEXT_ALIGN_LEFT);
+        }
     } else if (c->count > 0) {
         char cb[32];
         snprintf(cb, sizeof(cb), "%d 项", c->count);
