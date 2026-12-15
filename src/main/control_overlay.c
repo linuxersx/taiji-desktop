@@ -1441,14 +1441,14 @@ static void build_scx_pane(void)
     add_tap(back, "scxback", -1, -1);
     lv_obj_t *bl = pane_label(back, LV_SYMBOL_LEFT " 返回", g_font_tiny, 0xFFFFFF, 0, 6, 96, 32);
     lv_obj_set_style_text_align(bl, LV_TEXT_ALIGN_CENTER, 0);
-    char scx_title[96];
+    char scx_title[128];
     if (g_scx_pane == 2) {
         const char *sl = (g_scx_pane_sched >= 0 &&
                           g_scx_pane_sched < g_scx_sched_rows_n &&
                           g_scx_sched_rows[g_scx_pane_sched].label[0])
                              ? g_scx_sched_rows[g_scx_pane_sched].label
                              : "调度器";
-        snprintf(scx_title, sizeof(scx_title), "选择模式：%s", sl);
+        snprintf(scx_title, sizeof(scx_title), "%s", sl);
     } else {
         snprintf(scx_title, sizeof(scx_title), "CPU 调度器");
     }
@@ -1527,13 +1527,13 @@ static void build_scx_pane(void)
             pane_label(row, LV_SYMBOL_OK, g_font_tiny, 0x30D158, 12, 14, 26, 30);
             tx = 38;
         }
-        int lw = cw - tx - (r->note[0] ? 170 : 24);
+        int lw = cw - tx - (r->note[0] ? 132 : 24);
         lv_obj_t *lab = pane_label(row, r->label, g_font_small, 0xFFFFFF,
                                    tx, 4, lw, 36);
         lv_label_set_long_mode(lab, LV_LABEL_LONG_DOT);
         if (r->note[0]) {
             lv_obj_t *nv = pane_label(row, r->note, g_font_tiny, 0xDCE6F5,
-                                      cw - 164, 8, 150, 32);
+                                      cw - 128, 8, 116, 32);
             lv_obj_set_style_text_align(nv, LV_TEXT_ALIGN_RIGHT, 0);
             lv_label_set_long_mode(nv, LV_LABEL_LONG_DOT);
         }

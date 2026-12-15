@@ -46,9 +46,9 @@ typedef struct {
 
 static const ScxSchedDef g_scheds[SCX_SCHED_COUNT] = {
     { "default", "默认（EEVDF）", "恢复默认", 0 },
-    { "scx_lavd", "scx_lavd", "推荐", 4 },
-    { "scx_bpfland", "scx_bpfland", "备选", 3 },
-    { "scx_rusty", "scx_rusty", "稳定", 1 },
+    { "scx_lavd", "延迟优先（scx_lavd）", "推荐", 4 },
+    { "scx_bpfland", "均衡调度（scx_bpfland）", "备选", 3 },
+    { "scx_rusty", "多核均衡（scx_rusty）", "稳定", 1 },
 };
 
 /* Modes come from each binary's --help / scx_loader's configured mode args.
@@ -283,7 +283,7 @@ void scx_status_text(App *app, char *status, size_t status_size,
     } else if (strcmp(s->phase, "enabled") == 0) {
         if (s->actual_sched > 0) {
             if (s->actual_mode >= 0 && scx_sched_mode_count(s->actual_sched) > 0)
-                snprintf(status, status_size, "%s（%s）",
+                snprintf(status, status_size, "%s / %s",
                          scx_sched_label(s->actual_sched),
                          scx_mode_label(s->actual_sched, s->actual_mode));
             else
@@ -316,13 +316,13 @@ void scx_status_text(App *app, char *status, size_t status_size,
                s->saved_sched > SCX_SCHED_DEFAULT) {
         snprintf(warn, warn_size,
                  "已回退到默认 EEVDF（%s 未运行，可能被 watchdog 停止或加载失败）",
-                 scx_sched_label(s->saved_sched));
+                 scx_sched_id(s->saved_sched));
     } else if (!s->running && s->kernel_enabled &&
                s->saved_sched > SCX_SCHED_DEFAULT &&
                s->actual_sched >= 0 &&
                s->actual_sched != s->saved_sched) {
         snprintf(warn, warn_size, "当前运行的是 %s，与已保存的选择不一致",
-                 scx_sched_label(s->actual_sched));
+                 scx_sched_id(s->actual_sched));
     } else if (!s->running && s->kernel_enabled &&
                s->saved_sched == SCX_SCHED_DEFAULT) {
         snprintf(warn, warn_size,
