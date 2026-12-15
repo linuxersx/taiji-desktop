@@ -276,6 +276,13 @@ static inline uint32_t pack_a(int a, int r, int g, int b)
     return ((uint32_t)a << 24) | pack(r, g, b);
 }
 
+/* Glass material colour is fixed and neutral: switching the UI theme must
+ * not repaint the glass itself (theme still controls text, accents and
+ * non-glass surfaces). */
+#define GLASS_TINT_COLOR 0x1A1E2Bu
+#define GLASS_TINT_AMT_BAR 0.05f
+#define GLASS_TINT_AMT_DEFAULT 0.08f
+
 /* Neutral frosted slab lift.  The Dock body is a cool grey-blue that sits
  * slightly *lighter* than the wallpaper behind it; tinting toward the dark
  * theme surface made the chrome read as black cut-outs. */
@@ -285,25 +292,24 @@ static void slab_material(int kind, bool liquid, float *amt, uint32_t *color)
     float a;
     if (g_modal_build && kind == GLASS_PANEL) {
         /* Dialog sheet: iOS Control Centre milky body over the frosted page. */
-        *amt = PAL.is_light ? 0.52f : 0.42f;
-        *color = PAL.is_light ? 0xFFFFFFu : 0xE4E9F1u;
+        *amt = 0.42f;
+        *color = 0xE4E9F1u;
         return;
     }
     if (g_modal_build) {
         /* Dialog rows: the body the row style paints over this bake is a
          * milky 72/255; the baked slab itself stays light so both layers
          * together are milky but still let the frost show through. */
-        *amt = PAL.is_light ? 0.62f : 0.48f;
-        *color = PAL.is_light ? 0xFFFFFFu : 0xE6EBF2u;
+        *amt = 0.48f;
+        *color = 0xE6EBF2u;
         return;
     }
     if (kind == GLASS_BAR) a = 0.085f;
     else if (kind == GLASS_PANEL) a = 0.080f;
     else if (kind == GLASS_CARD) a = 0.120f;
     else a = 0.075f;
-    if (PAL.is_light) a *= 0.50f;
     *amt = a;
-    *color = PAL.is_light ? 0xFFFFFFu : 0xB4BAC4u;
+    *color = 0xB4BAC4u;
 }
 
 static inline uint32_t hash_u32(uint32_t x)
@@ -1042,13 +1048,9 @@ void backdrop_push_glass(void)
         g->radius = s->radius;
         g->cx1 = vis.x1; g->cy1 = vis.y1;
         g->cx2 = vis.x2; g->cy2 = vis.y2;
-        uint32_t base = (PAL.surface & 0xFFFFFFu);
-        uint32_t elev = (PAL.elevated & 0xFFFFFFu);
-        uint32_t rr = (((base >> 16) & 0xFF) + ((elev >> 16) & 0xFF)) / 2;
-        uint32_t gg = (((base >> 8) & 0xFF) + ((elev >> 8) & 0xFF)) / 2;
-        uint32_t bb = ((base & 0xFF) + (elev & 0xFF)) / 2;
-        g->tint = (rr << 16) | (gg << 8) | bb;
-        g->tint_amt = s->kind == GLASS_BAR ? 0.05f : 0.08f;
+        g->tint = GLASS_TINT_COLOR;
+        g->tint_amt = s->kind == GLASS_BAR ? GLASS_TINT_AMT_BAR
+                                           : GLASS_TINT_AMT_DEFAULT;
         if (s->modal) {
             /* Dialog glass is body-less: just blur + rim. */
             g->tint_amt = 0.0f;
@@ -1208,13 +1210,9 @@ static void backdrop_live_refresh(void)
          * the GPU chrome used slab_amt=0 while the baked fallback used the
          * Dock-style lift, so live glass read darker and more saturated. */
         slab_material(s->kind, s->liquid, &j->slab_amt, &j->slab_color);
-        /* Cool slab body, matching the baked path's body tint. */
-        j->tint_color = (uint32_t)((((PAL.surface >> 16 & 0xFF) +
-                                     (PAL.elevated >> 16 & 0xFF)) / 2) << 16 |
-                                   (((PAL.surface >> 8 & 0xFF) +
-                                     (PAL.elevated >> 8 & 0xFF)) / 2) << 8 |
-                                   (((PAL.surface & 0xFF) +
-                                     (PAL.elevated & 0xFF)) / 2));
+        /* Cool slab body, matching the presenter's fixed neutral glass tint;
+         * theme changes never recolor the glass. */
+        j->tint_color = GLASS_TINT_COLOR;
         j->liquid = s->liquid;
         j->active = s->active;
         j->is_bar = s->kind == GLASS_BAR;
