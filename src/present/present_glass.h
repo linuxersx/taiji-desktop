@@ -19,6 +19,9 @@ typedef struct {
     int active;          /* accent-tinted selected state */
     int modal;           /* dialog surface (background may be a page capture) */
     int use_page;        /* sample the page capture instead of the wallpaper */
+    int kind;            /* GLASS_* material kind (ui_glass_backdrop.h) */
+    int liquid;          /* pill/dock liquid material */
+    int card;            /* raised card: stronger bevel / rim */
 } PresentGlass;
 
 #ifdef __cplusplus

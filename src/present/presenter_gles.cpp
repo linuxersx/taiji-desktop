@@ -125,93 +125,181 @@ uniform vec3 u_tint;
 uniform float u_tint_amt;
 uniform float u_alpha;
 uniform float u_active;
+uniform float u_edge;      /* width of the refracting rim, logical px */
+uniform float u_refract;   /* max sample displacement, logical px */
+uniform float u_disp;      /* relative per-channel spread of the displacement */
+uniform float u_blur_lod;  /* mip level used for the frosted body */
+uniform float u_highlight; /* 0..1 specular strength */
+uniform float u_sharp_rim; /* 0..1 how much clear backdrop shows in the rim */
 out vec4 o_color;
 
 float sdRound(vec2 p, vec2 b, float r)
 {
-    vec2 q = abs(p) - b + r;
+    vec2 q = abs(p) - b + vec2(r);
     return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}
+
+vec3 wallAt(vec2 px, float lod)
+{
+    vec2 uv = clamp(px / u_screen, vec2(0.001), vec2(0.999));
+    return textureLod(u_wall, uv, lod).bgr;
+}
+
+vec4 pageAt(vec2 px, float lod)
+{
+    vec2 uv = clamp(px / u_screen, vec2(0.001), vec2(0.999));
+    vec2 puv = vec2(uv.x, 1.0 - uv.y);
+    return textureLod(u_page, puv, lod);
+}
+
+/* A few taps at the chosen mip hide the box-filter structure of the mip
+ * chain without any per-pixel blur loop. */
+vec3 wallBlur(vec2 px, float lod)
+{
+    float s = exp2(lod) * 0.75;
+    vec3 c = wallAt(px, lod) * 0.4;
+    c += wallAt(px + vec2(s, 0.0), lod) * 0.15;
+    c += wallAt(px - vec2(s, 0.0), lod) * 0.15;
+    c += wallAt(px + vec2(0.0, s), lod) * 0.15;
+    c += wallAt(px - vec2(0.0, s), lod) * 0.15;
+    return c;
+}
+
+vec4 pageBlur(vec2 px, float lod)
+{
+    float s = exp2(lod) * 0.75;
+    vec4 c = pageAt(px, lod) * 0.4;
+    c += pageAt(px + vec2(s, 0.0), lod) * 0.15;
+    c += pageAt(px - vec2(s, 0.0), lod) * 0.15;
+    c += pageAt(px + vec2(0.0, s), lod) * 0.15;
+    c += pageAt(px - vec2(0.0, s), lod) * 0.15;
+    return c;
+}
+
+vec3 wallSharp(vec2 px, vec2 off, float disp)
+{
+    vec3 c;
+    c.r = wallAt(px + off * (1.0 + disp), 0.0).r;
+    c.g = wallAt(px + off, 0.0).g;
+    c.b = wallAt(px + off * (1.0 - disp), 0.0).b;
+    return c;
+}
+
+vec3 pageSharp(vec2 px, vec2 off, float disp)
+{
+    vec3 c;
+    c.r = pageAt(px + off * (1.0 + disp), 0.0).r;
+    c.g = pageAt(px + off, 0.0).g;
+    c.b = pageAt(px + off * (1.0 - disp), 0.0).b;
+    return c;
+}
+
+vec3 pageDim(vec3 c)
+{
+    float pl = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return mix(vec3(pl), c, 0.80) * 0.80;
 }
 
 void main()
 {
-    vec2 q = v_uv * u_rect.zw;
-    vec2 p = q - u_rect.zw * 0.5;
-    vec2 b = u_rect.zw * 0.5 - 1.0;
-    float d = -sdRound(p, b, u_radius);
-    float a = smoothstep(-0.8, 0.8, d) * u_alpha;
-    if (a <= 0.003) discard;
+    vec2 sz = u_rect.zw;
+    vec2 q = v_uv * sz;
+    vec2 p = q - sz * 0.5;
+    vec2 b = max(sz * 0.5 - vec2(1.0), vec2(1.0));
+    float r = min(u_radius, min(b.x, b.y));
+    float sd = sdRound(p, b, r);
+    float d = -sd;
+    /* Analytic coverage straight from the signed distance: no supersampling
+     * pass and no CPU resolve needed. */
+    float aa = max(length(vec2(dFdx(sd), dFdy(sd))), 1e-3);
+    float cov = clamp(0.5 - sd / aa, 0.0, 1.0);
+    float alpha = cov * u_alpha;
+    if (alpha <= 0.002) discard;
 
-    /* u_rect is top-left origin; the viewport is bottom-left. */
-    vec2 sp = vec2(u_rect.x + q.x, u_rect.y + (u_rect.w - q.y));
-    vec2 uv = clamp(sp / u_screen, vec2(0.001), vec2(0.999));
-    vec3 wall = texture(u_wall, uv).bgr;
-    vec3 col = wall;
-    if (u_dialog > 0.5 && u_modal <= 0.5) {
-        /* Home dialogs: only a touch of blur, no white body. */
-        vec2 bd = 1.5 / u_screen;
-        wall = texture(u_wall, uv).bgr;
-        wall += texture(u_wall, uv + vec2(bd.x, 0.0)).bgr;
-        wall += texture(u_wall, uv - vec2(bd.x, 0.0)).bgr;
-        wall += texture(u_wall, uv + vec2(0.0, bd.y)).bgr;
-        wall += texture(u_wall, uv - vec2(0.0, bd.y)).bgr;
-        col = wall / 5.0;
-    }
+    float depth = max(d, 0.0);
+    /* Outward normal in top-left screen coordinates (y down). */
+    float e = 1.0;
+    vec2 g = vec2(sdRound(p + vec2(e, 0.0), b, r) - sdRound(p - vec2(e, 0.0), b, r),
+                  sdRound(p + vec2(0.0, e), b, r) - sdRound(p - vec2(0.0, e), b, r));
+    float gl = length(g);
+    vec2 n = gl > 1e-5 ? vec2(g.x, -g.y) / gl : vec2(0.0);
+
+    /* Fragment position in top-left screen coordinates. */
+    vec2 qt = vec2(q.x, sz.y - q.y);
+    vec2 px = u_rect.xy + qt;
+
+    /* Circular lens cross-section: max displacement at the rim, zero at the
+     * inner edge of the rim. */
+    float t = clamp(1.0 - depth / max(u_edge, 1.0), 0.0, 1.0);
+    float profile = 1.0 - sqrt(max(1.0 - t * t, 0.0));
+    vec2 off = -n * u_refract * profile;
+
+    vec2 pShift = px + off;
+    vec3 col;
     if (u_modal > 0.5) {
-        /* Captured page backdrop: frost the page content in the shader and
-         * dim it so dialog text stays readable.  Transparent glass holes in
-         * the page texture fall back to the wallpaper. */
-        vec2 puv = vec2(uv.x, 1.0 - uv.y);
-        vec4 pg = texture(u_page, puv);
-        vec2 d = 12.0 / u_screen;
-        vec3 pb = texture(u_page, puv).rgb;
-        pb += texture(u_page, puv + vec2(d.x, 0.0)).rgb;
-        pb += texture(u_page, puv - vec2(d.x, 0.0)).rgb;
-        pb += texture(u_page, puv + vec2(0.0, d.y)).rgb;
-        pb += texture(u_page, puv - vec2(0.0, d.y)).rgb;
-        pb += texture(u_page, puv + d).rgb;
-        pb += texture(u_page, puv - d).rgb;
-        pb += texture(u_page, puv + vec2(d.x, -d.y)).rgb;
-        pb += texture(u_page, puv + vec2(-d.x, d.y)).rgb;
-        pb /= 9.0;
-        float pl = dot(pb, vec3(0.2126, 0.7152, 0.0722));
-        pb = mix(vec3(pl), pb, 0.80);
-        col = mix(wall, pb * 0.80, pg.a);
+        vec4 pg = pageBlur(pShift, u_blur_lod);
+        vec3 wallB = wallBlur(pShift, u_blur_lod);
+        col = mix(wallB, pageDim(pg.rgb), pg.a);
+    } else {
+        col = wallBlur(pShift, u_blur_lod);
     }
-    /* Neutral frosted lift so tiles/pills never read as a black hole over
-     * darker wallpaper areas. */
-    /* Small tiles sit on the darkest part of the wallpaper; lift them more
-     * so the icon backdrop keeps the frosted look instead of reading black. */
-    float small = step(u_rect.z, 180.0);
-    /* Wide, short rectangles are the sidebar pills.  Give them a little more
-     * body so their shape reads clearly over a busy wallpaper. */
-    float pill = step(220.0, u_rect.z) * step(u_rect.w, 150.0);
+
+    /* The rim stays clearer and shows the refracted backdrop with a touch of
+     * chromatic dispersion; the body is the frosted mip sample. */
+    float rimW = clamp(1.0 - depth / max(u_edge * 1.6, 1.0), 0.0, 1.0) * u_sharp_rim;
+    if (rimW > 0.02) {
+        vec3 sharp;
+        if (u_modal > 0.5) {
+            vec3 ws = wallSharp(px, off, u_disp);
+            vec3 ps = pageDim(pageSharp(px, off, u_disp));
+            float pa = pageAt(px, 0.0).a;
+            sharp = mix(ws, ps, pa);
+        } else {
+            sharp = wallSharp(px, off, u_disp);
+        }
+        col = mix(col, sharp, rimW);
+    }
+
+    /* Vibrancy: content under the glass reads a little richer, as on macOS. */
+    float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = mix(vec3(luma), col, 1.0 + 0.22 * u_highlight) * (1.0 + 0.04 * u_highlight);
+
+    /* Neutral frosted lift + theme tint, matching the baked material's body. */
+    float small = step(sz.x, 180.0);
+    float pill = step(220.0, sz.x) * step(sz.y, 150.0);
     if (u_dialog <= 0.5) {
         col = mix(col, vec3(0.58, 0.64, 0.74), 0.10 + 0.10 * small + 0.02 * pill);
         col = mix(col, u_tint, u_tint_amt * (1.0 - 0.40 * small));
     }
     if (u_active > 0.5) col = mix(col, vec3(0.20, 0.62, 0.98), 0.12);
-    /* Visible 1px rim (white top, softer sides) keeps the pill/card shape
-     * readable, which the baked material provided. */
-    float depth = max(d, 0.0);
-    /* Directional glass rim: bright specular top edge, medium sides, no
-     * bright bottom line, plus a dark lower lip and a soft inner top glow.
-     * A uniform outline reads as a flat stroked border, not glass. */
-    float topw = clamp((v_uv.y - 0.52) / 0.48, 0.0, 1.0);
-    float botw = clamp((0.48 - v_uv.y) / 0.48, 0.0, 1.0);
-    float sidew = abs(p.x) / max(b.x, 1.0);
-    float band = 1.0 - smoothstep(0.0, 1.5, abs(depth - 1.5));
-    /* Dark outer contour, stronger at the bottom. */
-    col *= 1.0 - (0.08 + 0.16 * botw) * (1.0 - smoothstep(0.0, 2.2, depth));
-    /* Specular rim: nearly pure white at the top, fading down the sides. */
-    float rim_amt = band * (0.98 * topw + 0.46 * sidew * (1.0 - topw) + 0.10);
-    col = mix(col, vec3(1.0, 1.0, 1.0), min(rim_amt * (1.0 + 0.10 * pill), 1.0));
-    /* Soft top sheen just inside the rim. */
-    float sheen = (1.0 - smoothstep(0.0, 9.0, depth)) * topw * 0.20;
-    col = mix(col, vec3(1.0), sheen);
-    /* Inner bottom shadow gives the pill thickness. */
-    col *= 1.0 - 0.12 * botw * (1.0 - smoothstep(0.0, 9.0, depth));
-    o_color = vec4(col * a, a);
+
+    /* Directional light: crisp specular line along the rim, softer inner
+     * glow facing the light, top sheen, and a subtle dark bevel. */
+    vec2 lightDir = normalize(vec2(-0.6, -0.8));
+    float lit = clamp(dot(n, lightDir), 0.0, 1.0);
+    float back = clamp(dot(n, -lightDir), 0.0, 1.0);
+    float hl = u_highlight;
+    float rimLine = 1.0 - smoothstep(0.0, 1.6, depth);
+    float glow = clamp(1.0 - depth / max(u_edge * 1.6, 1.0), 0.0, 1.0);
+    col += hl * rimLine * (0.22 + 0.78 * lit + 0.35 * back);
+    col += hl * glow * glow * lit * 0.16;
+    float sheen = clamp(1.0 - qt.y / max(sz.y, 1.0), 0.0, 1.0);
+    col += hl * 0.045 * sheen * sheen;
+
+    /* Dark outer contour, stronger along the lower lip, keeps the shape
+     * readable on bright wallpapers. */
+    float bot = clamp(n.y, 0.0, 1.0);
+    col *= 1.0 - (0.06 + 0.12 * bot) * (1.0 - smoothstep(0.0, 2.0, depth));
+
+    /* Bevel shade on dark/clear glass, faded out on light/high-tint panels. */
+    float band = smoothstep(0.0, u_edge * 0.5, depth) *
+                 (1.0 - smoothstep(u_edge * 0.5, u_edge * 1.3, depth));
+    float cl = dot(clamp(col, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));
+    float shadeWeight = 0.025 * (1.0 - smoothstep(0.50, 0.88, cl));
+    col *= 1.0 - shadeWeight * band * (1.0 - lit);
+
+    col = clamp(col, 0.0, 1.0);
+    o_color = vec4(col * alpha, alpha);
 }
 )GLSL";
 
@@ -293,7 +381,26 @@ public:
         }
         if (gvs) glDeleteShader(gvs);
         if (gfs) glDeleteShader(gfs);
-        if (glass_ok_) fprintf(stderr, "[presenter] presenter-side glass enabled\n");
+        if (glass_ok_) {
+            gl_.wall = glGetUniformLocation(glass_prog_, "u_wall");
+            gl_.page = glGetUniformLocation(glass_prog_, "u_page");
+            gl_.modal = glGetUniformLocation(glass_prog_, "u_modal");
+            gl_.dialog = glGetUniformLocation(glass_prog_, "u_dialog");
+            gl_.screen = glGetUniformLocation(glass_prog_, "u_screen");
+            gl_.rect = glGetUniformLocation(glass_prog_, "u_rect");
+            gl_.radius = glGetUniformLocation(glass_prog_, "u_radius");
+            gl_.tint = glGetUniformLocation(glass_prog_, "u_tint");
+            gl_.tint_amt = glGetUniformLocation(glass_prog_, "u_tint_amt");
+            gl_.alpha = glGetUniformLocation(glass_prog_, "u_alpha");
+            gl_.active = glGetUniformLocation(glass_prog_, "u_active");
+            gl_.edge = glGetUniformLocation(glass_prog_, "u_edge");
+            gl_.refract = glGetUniformLocation(glass_prog_, "u_refract");
+            gl_.disp = glGetUniformLocation(glass_prog_, "u_disp");
+            gl_.blur_lod = glGetUniformLocation(glass_prog_, "u_blur_lod");
+            gl_.highlight = glGetUniformLocation(glass_prog_, "u_highlight");
+            gl_.sharp_rim = glGetUniformLocation(glass_prog_, "u_sharp_rim");
+            fprintf(stderr, "[presenter] presenter-side glass enabled (gpu mip/lens v2)\n");
+        }
         const char* renderer = (const char*)glGetString(GL_RENDERER);
         const char* version = (const char*)glGetString(GL_VERSION);
         name_ = std::string("GLES ") + (version ? version : "?") + " / " +
@@ -461,7 +568,8 @@ public:
             if (page_tex_ == 0) {
                 glGenTextures(1, &page_tex_);
                 glBindTexture(GL_TEXTURE_2D, page_tex_);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                                GL_LINEAR_MIPMAP_LINEAR);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -470,8 +578,9 @@ public:
             }
             glBindTexture(GL_TEXTURE_2D, page_tex_);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, page_w_, page_h_, 0,
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, page_w_, page_h_, 0,
                          GL_RGBA, GL_UNSIGNED_BYTE, page_px_);
+            glGenerateMipmap(GL_TEXTURE_2D);
             page_dirty_ = false;
         }
         if (!page_live_ && !page_pass_ && page_tex_ && page_w_ > 0 && prog_) {
@@ -495,7 +604,8 @@ public:
             if (wall_tex_ == 0) {
                 glGenTextures(1, &wall_tex_);
                 glBindTexture(GL_TEXTURE_2D, wall_tex_);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                                GL_LINEAR_MIPMAP_LINEAR);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -503,20 +613,21 @@ public:
             if (wall_dirty_) {
                 glBindTexture(GL_TEXTURE_2D, wall_tex_);
                 glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, wall_w_, wall_h_, 0,
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, wall_w_, wall_h_, 0,
                              GL_RGBA, GL_UNSIGNED_BYTE, wall_px_);
+                /* Blur is the mip chain: build it once on the GPU. */
+                glGenerateMipmap(GL_TEXTURE_2D);
                 wall_dirty_ = false;
             }
             glUseProgram(glass_prog_);
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, wall_tex_);
-            glUniform1i(glGetUniformLocation(glass_prog_, "u_wall"), 0);
+            glUniform1i(gl_.wall, 0);
             glActiveTexture(GL_TEXTURE1);
             glBindTexture(GL_TEXTURE_2D, (page_tex_ && page_w_ > 0) ? page_tex_ : wall_tex_);
-            glUniform1i(glGetUniformLocation(glass_prog_, "u_page"), 1);
+            glUniform1i(gl_.page, 1);
             glActiveTexture(GL_TEXTURE0);
-            glUniform2f(glGetUniformLocation(glass_prog_, "u_screen"),
-                        (float)w_, (float)h_);
+            glUniform2f(gl_.screen, (float)w_, (float)h_);
             glEnable(GL_BLEND);
             glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             glDisable(GL_DEPTH_TEST);
@@ -542,26 +653,56 @@ public:
                 } else {
                     glDisable(GL_SCISSOR_TEST);
                 }
-                glUniform4f(glGetUniformLocation(glass_prog_, "u_rect"),
-                            (float)g->x, (float)g->y,
+                glUniform4f(gl_.rect, (float)g->x, (float)g->y,
                             (float)g->w, (float)g->h);
-                glUniform1f(glGetUniformLocation(glass_prog_, "u_radius"),
-                            (float)g->radius);
+                glUniform1f(gl_.radius, (float)g->radius);
                 uint32_t tc = g->tint & 0xFFFFFFu;
-                glUniform3f(glGetUniformLocation(glass_prog_, "u_tint"),
+                glUniform3f(gl_.tint,
                             (float)((tc >> 16) & 0xFF) / 255.0f,
                             (float)((tc >> 8) & 0xFF) / 255.0f,
                             (float)(tc & 0xFF) / 255.0f);
-                glUniform1f(glGetUniformLocation(glass_prog_, "u_tint_amt"),
-                            g->tint_amt);
-                glUniform1f(glGetUniformLocation(glass_prog_, "u_alpha"),
-                            g->alpha);
-                glUniform1f(glGetUniformLocation(glass_prog_, "u_active"),
-                            g->active ? 1.0f : 0.0f);
-                glUniform1f(glGetUniformLocation(glass_prog_, "u_modal"),
-                            (g->use_page && page_tex_ && page_w_ > 0) ? 1.0f : 0.0f);
-                glUniform1f(glGetUniformLocation(glass_prog_, "u_dialog"),
-                            g->modal ? 1.0f : 0.0f);
+                glUniform1f(gl_.tint_amt, g->tint_amt);
+                glUniform1f(gl_.alpha, g->alpha);
+                glUniform1f(gl_.active, g->active ? 1.0f : 0.0f);
+                bool use_page = g->use_page && page_tex_ && page_w_ > 0;
+                glUniform1f(gl_.modal, use_page ? 1.0f : 0.0f);
+                glUniform1f(gl_.dialog, g->modal ? 1.0f : 0.0f);
+
+                /* Material: Liquid-like frosted body with a clear refracting
+                 * rim, scaled per surface kind. */
+                float minwh = std::min((float)g->w, (float)g->h);
+                float edge, refract, lod, highlight = 0.80f, disp = 0.25f;
+                float sharp_rim = 0.50f;
+                if (g->modal) {
+                    edge = std::min(26.0f, std::max(12.0f, minwh * 0.05f));
+                    refract = edge * 0.65f;
+                    lod = 3.6f;
+                    sharp_rim = 0.35f;
+                } else if (g->kind == 1 /* GLASS_BAR */) {
+                    edge = std::min(24.0f, std::max(10.0f, g->h * 0.20f));
+                    refract = edge * 0.55f;
+                    lod = 3.3f;
+                } else if (g->liquid || g->kind == 2 /* PILL */ ||
+                           g->kind == 3 /* PILL_BAR */) {
+                    edge = std::min(22.0f, std::max(8.0f, g->h * 0.18f));
+                    refract = edge * 0.70f;
+                    lod = 3.0f;
+                    sharp_rim = 0.55f;
+                } else if (g->card) {
+                    edge = std::min(24.0f, std::max(10.0f, minwh * 0.10f));
+                    refract = edge * 0.60f;
+                    lod = 3.45f;
+                } else {
+                    edge = std::min(24.0f, std::max(10.0f, minwh * 0.06f));
+                    refract = edge * 0.55f;
+                    lod = 3.35f;
+                }
+                glUniform1f(gl_.edge, edge);
+                glUniform1f(gl_.refract, refract);
+                glUniform1f(gl_.disp, disp);
+                glUniform1f(gl_.blur_lod, lod);
+                glUniform1f(gl_.highlight, highlight);
+                glUniform1f(gl_.sharp_rim, sharp_rim);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
             }
             glDisable(GL_SCISSOR_TEST);
@@ -630,7 +771,8 @@ public:
             if (!page_tex_) {
                 glGenTextures(1, &page_tex_);
                 glBindTexture(GL_TEXTURE_2D, page_tex_);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                                GL_LINEAR_MIPMAP_LINEAR);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -643,6 +785,7 @@ public:
                 page_h_ = dh;
             }
             glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, dw, dh);
+            glGenerateMipmap(GL_TEXTURE_2D);
         }
         glFlush();
         if (!page_pass_) SDL_GL_SwapWindow(win_);
@@ -674,6 +817,12 @@ private:
     bool has_overlay_ = false;
     float fade_ = 1.0f;
     GLuint glass_prog_ = 0;
+    struct GlassLocs {
+        GLint wall = -1, page = -1, modal = -1, dialog = -1, screen = -1,
+              rect = -1, radius = -1, tint = -1, tint_amt = -1, alpha = -1,
+              active = -1, edge = -1, refract = -1, disp = -1, blur_lod = -1,
+              highlight = -1, sharp_rim = -1;
+    } gl_;
     GLuint page_tex_ = 0;
     uint32_t* page_px_ = nullptr;
     int page_w_ = 0, page_h_ = 0;

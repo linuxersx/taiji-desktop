@@ -1002,8 +1002,12 @@ bool backdrop_presenter_glass_active(void)
 void backdrop_push_glass(void)
 {
     if (!presenter_glass_active()) return;
-    if (g_blur && BW > 0 && BH > 0)
-        present_set_wallpaper(g_blur, BW, BH);
+    /* The glass shader does its own blur/refraction on the GPU from the
+     * sharp wallpaper (mip chain generated on the GPU), so hand it the
+     * unblurred backdrop.  The CPU-blurred copy is only the baked fallback. */
+    const uint32_t *wall_src = g_sharp ? g_sharp : g_blur;
+    if (wall_src && BW > 0 && BH > 0)
+        present_set_wallpaper(wall_src, BW, BH);
 
     PresentGlass q[256];
     int n = 0;
@@ -1053,6 +1057,9 @@ void backdrop_push_glass(void)
         g->active = s->active ? 1 : 0;
         g->modal = s->modal ? 1 : 0;
         g->use_page = s->use_page ? 1 : 0;
+        g->kind = s->kind;
+        g->liquid = s->liquid ? 1 : 0;
+        g->card = s->kind == GLASS_CARD ? 1 : 0;
     }
     /* g_surfaces is prepended (LIFO), so this array is in reverse creation
      * order.  Glass must paint in creation order: the sidebar panel first,

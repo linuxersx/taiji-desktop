@@ -215,6 +215,22 @@ static bool g_btn_prev[NAV_BTN_COUNT];
 static float g_axis_x, g_axis_y;
 static int g_trig_lt, g_trig_rt;
 static bool g_lt_held, g_rt_held;
+/* Trigger axes as buttons.  Some pads (the Odin3's built-in Switch Pro clone
+ * in particular) have no analog trigger axes at all; SDL synthesises them from
+ * the ZL/ZR buttons and the very first report reads them as fully pressed.
+ * That phantom edge used to open the control centre on every start.  An axis
+ * that is already high at connect is marked stuck and cannot emit until it has
+ * been seen released; real presses also have to hold for a few frames. */
+static uint32_t g_lt_down_ms, g_rt_down_ms;
+static bool g_lt_stuck, g_rt_stuck;
+static bool g_trig_grace_pending;
+static bool g_trig_grace_logged;
+static uint32_t g_trig_grace_until;
+static int g_trig_dbg_lt = -1, g_trig_dbg_rt = -1;
+#define TRIG_DOWN 18000
+#define TRIG_UP   14000
+#define TRIG_HOLD_MS 90
+#define TRIG_GRACE_MS 400
 static int g_nav_dir;
 static uint32_t g_nav_next;
 static int g_stick_dir;
@@ -316,8 +332,11 @@ static void open_controller(Backend *b, int index)
                     b->controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
     g_trig_rt = SDL_GameControllerGetAxis(
                     b->controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
-    g_lt_held = g_trig_lt > 18000;
-    g_rt_held = g_trig_rt > 18000;
+    g_lt_held = g_rt_held = false;
+    g_lt_down_ms = g_rt_down_ms = 0;
+    g_lt_stuck = g_rt_stuck = false;
+    g_trig_grace_pending = true;
+    g_trig_grace_logged = false;
     g_nav_dir = 0;
     g_stick_dir = 0;
     g_stick_axis = 0;
@@ -491,20 +510,59 @@ static void process_gamepad(Backend *b)
 {
     uint32_t now = SDL_GetTicks();
 
-    /* Triggers (L2/R2). */
-    if (g_trig_lt > 18000 && !g_lt_held) {
-        taiji_debug_log("trigger LT");
-        emit(b, IN_LT, NULL);
-        g_lt_held = true;
-    } else if (g_trig_lt < 14000) {
-        g_lt_held = false;
+    /* Triggers (L2/R2).  A press must hold for TRIG_HOLD_MS, and an axis that
+     * was already high at connect stays ignored until it is released once. */
+    if (g_trig_lt != g_trig_dbg_lt || g_trig_rt != g_trig_dbg_rt) {
+        g_trig_dbg_lt = g_trig_lt;
+        g_trig_dbg_rt = g_trig_rt;
+        taiji_debug_log("trigger raw lt=%d rt=%d", g_trig_lt, g_trig_rt);
     }
-    if (g_trig_rt > 18000 && !g_rt_held) {
-        taiji_debug_log("trigger RT");
-        emit(b, IN_RT, NULL);
-        g_rt_held = true;
-    } else if (g_trig_rt < 14000) {
-        g_rt_held = false;
+    /* Right after a pad starts reporting, some pads (Odin3's built-in Switch
+     * Pro clone) send an axis state that is already fully pressed and stays
+     * that way.  Watch the first TRIG_GRACE_MS from the first report: an axis
+     * still high when the window ends is latched as stuck and ignored until
+     * it is seen released, so the phantom burst never opens the control
+     * centre while real presses still work after a release. */
+    if (g_trig_grace_pending) {
+        g_trig_grace_pending = false;
+        g_trig_grace_until = now + TRIG_GRACE_MS;
+    }
+    if ((int32_t)(now - g_trig_grace_until) < 0) {
+        g_lt_stuck = g_trig_lt > TRIG_UP;
+        g_rt_stuck = g_trig_rt > TRIG_UP;
+        g_lt_held = g_trig_lt > TRIG_UP;
+        g_rt_held = g_trig_rt > TRIG_UP;
+        g_lt_down_ms = g_rt_down_ms = 0;
+        if ((g_lt_stuck || g_rt_stuck) && !g_trig_grace_logged) {
+            g_trig_grace_logged = true;
+            taiji_debug_log("trigger stuck at connect lt=%d rt=%d",
+                            g_trig_lt, g_trig_rt);
+        }
+    } else {
+        if (g_trig_lt < TRIG_UP) {
+            g_lt_held = false;
+            g_lt_down_ms = 0;
+            if (g_lt_stuck) { g_lt_stuck = false; taiji_debug_log("trigger LT armed"); }
+        } else if (g_trig_lt > TRIG_DOWN && !g_lt_stuck) {
+            if (!g_lt_down_ms) g_lt_down_ms = now ? now : 1;
+            if (!g_lt_held && now - g_lt_down_ms >= TRIG_HOLD_MS) {
+                taiji_debug_log("trigger LT");
+                emit(b, IN_LT, NULL);
+                g_lt_held = true;
+            }
+        }
+        if (g_trig_rt < TRIG_UP) {
+            g_rt_held = false;
+            g_rt_down_ms = 0;
+            if (g_rt_stuck) { g_rt_stuck = false; taiji_debug_log("trigger RT armed"); }
+        } else if (g_trig_rt > TRIG_DOWN && !g_rt_stuck) {
+            if (!g_rt_down_ms) g_rt_down_ms = now ? now : 1;
+            if (!g_rt_held && now - g_rt_down_ms >= TRIG_HOLD_MS) {
+                taiji_debug_log("trigger RT");
+                emit(b, IN_RT, NULL);
+                g_rt_held = true;
+            }
+        }
     }
 
     /* Physical B / Circle (or printed B on a Nintendo pad).  Emit this
