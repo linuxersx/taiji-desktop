@@ -1513,6 +1513,7 @@ static int mode_index_of(const bool modes[3], int mode)
 void app_open_control_center_view(App *app, int view)
 {
     if (app->ui_suspended) return;
+    app->scx.pane = 0;
     app->control_return_status = false;
     app->control_osd = false;
 
@@ -1996,13 +1997,27 @@ void app_control_overlay_update(App *app)
     overlay_field(health_label, sizeof(health_label),
                   app->sys.battery_health_label);
 
+    scx_refresh_status(app);
+    char scx_status[160], scx_warn[256];
+    scx_status_text(app, scx_status, sizeof(scx_status),
+                    scx_warn, sizeof(scx_warn));
+    overlay_field(scx_status, sizeof(scx_status), scx_status);
+    overlay_field(scx_warn, sizeof(scx_warn), scx_warn);
+    int scx_phase_code = 4;
+    if (strcmp(app->scx.phase, "disabled") == 0) scx_phase_code = 0;
+    else if (strcmp(app->scx.phase, "enabling") == 0) scx_phase_code = 1;
+    else if (strcmp(app->scx.phase, "enabled") == 0) scx_phase_code = 2;
+    else if (strcmp(app->scx.phase, "disabling") == 0) scx_phase_code = 3;
+
     char msg[32768];
     size_t off = 0;
     off = overlay_append(msg, sizeof(msg), off,
         "H\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d"
         "\x1f%d\x1f%d\x1f%s\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d"
         "\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d"
-        "\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%s\x1f%s\n",
+        "\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%s\x1f%s"
+        "\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d"
+        "\x1f%d\x1f%d\x1f%s\x1f%s\n",
         app->control_row, app->control_col, app->control_focus,
         control_overlay_connected_wifi(app),
         control_overlay_connected_bt(app),
@@ -2017,7 +2032,13 @@ void app_control_overlay_update(App *app)
         app->power_module, app->power_row, app->power_adv_open ? 1 : 0,
         app->adv_focus, app->config.freq_persist ? 1 : 0,
         app->sysvol.available ? 1 : 0, app->sysvol.muted ? 1 : 0,
-        wifi_ssid, bt_name);
+        wifi_ssid, bt_name,
+        app->scx.available ? 1 : 0, app->scx.pane,
+        app->scx.sched_focus, app->scx.mode_focus,
+        app->scx.saved_sched, app->scx.saved_mode,
+        app->scx.actual_sched, app->scx.actual_mode,
+        scx_phase_code, app->scx.running ? 1 : 0, app->scx.pane_sched,
+        scx_status, scx_warn);
 
     int sent = 0;
     for (int i = 0; i < count; i++) {
@@ -2102,6 +2123,30 @@ void app_control_overlay_update(App *app)
 
     if (app->control_row == 3)
         overlay_add_volume_rows(app, msg, sizeof(msg), &off);
+
+    for (int i = 0; i < scx_sched_count() && off < sizeof(msg) - 256; i++) {
+        char label[64], note[128];
+        overlay_field(label, sizeof(label), scx_sched_label(i));
+        overlay_field(note, sizeof(note), scx_sched_note(i));
+        off = overlay_append(msg, sizeof(msg), off,
+                             "X\x1fS\x1f%d\x1f%s\x1f%s\x1f%d\n",
+                             i, label, note,
+                             app->scx.saved_sched == i ? 1 : 0);
+    }
+    if (app->scx.pane == 2 && app->scx.pane_sched > 0 &&
+        off < sizeof(msg) - 256) {
+        int mc = scx_sched_mode_count(app->scx.pane_sched);
+        for (int i = 0; i < mc && off < sizeof(msg) - 256; i++) {
+            char label[96];
+            overlay_field(label, sizeof(label),
+                          scx_mode_label(app->scx.pane_sched, i));
+            int sel = (app->scx.saved_sched == app->scx.pane_sched &&
+                       app->scx.saved_mode == i) ? 1 : 0;
+            off = overlay_append(msg, sizeof(msg), off,
+                                 "X\x1fM\x1f%d\x1f%s\x1f\x1f%d\n",
+                                 i, label, sel);
+        }
+    }
 
     control_overlay_send(msg);
 }
@@ -2263,6 +2308,14 @@ static void control_cmd_dispatch(App *app, char *cmd)
             app->control_focus = a;
             control_volume_set_row(app, rows[a], b);
         }
+    } else if (strcmp(word, "scxopen") == 0) {
+        scx_control_open(app);
+    } else if (strcmp(word, "scxback") == 0) {
+        scx_control_back(app);
+    } else if (strcmp(word, "scxsched") == 0 && a >= 0) {
+        scx_control_choose_sched(app, a);
+    } else if (strcmp(word, "scxmode") == 0 && a >= 0) {
+        scx_control_choose_mode(app, a);
     } else {
         return;
     }
@@ -3261,6 +3314,7 @@ void app_control_open_section(App *app, int row)
     app->control_col = 0;
     app->control_focus = 0;
     app->control_subview = false;
+    app->scx.pane = 0;
     if (row < 2) {
         app->control_view = STATUS_WIFI;
         app->control_radio = row;
@@ -5802,6 +5856,17 @@ static void modal_input(App *app, InputAction action, const char *text)
     if (app->modal == MODAL_TEXT) { modal_text_input(app, action, text); return; }
     if (app->modal == MODAL_APP) { modal_app_input(app, action); return; }
     if (app->modal == MODAL_CONTROL) {
+        /* The SCX scheduler sub-page lives inside the control centre: it
+         * handles its own back/left/up/down/confirm, while R2/Start still
+         * dismiss the whole panel. */
+        if (app->scx.pane > 0) {
+            if (action == IN_START || action == IN_RT) {
+                app_close_modal(app);
+                return;
+            }
+            scx_control_input(app, (int)action);
+            return;
+        }
         /* B backs out one level: from the right-hand pane it returns to the
          * option column, and only closes the control centre from that column.
          * R2 and Start still dismiss the whole panel from anywhere. */
@@ -5890,6 +5955,8 @@ static void modal_input(App *app, InputAction action, const char *text)
                         at_left = app->fan.percent <= 5;
                     else if (app->power_row == 3)
                         at_left = true;
+                    else if (app->power_row == 5)
+                        at_left = true;
                     else if (app->power_row == 4) {
                         if (!app->power_adv_open || app->adv_focus < 0)
                             at_left = true;
@@ -5935,7 +6002,7 @@ static void modal_input(App *app, InputAction action, const char *text)
                     } else {
                         int next = app->power_row + step;
                         if (next < 0) next = 0;
-                        if (next > 4) next = 4;
+                        if (next > 5) next = 5;
                         if (next == 1 && !has_gpu)
                             next = step > 0 ? 2 : 0;
                         app->power_row = next;
@@ -6098,6 +6165,14 @@ static void modal_input(App *app, InputAction action, const char *text)
                         }
                         ui_refresh_control_modal(app);
                         return;
+                    }
+                    return;
+                }
+                if (app->power_row == 5) {
+                    if (action == IN_CONFIRM || action == IN_A ||
+                        action == IN_RIGHT) {
+                        scx_control_open(app);
+                        ui_refresh_control_modal(app);
                     }
                     return;
                 }
@@ -8127,6 +8202,7 @@ void app_run(App *app)
     app->home_focus = 0;
     app_rebuild(app);
     app_apply_saved_tuning(app);
+    scx_startup(app);
     const char *start_screen = app->oobe ? NULL : getenv("TAIJI_START_SCREEN");
     if (start_screen) {
         if (strcmp(start_screen, "settings") == 0) app_goto_screen(app, SCREEN_SETTINGS);
@@ -8286,6 +8362,29 @@ void app_run(App *app)
             if (app->oobe) ui_oobe_tick(app);
             app_refresh_runtime(app);
             app_files_poll(app);
+            {
+                int scx_ev = scx_poll(app);
+                if (scx_ev & SCX_POLL_CHANGED) {
+                    if (app->modal == MODAL_CONTROL && !app->control_closing)
+                        ui_refresh_control_modal(app);
+                }
+                if (scx_ev & SCX_POLL_OK) {
+                    if (!app->scx.last_startup) {
+                        char smsg[192];
+                        snprintf(smsg, sizeof(smsg), "已切换 CPU 调度器：%s",
+                                 scx_sched_label(app->scx.saved_sched));
+                        ui_toast(app, smsg);
+                    }
+                }
+                if (scx_ev & SCX_POLL_FAIL) {
+                    fprintf(stderr, "[scx] switch failed: %s\n",
+                            app->scx.error);
+                    if (!app->scx.last_startup)
+                        ui_toast(app, "CPU 调度器切换失败，已回退 EEVDF");
+                    else
+                        ui_toast(app, "CPU 调度器恢复失败，已回退 EEVDF");
+                }
+            }
             if (app->screen == SCREEN_STORE) {
                 app_store_poll(app);
                 if (app->store_task_running) app_rebuild(app);

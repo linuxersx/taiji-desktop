@@ -27,6 +27,7 @@
 #include "icon_index.h"
 #include "appstream_index.h"
 #include "ui.h"
+#include "scx.h"
 
 typedef enum {
     VOL_ROW_MASTER = 0,
@@ -359,6 +360,7 @@ typedef struct App {
     bool power_adv_open;
     int power_row;
     int adv_focus;
+    ScxState scx;
     int control_view;
     bool control_closing;
     bool control_osd;

@@ -162,6 +162,7 @@ add_executable(taiji
   src/main/ui_games.c
   src/main/ui_apps.c
   src/main/ui_control.c
+  src/main/scx.c
   src/main/ui_kit.c
   src/main/ui_settings.c
   src/main/ui_modal.c

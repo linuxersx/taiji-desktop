@@ -120,6 +120,26 @@ static int g_power_module, g_power_row, g_adv_open, g_adv_focus;
 static int g_freq_persist;
 static int g_vol_avail, g_vol_muted;
 
+/* CPU scheduler (sched_ext / SCX) sub-page state, parsed from the app. */
+static int g_scx_available, g_scx_pane, g_scx_sched_focus, g_scx_mode_focus;
+static int g_scx_saved_sched, g_scx_saved_mode;
+static int g_scx_actual_sched, g_scx_actual_mode;
+static int g_scx_phase, g_scx_busy, g_scx_pane_sched;
+static char g_scx_status[160];
+static char g_scx_warn[256];
+typedef struct {
+    char label[64];
+    char note[128];
+    int selected;
+} ScxRowView;
+static ScxRowView g_scx_sched_rows[8];
+static int g_scx_sched_rows_n;
+static ScxRowView g_scx_mode_rows[8];
+static int g_scx_mode_rows_n;
+static lv_obj_t *g_scx_rows[8];
+static int g_scx_rows_n;
+static lv_obj_t *g_scx_mark;
+
 /* Parsed device list. */
 static char g_dev_name[CTRL_LIST_MAX][192];
 static int g_dev_flags[CTRL_LIST_MAX];
@@ -1269,6 +1289,33 @@ static void build_power_pane(void)
         y += 50;
     }
 
+    /* CPU scheduler (sched_ext / SCX) entry row. */
+    pane_divider(g_detail, pad, y, cw);
+    y += 10;
+    lv_obj_t *scxrow = pane_box(g_detail, pad, y, cw, 44, 12, 0x0A0F18, 40);
+    lv_obj_add_flag(scxrow, LV_OBJ_FLAG_CLICKABLE);
+    add_tap(scxrow, "scxopen", -1, -1);
+    g_scx_mark = pane_focus_marker(g_detail, pad, y, cw, 44, 12);
+    if (g_col == 1 && g_power_row == 5) {
+        g_focus_obj = g_scx_mark;
+        g_focus_radius = 12;
+    }
+    pane_label(scxrow, "CPU 调度器", g_font_small, 0xFFFFFF, 12, 5, 170, 36);
+    char scxv[128];
+    if (!g_scx_available)
+        snprintf(scxv, sizeof(scxv), "不可用");
+    else if (g_scx_busy)
+        snprintf(scxv, sizeof(scxv), "切换中…");
+    else
+        snprintf(scxv, sizeof(scxv), "%s",
+                 g_scx_status[0] ? g_scx_status : "默认（EEVDF）");
+    lv_obj_t *sv = pane_label(scxrow, scxv, g_font_tiny,
+                              g_scx_warn[0] ? 0xFFD60A : 0x64D2FF,
+                              180, 7, cw - 192, 32);
+    lv_obj_set_style_text_align(sv, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_label_set_long_mode(sv, LV_LABEL_LONG_DOT);
+    y += 54;
+
     lv_obj_t *hint = pane_label(g_detail,
         g_col == 1 ? "A 应用   B 返回"
                    : "右键进入电源调节   B 返回",
@@ -1384,6 +1431,121 @@ static void build_volume_pane(void)
     }
 }
 
+static void build_scx_pane(void)
+{
+    int pad = 14;
+    int cw = CTRL_PANE_W - pad * 2;
+    int y = 2;
+    lv_obj_t *back = pane_box(g_detail, pad, y + 4, 96, 40, 12, 0x202A36, 235);
+    lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
+    add_tap(back, "scxback", -1, -1);
+    lv_obj_t *bl = pane_label(back, LV_SYMBOL_LEFT " 返回", g_font_tiny, 0xFFFFFF, 0, 6, 96, 32);
+    lv_obj_set_style_text_align(bl, LV_TEXT_ALIGN_CENTER, 0);
+    char scx_title[96];
+    if (g_scx_pane == 2) {
+        const char *sl = (g_scx_pane_sched >= 0 &&
+                          g_scx_pane_sched < g_scx_sched_rows_n &&
+                          g_scx_sched_rows[g_scx_pane_sched].label[0])
+                             ? g_scx_sched_rows[g_scx_pane_sched].label
+                             : "调度器";
+        snprintf(scx_title, sizeof(scx_title), "选择模式：%s", sl);
+    } else {
+        snprintf(scx_title, sizeof(scx_title), "CPU 调度器");
+    }
+    pane_label(g_detail, scx_title,
+               g_font_name, 0xFFFFFF, pad + 108, y, cw - 108, 48);
+    y += 54;
+
+    char phase_s[64];
+    if (!g_scx_available) {
+        snprintf(phase_s, sizeof(phase_s), "内核不支持 sched_ext");
+    } else {
+        static const char *pn[] = {
+            "未启用（EEVDF）", "正在启用…", "已启用", "正在停止…", "状态未知"
+        };
+        int pi = (g_scx_phase >= 0 && g_scx_phase < 5) ? g_scx_phase : 4;
+        snprintf(phase_s, sizeof(phase_s), "%s", pn[pi]);
+    }
+    int tiny_h = lv_font_get_line_height(g_font_tiny);
+    int small_h = lv_font_get_line_height(g_font_small);
+    int top_h = tiny_h > 28 ? tiny_h : 28;
+    int warn_h = g_scx_warn[0] ? (tiny_h * 2 + 4) : 0;
+    int card_h = 6 + top_h + 2 + small_h + 4 + warn_h + 4;
+    lv_obj_t *card = pane_box(g_detail, pad, y, cw, card_h, 16, 0x0A0F18, 44);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(card, 22, 0);
+    pane_label(card, "当前生效", g_font_tiny, 0xDCE6F5, 14, 4, 160, top_h);
+    lv_obj_t *pv = pane_label(card, phase_s, g_font_tiny, 0xFFFFFF,
+                              cw - 224, 4, 210, top_h);
+    lv_obj_set_style_text_align(pv, LV_TEXT_ALIGN_RIGHT, 0);
+    int status_y = 4 + top_h + 2;
+    lv_obj_t *st = pane_label(card, g_scx_status[0] ? g_scx_status : "默认（EEVDF）",
+                              g_font_small, 0x64D2FF, 14, status_y,
+                              cw - 28, small_h);
+    lv_label_set_long_mode(st, LV_LABEL_LONG_DOT);
+    if (g_scx_warn[0]) {
+        lv_obj_t *wl = pane_label(card, g_scx_warn, g_font_tiny, 0xFFD60A,
+                                  14, status_y + small_h + 2,
+                                  cw - 28, warn_h - 2);
+        lv_label_set_long_mode(wl, LV_LABEL_LONG_WRAP);
+    }
+    y += card_h + 8;
+
+    lv_obj_t *note = pane_label(g_detail,
+        "实验性/性能取向功能，可能影响帧率、发热和续航。\n"
+        "停止或出错会自动回退到内核默认 EEVDF。\n"
+        "推荐首选 scx_lavd，备选 scx_bpfland。",
+        g_font_tiny, 0xDCE6F5, pad, y, cw, tiny_h * 3 + 4);
+    lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
+    y += tiny_h * 3 + 10;
+
+    g_scx_rows_n = 0;
+    memset(g_scx_rows, 0, sizeof(g_scx_rows));
+    const ScxRowView *rows = g_scx_pane == 2 ? g_scx_mode_rows : g_scx_sched_rows;
+    int rn = g_scx_pane == 2 ? g_scx_mode_rows_n : g_scx_sched_rows_n;
+    int focus = g_scx_pane == 2 ? g_scx_mode_focus : g_scx_sched_focus;
+    for (int i = 0; i < rn && i < 8; i++) {
+        const ScxRowView *r = &rows[i];
+        bool focused = g_col == 1 && focus == i;
+        int rh = 60;
+        lv_obj_t *row = pane_box(g_detail, pad, y, cw, rh, 12,
+                                 0x0A0F18, focused ? 58 : 38);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_set_style_border_opa(row, focused ? 34 : 20, 0);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        add_tap(row, g_scx_pane == 2 ? "scxmode %d" : "scxsched %d", i, i);
+        g_scx_rows[i] = row;
+        g_scx_rows_n = i + 1;
+        if (focused) {
+            g_focus_obj = row;
+            g_focus_radius = 12;
+        }
+        int tx = 14;
+        if (r->selected) {
+            pane_label(row, LV_SYMBOL_OK, g_font_tiny, 0x30D158, 12, 14, 26, 30);
+            tx = 38;
+        }
+        int lw = cw - tx - (r->note[0] ? 170 : 24);
+        lv_obj_t *lab = pane_label(row, r->label, g_font_small, 0xFFFFFF,
+                                   tx, 4, lw, 36);
+        lv_label_set_long_mode(lab, LV_LABEL_LONG_DOT);
+        if (r->note[0]) {
+            lv_obj_t *nv = pane_label(row, r->note, g_font_tiny, 0xDCE6F5,
+                                      cw - 164, 8, 150, 32);
+            lv_obj_set_style_text_align(nv, LV_TEXT_ALIGN_RIGHT, 0);
+            lv_label_set_long_mode(nv, LV_LABEL_LONG_DOT);
+        }
+        y += rh + 7;
+    }
+    lv_obj_t *hint = pane_label(g_detail, "A 选择   B 返回", g_font_tiny,
+                                0xFFFFFF, pad, y + 4, cw, 34);
+    (void)hint;
+    lv_obj_update_layout(g_detail);
+    if (g_col == 1 && g_focus_obj) detail_ensure_visible(g_focus_obj);
+}
+
 /* Scroll the detail pane just enough to bring obj into view. */
 static void detail_ensure_visible(lv_obj_t *obj)
 {
@@ -1448,6 +1610,23 @@ static void update_focus_only(void)
                 scroll_pending = true;
             }
         } else if (g_focus == 2) {
+            if (g_scx_pane > 0) {
+                int focus = g_scx_pane == 2 ? g_scx_mode_focus : g_scx_sched_focus;
+                for (int i = 0; i < g_scx_rows_n; i++) {
+                    if (!g_scx_rows[i]) continue;
+                    bool focused = g_col == 1 && focus == i;
+                    lv_obj_set_style_bg_opa(g_scx_rows[i], focused ? 58 : 38, 0);
+                    lv_obj_set_style_border_opa(g_scx_rows[i], focused ? 34 : 20, 0);
+                    if (focused) {
+                        g_focus_obj = g_scx_rows[i];
+                        g_focus_radius = 12;
+                    }
+                }
+                if (g_focus_obj) {
+                    detail_ensure_visible(g_focus_obj);
+                    scroll_pending = g_focus_scroll_pending;
+                }
+            } else {
             if (g_power_labels[0])
                 lv_obj_set_style_text_color(g_power_labels[0],
                     lv_color_hex(g_power_row == 0 ? 0x64D2FF : 0xFFFFFF), 0);
@@ -1468,6 +1647,9 @@ static void update_focus_only(void)
             } else if (g_power_row == 3) {
                 g_focus_obj = g_power_mark[1];
                 g_focus_radius = 10;
+            } else if (g_power_row == 5) {
+                g_focus_obj = g_scx_mark;
+                g_focus_radius = 12;
             } else if (g_power_row == 4) {
                 if (g_adv_open && g_adv_focus >= 0 && g_adv_focus < g_adv_count) {
                     g_focus_obj = g_adv_mark[g_adv_focus];
@@ -1486,6 +1668,7 @@ static void update_focus_only(void)
             if (g_focus_obj) {
                 detail_ensure_visible(g_focus_obj);
                 scroll_pending = g_focus_scroll_pending;
+            }
             }
         }
     }
@@ -1514,6 +1697,9 @@ static void build_detail(void)
     memset(g_power_mark, 0, sizeof(g_power_mark));
     memset(g_adv_mark, 0, sizeof(g_adv_mark));
     memset(g_adv_btn, 0, sizeof(g_adv_btn));
+    memset(g_scx_rows, 0, sizeof(g_scx_rows));
+    g_scx_rows_n = 0;
+    g_scx_mark = NULL;
     g_tap_count = 0;
     lv_obj_clean(g_detail);
     for (int i = 0; i < CTRL_ROWS; i++)
@@ -1522,7 +1708,10 @@ static void build_detail(void)
     g_focus_obj = NULL;
     g_focus_radius = 0;
     g_focus_scroll_pending = false;
-    if (g_focus == 2) build_power_pane();
+    if (g_focus == 2) {
+        if (g_scx_pane > 0) build_scx_pane();
+        else build_power_pane();
+    }
     else if (g_focus == 3) build_volume_pane();
     else build_device_pane();
 
@@ -1597,7 +1786,8 @@ static void make_sig(const char *s, char *dst, size_t cap)
                 for (const char *r = q; r < end; r++)
                     if (*r == 0x1f) { sep = r; break; }
                 size_t flen = sep ? (size_t)(sep - q) : (size_t)(end - q);
-                if (idx == 2 || idx == 3 || idx == 27 || idx == 29) {
+                if (idx == 2 || idx == 3 || idx == 27 || idx == 29 ||
+                    idx == 37 || idx == 38) {
                     if (o + 2 < cap) dst[o++] = '0';
                 } else {
                     if (o + flen + 2 >= cap) break;
@@ -1631,6 +1821,8 @@ static void parse_state(const char *s)
     g_volrow_count = 0;
     g_perf_count = 0;
     g_gpu_count = 0;
+    g_scx_sched_rows_n = 0;
+    g_scx_mode_rows_n = 0;
 
     char *copy = strdup(s ? s : "");
     if (!copy) return;
@@ -1673,6 +1865,35 @@ static void parse_state(const char *s)
             g_vol_muted = atoi_field(f, n, 32, 0);
             copy_field(g_wifi_ssid, sizeof(g_wifi_ssid), f[33]);
             copy_field(g_bt_name, sizeof(g_bt_name), f[34]);
+            if (n > 35) g_scx_available = atoi_field(f, n, 35, 0);
+            if (n > 36) g_scx_pane = atoi_field(f, n, 36, 0);
+            if (n > 37) g_scx_sched_focus = atoi_field(f, n, 37, 0);
+            if (n > 38) g_scx_mode_focus = atoi_field(f, n, 38, 0);
+            if (n > 39) g_scx_saved_sched = atoi_field(f, n, 39, 0);
+            if (n > 40) g_scx_saved_mode = atoi_field(f, n, 40, 0);
+            if (n > 41) g_scx_actual_sched = atoi_field(f, n, 41, -1);
+            if (n > 42) g_scx_actual_mode = atoi_field(f, n, 42, -1);
+            if (n > 43) g_scx_phase = atoi_field(f, n, 43, 4);
+            if (n > 44) g_scx_busy = atoi_field(f, n, 44, 0);
+            if (n > 45) g_scx_pane_sched = atoi_field(f, n, 45, 0);
+            if (n > 46) copy_field(g_scx_status, sizeof(g_scx_status), f[46]);
+            if (n > 47) copy_field(g_scx_warn, sizeof(g_scx_warn), f[47]);
+        } else if (type == 'X' && n >= 6) {
+            int idx = atoi_field(f, n, 2, -1);
+            if (idx < 0 || idx >= 8) continue;
+            ScxRowView *rv = NULL;
+            if (f[1] && f[1][0] == 'S') {
+                rv = &g_scx_sched_rows[idx];
+                if (idx + 1 > g_scx_sched_rows_n) g_scx_sched_rows_n = idx + 1;
+            } else if (f[1] && f[1][0] == 'M') {
+                rv = &g_scx_mode_rows[idx];
+                if (idx + 1 > g_scx_mode_rows_n) g_scx_mode_rows_n = idx + 1;
+            }
+            if (rv) {
+                copy_field(rv->label, sizeof(rv->label), f[3]);
+                copy_field(rv->note, sizeof(rv->note), f[4]);
+                rv->selected = atoi_field(f, n, 5, 0);
+            }
         } else if (type == 'I' && n >= 4) {
             if (g_dev_count >= CTRL_LIST_MAX) continue;
             copy_field(g_dev_name[g_dev_count], sizeof(g_dev_name[0]), f[1]);

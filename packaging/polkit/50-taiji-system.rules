@@ -21,3 +21,13 @@ polkit.addRule(function(action, subject) {
         return polkit.Result.YES;
     }
 });
+
+// Allow the desktop session user to manage sched_ext schedulers through
+// scx_loader's D-Bus API (control centre CPU scheduler card).  Only that
+// single polkit action is allowed; everything else still needs auth.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.scx.loader.manage-schedulers" &&
+        subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});
