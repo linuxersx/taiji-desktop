@@ -3772,6 +3772,7 @@ void ui_draw_spinner_overlay(struct App *app, const char *title, const char *det
 void ui_footer_update(App *app, const char *title, int count)
 {
     if (!app) return;
+    if (app->ui.footer) ui_comp_bar_glow(app->ui.footer, title && title[0]);
     if (app->ui.footer_title_label) {
         lv_label_set_text(app->ui.footer_title_label, title ? title : "");
     }

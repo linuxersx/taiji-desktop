@@ -99,4 +99,8 @@ typedef struct {
 void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
                          lv_obj_t **out_title, lv_obj_t **out_count);
 
+/* Illuminate the action-bar rim with a soft outer glow (used while the bar
+ * shows a selected item/page name in the middle). */
+void ui_comp_bar_glow(lv_obj_t *bar, bool on);
+
 #endif /* TAIJI_UI_GLASS_COMPONENTS_H */

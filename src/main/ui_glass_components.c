@@ -342,6 +342,27 @@ lv_obj_t *ui_comp_key_badge(lv_obj_t *parent, int x, int y, int d,
     return b;
 }
 
+void ui_comp_bar_glow(lv_obj_t *bar, bool on)
+{
+    if (!bar) return;
+    if (!on) {
+        lv_obj_set_style_border_width(bar, 0, 0);
+        lv_obj_set_style_shadow_width(bar, 0, 0);
+        return;
+    }
+    int h = lv_obj_get_height(bar);
+    if (h < 20) h = 70;
+    lv_obj_set_style_border_width(bar, 1, 0);
+    lv_obj_set_style_border_color(bar, lv_color_hex(0xE4F5FF), 0);
+    lv_obj_set_style_border_opa(bar, 210, 0);
+    lv_obj_set_style_shadow_color(bar, lv_color_hex(0x8FD0FF), 0);
+    lv_obj_set_style_shadow_opa(bar, 150, 0);
+    lv_obj_set_style_shadow_width(bar, (int)((float)h * 0.46f), 0);
+    lv_obj_set_style_shadow_spread(bar, 0, 0);
+    lv_obj_set_style_shadow_offset_x(bar, 0, 0);
+    lv_obj_set_style_shadow_offset_y(bar, 0, 0);
+}
+
 void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
                          lv_obj_t **out_title, lv_obj_t **out_count)
 {
@@ -355,6 +376,7 @@ void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
     int w = lv_obj_get_width(bar);
     int h = lv_obj_get_height(bar);
     if (w < 120 || h < 20) return;
+    ui_comp_bar_glow(bar, c->title && c->title[0]);
 
     /* Same proportions as the home action bar. */
     int bs = (int)(h * 0.65f + 0.5f);
