@@ -27,6 +27,10 @@ struct wallpaper_buffer {
 static struct wallpaper_buffer *g_buffer;
 static struct wlr_scene_buffer *g_node;
 static char g_marker_path[512];
+static char g_request_path[512];
+static char g_current_path[512];
+static char g_failed_path[512];
+static struct wl_event_source *g_timer;
 
 static void wallpaper_buffer_destroy(struct wlr_buffer *wlr_buffer) {
 	struct wallpaper_buffer *buffer =
@@ -145,6 +149,76 @@ static void layout_changed(struct wl_listener *listener, void *data) {
 	update_node(server);
 }
 
+static void write_path_marker(const char *path) {
+	const char *rt = getenv("XDG_RUNTIME_DIR");
+	if (rt == NULL || *rt == '\0') return;
+	char pd[512], pp[512];
+	snprintf(pd, sizeof(pd), "%s/taiji", rt);
+	mkdir(pd, 0700);
+	snprintf(pp, sizeof(pp), "%s/wallpaper_path", pd);
+	FILE *pf = fopen(pp, "w");
+	if (pf != NULL) {
+		fprintf(pf, "%s", path);
+		fclose(pf);
+	}
+}
+
+static bool read_request_path(char *out, size_t out_size) {
+	out[0] = '\0';
+	if (g_request_path[0] == '\0') return false;
+	FILE *f = fopen(g_request_path, "r");
+	if (f == NULL) return false;
+	if (fgets(out, (int)out_size, f) == NULL) out[0] = '\0';
+	fclose(f);
+	size_t n = strlen(out);
+	while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == '\r' ||
+			out[n - 1] == ' ' || out[n - 1] == '\t')) {
+		out[--n] = '\0';
+	}
+	return out[0] != '\0';
+}
+
+static bool wallpaper_load(struct taiji_server *server, const char *path) {
+	if (server == NULL || path == NULL || *path == '\0') return false;
+	if (g_buffer != NULL && strcmp(path, g_current_path) == 0) return true;
+	struct wallpaper_buffer *buf = load_png(path);
+	if (buf == NULL) return false;
+	struct wallpaper_buffer *old = g_buffer;
+	g_buffer = buf;
+	if (g_node != NULL) {
+		wlr_scene_buffer_set_buffer(g_node, &g_buffer->base);
+		wlr_scene_buffer_set_filter_mode(g_node, WLR_SCALE_FILTER_BILINEAR);
+	}
+	if (old != NULL) wlr_buffer_drop(&old->base);
+	snprintf(g_current_path, sizeof(g_current_path), "%s", path);
+	write_path_marker(path);
+	update_node(server);
+	wlr_log(WLR_INFO, "wallpaper: %s loaded", path);
+	return true;
+}
+
+/* The UI requests the theme artwork at runtime (e.g. Paper White) through
+ * $XDG_RUNTIME_DIR/taiji/wallpaper_request.  Poll it cheaply so switching
+ * themes updates the compositor backdrop without restarting the session. */
+static int wallpaper_timer_cb(void *data) {
+	struct taiji_server *server = data;
+	if (g_timer != NULL) wl_event_source_timer_update(g_timer, 200);
+	char path[512];
+	if (!read_request_path(path, sizeof(path))) return 0;
+	if (g_current_path[0] != '\0' && strcmp(path, g_current_path) == 0) return 0;
+	if (strcmp(path, g_failed_path) == 0) return 0;
+	if (access(path, R_OK) != 0) {
+		snprintf(g_failed_path, sizeof(g_failed_path), "%s", path);
+		return 0;
+	}
+	if (wallpaper_load(server, path)) {
+		g_failed_path[0] = '\0';
+	} else {
+		snprintf(g_failed_path, sizeof(g_failed_path), "%s", path);
+	}
+	return 0;
+}
+
 void taiji_wallpaper_init(struct taiji_server *server) {
 	const char *rt = getenv("XDG_RUNTIME_DIR");
 	if (rt != NULL && *rt != '\0') {
@@ -152,37 +226,45 @@ void taiji_wallpaper_init(struct taiji_server *server) {
 		snprintf(dir, sizeof(dir), "%s/taiji", rt);
 		mkdir(dir, 0700);
 		snprintf(g_marker_path, sizeof(g_marker_path), "%s/wallpaper_live", dir);
+		snprintf(g_request_path, sizeof(g_request_path),
+		         "%s/wallpaper_request", dir);
 	}
 	/* Clear a marker left by a previous compositor before deciding whether
 	 * the new wallpaper layer is actually live. */
 	update_marker(false);
+	g_current_path[0] = '\0';
+	g_failed_path[0] = '\0';
 
-	const char *path = getenv("TGD_WALLPAPER_FILE");
-	char fallback[512];
-	if (path == NULL || *path == '\0') {
-		snprintf(fallback, sizeof(fallback),
-		         "/usr/share/taiji/assets/wallpapers/deep-space.png");
-		if (access(fallback, R_OK) == 0) path = fallback;
+	if (server->output_layout != NULL) {
+		server->wallpaper_layout_change.notify = layout_changed;
+		wl_signal_add(&server->output_layout->events.change,
+			&server->wallpaper_layout_change);
 	}
-	if (path == NULL || *path == '\0') return;
-	{
-		const char *rt2 = getenv("XDG_RUNTIME_DIR");
-		if (rt2 && *rt2) {
-			char pd[512], pp[512];
-			snprintf(pd, sizeof(pd), "%s/taiji", rt2);
-			snprintf(pp, sizeof(pp), "%s/wallpaper_path", pd);
-			FILE *pf = fopen(pp, "w");
-			if (pf) { fprintf(pf, "%s", path); fclose(pf); }
-		}
+
+	const char *env_path = getenv("TGD_WALLPAPER_FILE");
+	if (env_path != NULL && *env_path != '\0') {
+		/* Explicit override wins; never let a theme request replace it. */
+		wallpaper_load(server, env_path);
+		return;
 	}
-	g_buffer = load_png(path);
-	if (g_buffer == NULL) return;
 
-	if (server->output_layout == NULL) return;
-	server->wallpaper_layout_change.notify = layout_changed;
-	wl_signal_add(&server->output_layout->events.change,
-		&server->wallpaper_layout_change);
+	char initial[512] = {0};
+	char requested[512];
+	if (read_request_path(requested, sizeof(requested)) &&
+			access(requested, R_OK) == 0) {
+		snprintf(initial, sizeof(initial), "%s", requested);
+	} else {
+		const char *fallback =
+			"/usr/share/taiji/assets/wallpapers/deep-space.png";
+		if (access(fallback, R_OK) == 0)
+			snprintf(initial, sizeof(initial), "%s", fallback);
+	}
+	if (initial[0] != '\0') wallpaper_load(server, initial);
 
-	update_node(server);
-	wlr_log(WLR_INFO, "wallpaper: %s loaded", path);
+	if (g_request_path[0] != '\0') {
+		g_timer = wl_event_loop_add_timer(
+			wl_display_get_event_loop(server->wl_display),
+			wallpaper_timer_cb, server);
+		if (g_timer != NULL) wl_event_source_timer_update(g_timer, 200);
+	}
 }

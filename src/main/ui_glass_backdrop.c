@@ -1893,7 +1893,24 @@ void backdrop_build(int w, int h)
     char comp_wall[512];
     comp_wall[0] = 0;
     const char *fp = getenv("TGD_WALLPAPER_FILE");
-    if (!fp || !*fp) {
+    bool env_file = fp && *fp;
+    char builtin_path[512];
+    builtin_path[0] = 0;
+    if (!env_file) {
+        /* Built-in artwork for the shipped colour themes.  Unknown/custom
+         * themes keep the compositor wallpaper / generated palette. */
+        const char *name = NULL;
+        int preset = theme_current_preset();
+        if (preset == 1) name = "wallpapers/paper-white.png";
+        else if (preset >= 0 && preset < 4) name = "wallpapers/deep-space.png";
+        if (name) {
+            char *path = asset_path(name);
+            if (path && file_exists(path))
+                snprintf(builtin_path, sizeof(builtin_path), "%s", path);
+            free(path);
+        }
+    }
+    if (!env_file && !builtin_path[0]) {
         /* Follow the compositor's actual wallpaper so app glass and the
          * desktop background always sample the same image. */
         const char *rt = getenv("XDG_RUNTIME_DIR");
@@ -1913,25 +1930,39 @@ void backdrop_build(int w, int h)
         if (comp_wall[0]) fp = comp_wall;
     }
     g_file[0] = 0;
-    if (fp && *fp) {
+    if (env_file) {
+        snprintf(g_file, sizeof(g_file), "%s", fp);
+        g_kind = -1;
+    } else if (builtin_path[0]) {
+        /* Tell the compositor to switch its backdrop layer to the same
+         * theme artwork before sampling it for glass. */
+        const char *rt = getenv("XDG_RUNTIME_DIR");
+        if (rt && *rt) {
+            char dir[512], req[600], tmp[640];
+            snprintf(dir, sizeof(dir), "%s/taiji", rt);
+            mkdir(dir, 0700);
+            snprintf(req, sizeof(req), "%s/wallpaper_request", dir);
+            snprintf(tmp, sizeof(tmp), "%s/.wallpaper_request.tmp", dir);
+            FILE *rf = fopen(tmp, "w");
+            if (rf) {
+                fprintf(rf, "%s\n", builtin_path);
+                if (fclose(rf) == 0) rename(tmp, req);
+                else unlink(tmp);
+            }
+        }
+        snprintf(g_file, sizeof(g_file), "%s", builtin_path);
+        g_kind = -1;
+    } else if (fp && *fp) {
         snprintf(g_file, sizeof(g_file), "%s", fp);
         g_kind = -1;
     } else {
-        /* Built-in artwork for the shipped colour themes.  Unknown/custom
-         * themes keep the generated palette wallpaper. */
-        const char *name = NULL;
-        switch (theme_current_preset()) {
-            case 0: name = "wallpapers/deep-space.png"; break;
-            default: break;
+        const char *name = "wallpapers/deep-space.png";
+        char *path = asset_path(name);
+        if (path && file_exists(path)) {
+            snprintf(g_file, sizeof(g_file), "%s", path);
+            g_kind = -1;
         }
-        if (name) {
-            char *path = asset_path(name);
-            if (path && file_exists(path)) {
-                snprintf(g_file, sizeof(g_file), "%s", path);
-                g_kind = -1;
-            }
-            free(path);
-        }
+        free(path);
     }
 
     g_sw = w / 4;
