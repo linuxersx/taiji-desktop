@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ui_kit.h"
 
-const UikTokens uik = {
+UikTokens uik = {
     .bg = 0x0A0F18,
     .card_top = 0x15202E,
     .card_bot = 0x060A10,
@@ -18,12 +18,60 @@ const UikTokens uik = {
     .danger = 0xFF453A,
     .line = 0xFFFFFF,
     .shadow = 0x000000,
+    .light = false,
     .radius_panel = 34,
     .radius_card = 28,
     .radius_row = 20,
     .radius_pill = 23,
     .radius_chip = 12,
 };
+
+void uik_apply_palette(const Palette *pal)
+{
+    if (!pal) return;
+    bool light = pal->is_light;
+    uint32_t text = pal->text & 0xFFFFFFu;
+    uint32_t text2 = pal->text2 & 0xFFFFFFu;
+    uint32_t text3 = pal->text3 & 0xFFFFFFu;
+    uik.light = light;
+    if (light) {
+        /* Frosted paper: light milky sheets with dark text and slate rims. */
+        uik.bg = pal->surface & 0xFFFFFFu;
+        uik.card_top = 0xFFFFFFu;
+        uik.card_bot = pal->bg & 0xFFFFFFu;
+        uik.row = 0xFFFFFFu;
+        uik.pill = pal->bg_bottom & 0xFFFFFFu;
+        uik.white = text;
+        uik.text = text;
+        uik.subtext = text2;
+        uik.dim = (pal->icon_dim & 0xFFFFFFu) ? (pal->icon_dim & 0xFFFFFFu)
+                                             : text3;
+        uik.accent = pal->accent & 0xFFFFFFu;
+        uik.accent2 = pal->accent2 & 0xFFFFFFu;
+        uik.ok = pal->success & 0xFFFFFFu;
+        uik.warn = pal->warning & 0xFFFFFFu;
+        uik.danger = pal->danger & 0xFFFFFFu;
+        uik.line = 0x5B6B82u;
+        uik.shadow = 0x1E2A3Au;
+    } else {
+        uik.bg = pal->bg & 0xFFFFFFu;
+        uik.card_top = pal->card & 0xFFFFFFu;
+        uik.card_bot = pal->bg & 0xFFFFFFu;
+        uik.row = pal->bg & 0xFFFFFFu;
+        uik.pill = pal->elevated & 0xFFFFFFu;
+        uik.white = text;
+        uik.text = text;
+        uik.subtext = text2;
+        uik.dim = text3;
+        uik.accent = pal->accent & 0xFFFFFFu;
+        uik.accent2 = pal->accent2 & 0xFFFFFFu;
+        uik.ok = pal->success & 0xFFFFFFu;
+        uik.warn = pal->warning & 0xFFFFFFu;
+        uik.danger = pal->danger & 0xFFFFFFu;
+        uik.line = 0xFFFFFFu;
+        uik.shadow = 0x000000u;
+    }
+}
 
 lv_obj_t *uik_box(lv_obj_t *parent, int x, int y, int w, int h, int radius,
                   uint32_t color, int opa)
@@ -69,13 +117,16 @@ lv_obj_t *uik_divider(lv_obj_t *parent, int x, int y, int w)
 lv_obj_t *uik_glass_panel(lv_obj_t *parent, int x, int y, int w, int h,
                           int radius, int tint_opa)
 {
+    (void)tint_opa;
     lv_obj_t *p = lv_obj_create(parent);
     lv_obj_remove_style_all(p);
     lv_obj_set_pos(p, x, y);
     lv_obj_set_size(p, w, h);
     lv_obj_set_style_radius(p, radius, 0);
-    lv_obj_set_style_bg_color(p, lv_color_hex(uik.bg), 0);
-    lv_obj_set_style_bg_opa(p, tint_opa, 0);
+    /* The liquid glass itself is pure transparent: the compositor supplies
+     * the slight frosted blur behind the overlay.  Only the rim is drawn
+     * here; option widgets inside carry the theme colours. */
+    lv_obj_set_style_bg_opa(p, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(p, 1, 0);
     lv_obj_set_style_border_color(p, lv_color_hex(uik.line), 0);
     lv_obj_set_style_border_opa(p, 36, 0);
@@ -87,16 +138,15 @@ void uik_style_glass_card(lv_obj_t *c)
 {
     int w = lv_obj_get_width(c), h = lv_obj_get_height(c);
     lv_obj_set_style_radius(c, uik.radius_card, 0);
-    lv_obj_set_style_bg_color(c, lv_color_hex(uik.card_top), 0);
-    lv_obj_set_style_bg_grad_color(c, lv_color_hex(uik.card_bot), 0);
-    lv_obj_set_style_bg_grad_dir(c, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_bg_opa(c, 66, 0);
+    lv_obj_set_style_bg_opa(c, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(c, 1, 0);
     lv_obj_set_style_border_color(c, lv_color_hex(uik.line), 0);
     lv_obj_set_style_border_opa(c, 26, 0);
-    lv_obj_t *top = uik_box(c, 20, 1, w - 40, 1, 1, uik.line, 70);
+    lv_obj_t *top = uik_box(c, 20, 1, w - 40, 1, 1,
+                            uik.light ? 0xFFFFFFu : uik.line, 70);
     (void)top;
-    lv_obj_t *bot = uik_box(c, 24, h - 3, w - 48, 1, 1, uik.shadow, 105);
+    lv_obj_t *bot = uik_box(c, 24, h - 3, w - 48, 1, 1, uik.shadow,
+                            uik.light ? 42 : 105);
     (void)bot;
 }
 
@@ -151,7 +201,7 @@ lv_obj_t *uik_badge(lv_obj_t *parent, int x, int y, int size, uint32_t color,
 
 lv_obj_t *uik_chevron(lv_obj_t *parent, int x, int y, const lv_font_t *font)
 {
-    lv_obj_t *l = uik_label(parent, LV_SYMBOL_RIGHT, font, 0xFFFFFF, x, y,
+    lv_obj_t *l = uik_label(parent, LV_SYMBOL_RIGHT, font, uik.text, x, y,
                             24, 24);
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     return l;
@@ -210,7 +260,7 @@ lv_obj_t *uik_slider(lv_obj_t *parent, int x, int y, int w, int pct)
     uik_box(parent, x, y, fw, bar_h, bar_h / 2, uik.accent, 235);
     lv_obj_t *k = uik_box(parent, x + fw - knob / 2,
                           y + bar_h / 2 - knob / 2, knob, knob,
-                          knob / 2, uik.line, 255);
+                          knob / 2, uik.light ? 0xFFFFFFu : uik.line, 255);
     lv_obj_set_style_shadow_width(k, 8, 0);
     lv_obj_set_style_shadow_color(k, lv_color_hex(uik.shadow), 0);
     lv_obj_set_style_shadow_opa(k, 70, 0);

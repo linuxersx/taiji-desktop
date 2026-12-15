@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <lvgl.h>
+#include "theme.h"
 
 /* Reusable UI kit for the LVGL surfaces (control overlay, OSD, in-app
  * panels).  Everything that used to be copied between screens (box, label,
@@ -30,6 +31,7 @@ typedef struct {
     uint32_t danger;    /* destructive action (delete, factory reset) */
     uint32_t line;      /* hairline */
     uint32_t shadow;    /* dark edge */
+    bool light;         /* active palette is a light theme */
 
     /* Geometry */
     int radius_panel;
@@ -39,7 +41,11 @@ typedef struct {
     int radius_chip;
 } UikTokens;
 
-extern const UikTokens uik;
+extern UikTokens uik;
+
+/* Re-map the kit's colour tokens from the active Taiji theme palette so
+ * overlay clients (control centre, dialogs) follow the selected theme. */
+void uik_apply_palette(const Palette *pal);
 
 /* Primitives */
 lv_obj_t *uik_box(lv_obj_t *parent, int x, int y, int w, int h, int radius,

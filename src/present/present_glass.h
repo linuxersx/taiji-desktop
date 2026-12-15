@@ -22,6 +22,7 @@ typedef struct {
     int kind;            /* GLASS_* material kind (ui_glass_backdrop.h) */
     int liquid;          /* pill/dock liquid material */
     int card;            /* raised card: stronger bevel / rim */
+    float blur_boost;    /* extra frosted blur mip levels from the theme config */
 } PresentGlass;
 
 #ifdef __cplusplus

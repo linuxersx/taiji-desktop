@@ -24,7 +24,7 @@ static int g_theme_count;
 static GlassStyle default_glass(void)
 {
     GlassStyle g = {0.5f, 1.12f, 0.025f, 0.80f, 0.30f, 0.06f, 0.12f, 0.0f,
-                    1, 0.0f, 1.0f};
+                    1, 0.0f, 1.0f, 0.0f};
     return g;
 }
 
@@ -83,6 +83,7 @@ static GlassStyle builtin_glass(int index)
         g.specular = 0.08f;
         g.lens = 0.60f;
         g.shadow = 0.0f;
+        g.blur_boost = 1.90f;
         break;
     case 2: /* Sunset */
         g.blur_px = 0.5f;
@@ -341,6 +342,7 @@ static bool parse_theme_file(const char *path, ThemeStyle *out)
             else if (strcmp(key, "blur_passes") == 0) t.glass.blur_passes = atoi(val);
             else if (strcmp(key, "white_wash") == 0) t.glass.white_wash = strtof(val, NULL);
             else if (strcmp(key, "lens") == 0) t.glass.lens = strtof(val, NULL);
+            else if (strcmp(key, "blur_boost") == 0) t.glass.blur_boost = strtof(val, NULL);
         } else if (strcmp(section, "shape") == 0) {
             if (strcmp(key, "pad") == 0) t.shape.pad = atoi(val);
             else if (strcmp(key, "gap") == 0) t.shape.gap = atoi(val);

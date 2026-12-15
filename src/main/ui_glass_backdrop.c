@@ -1062,6 +1062,7 @@ void backdrop_push_glass(void)
         g->kind = s->kind;
         g->liquid = s->liquid ? 1 : 0;
         g->card = s->kind == GLASS_CARD ? 1 : 0;
+        g->blur_boost = theme_style()->glass.blur_boost;
     }
     /* g_surfaces is prepended (LIFO), so this array is in reverse creation
      * order.  Glass must paint in creation order: the sidebar panel first,
@@ -1902,6 +1903,8 @@ void backdrop_build(int w, int h)
         const char *name = NULL;
         int preset = theme_current_preset();
         if (preset == 1) name = "wallpapers/paper-white.png";
+        else if (preset == 2) name = "wallpapers/sunset.png";
+        else if (preset == 3) name = "wallpapers/forest.png";
         else if (preset >= 0 && preset < 4) name = "wallpapers/deep-space.png";
         if (name) {
             char *path = asset_path(name);

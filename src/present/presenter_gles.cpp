@@ -701,6 +701,7 @@ public:
                 glUniform1f(gl_.refract, refract);
                 glUniform1f(gl_.disp, disp);
                 glUniform1f(gl_.blur_lod, lod);
+                if (g->blur_boost > 0.0f) lod += g->blur_boost;
                 glUniform1f(gl_.highlight, highlight);
                 glUniform1f(gl_.sharp_rim, sharp_rim);
                 glDrawArrays(GL_TRIANGLES, 0, 3);

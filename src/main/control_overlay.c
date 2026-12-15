@@ -37,6 +37,9 @@
 #include <wayland-client.h>
 
 #include "ui_kit.h"
+#include "config.h"
+#include "theme.h"
+#include "theme_auto.h"
 
 #define CTRL_W 960
 #define CTRL_H 740
@@ -87,8 +90,12 @@ static size_t g_buf_size;
 static lv_obj_t *g_cards[CTRL_ROWS];
 static lv_obj_t *g_values[CTRL_ROWS];
 static lv_obj_t *g_title;
+static lv_obj_t *g_scr;
 static lv_obj_t *g_panel;
 static lv_obj_t *g_detail;
+static int g_theme_preset = -1;
+static char g_last_state_sig[8192];
+static void build_ui(void);
 static lv_obj_t *g_list_obj;
 static uint8_t *g_base;
 static int64_t g_render_until;
@@ -949,7 +956,7 @@ static void update_ui(void)
     for (int i = 0; i < CTRL_ROWS; i++) {
         if (!g_cards[i]) continue;
         bool selected = i == g_focus;
-        lv_obj_set_style_border_color(g_cards[i], lv_color_hex(0xFFFFFF), 0);
+        lv_obj_set_style_border_color(g_cards[i], lv_color_hex(uik.line), 0);
         lv_obj_set_style_border_opa(g_cards[i], selected ? 46 : 24, 0);
         lv_obj_set_style_border_width(g_cards[i], 1, 0);
         if (g_values[i]) lv_label_set_text(g_values[i], g_state[i]);
@@ -992,7 +999,7 @@ static void build_device_pane(void)
     char title[64];
     snprintf(title, sizeof(title), "%s  %d",
              is_bt ? "蓝牙设备" : "可用网络", g_dev_count);
-    pane_label(g_detail, title, g_font_name, 0xFFFFFF, 0, 2,
+    pane_label(g_detail, title, g_font_name, uik.text, 0, 2,
                CTRL_PANE_W - 24, 42);
 
     lv_obj_t *list = lv_obj_create(g_detail);
@@ -1007,7 +1014,7 @@ static void build_device_pane(void)
 
     if (g_dev_count == 0) {
         pane_label(list, is_bt ? "未发现设备" : "未发现网络",
-                   g_font_small, 0xFFFFFF, 10, 8, CTRL_PANE_W - 40, 36);
+                   g_font_small, uik.text, 10, 8, CTRL_PANE_W - 40, 36);
         return;
     }
 
@@ -1018,11 +1025,11 @@ static void build_device_pane(void)
         bool connected = (g_dev_flags[i] & 1) != 0;
         int y = i * (CTRL_LIST_ROW_H + 4);
         lv_obj_t *row = pane_box(list, 0, y, CTRL_PANE_W - 16,
-                                 CTRL_LIST_ROW_H, 20, 0x0A0F18,
+                                 CTRL_LIST_ROW_H, 20, uik.row,
                                  focused ? 58 : (connected ? 48 : 38));
         lv_obj_set_style_border_width(row, 1, 0);
         lv_obj_set_style_border_color(row,
-            lv_color_hex(connected ? 0x30D158 : 0xFFFFFF), 0);
+            lv_color_hex(connected ? uik.ok : uik.line), 0);
         lv_obj_set_style_border_opa(row, focused ? 30 : (connected ? 95 : 22), 0);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         add_tap(row, is_bt ? "bt %d" : "wifi %d", idx, idx);
@@ -1037,10 +1044,10 @@ static void build_device_pane(void)
         int ty = (CTRL_LIST_ROW_H - 40) / 2;
         int iy = (CTRL_LIST_ROW_H - 36) / 2;
         pane_label(row, is_bt ? LV_SYMBOL_BLUETOOTH : LV_SYMBOL_WIFI,
-                   g_font_small, connected ? 0x30D158 : 0xFFFFFF,
+                   g_font_small, connected ? uik.ok : uik.text,
                    14, iy, 34, 36);
         lv_obj_t *nm = pane_label(row, g_dev_name[i], g_font_small,
-                                 connected ? 0xFFFFFF : 0xFFFFFF,
+                                 uik.text,
                                  50, ty, CTRL_PANE_W - 200, 40);
         lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
         char meta[64] = "";
@@ -1056,7 +1063,7 @@ static void build_device_pane(void)
         }
         if (meta[0]) {
             lv_obj_t *m = pane_label(row, meta, g_font_small,
-                                     connected ? 0x30D158 : 0xFFFFFF,
+                                     connected ? uik.ok : uik.text,
                                      CTRL_PANE_W - 170, ty, 130, 40);
             lv_obj_set_style_text_align(m, LV_TEXT_ALIGN_RIGHT, 0);
             lv_label_set_long_mode(m, LV_LABEL_LONG_DOT);
@@ -1080,7 +1087,7 @@ static void build_power_pane(void)
     int pad = 18;
     int cw = CTRL_PANE_W - pad * 2;
     int y = 2;
-    pane_label(g_detail, "电源", g_font_name, 0xFFFFFF, 0, y, 120, 48);
+    pane_label(g_detail, "电源", g_font_name, uik.text, 0, y, 120, 48);
     y += 54;
 
     /* Battery hero. */
@@ -1099,11 +1106,11 @@ static void build_power_pane(void)
     } else {
         snprintf(health, sizeof(health), "电池健康度 未知");
     }
-    pane_label(g_detail, big, g_font_big, 0xFFFFFF, pad, y, 200, 88);
-    pane_label(g_detail, sub, g_font_small, 0xFFFFFF, pad + 200, y + 10,
+    pane_label(g_detail, big, g_font_big, uik.text, pad, y, 200, 88);
+    pane_label(g_detail, sub, g_font_small, uik.text, pad + 200, y + 10,
                cw - 200, 40);
     pane_label(g_detail, health, g_font_tiny,
-               g_health >= 80 ? 0x30D158 : (g_health >= 60 ? 0xFFD60A : 0xAEB8C8),
+               g_health >= 80 ? uik.ok : (g_health >= 60 ? uik.warn : uik.dim),
                pad + 200, y + 50, cw - 200, 34);
     y += 94;
     pane_divider(g_detail, pad, y, cw);
@@ -1119,7 +1126,7 @@ static void build_power_pane(void)
         bool section_focus = g_col == 1 &&
             ((gpu && g_power_row == 1) || (!gpu && g_power_row == 0));
         g_power_labels[m] = pane_label(g_detail, gpu ? "GPU" : "CPU",
-                   g_font_small, section_focus ? 0x64D2FF : 0xFFFFFF,
+                   g_font_small, section_focus ? uik.accent2 : uik.text,
                    pad, y, 62, 40);
         int gap = 8;
         int bx = pad + 58;
@@ -1133,10 +1140,10 @@ static void build_power_pane(void)
             int px = bx + i * (bw + gap);
             if (px + bw > pad + cw) bw = pad + cw - px;
             lv_obj_t *pill = pane_box(g_detail, px, y - 6, bw, 46, 23,
-                                      current ? 0x0A84FF : 0x202A36,
+                                      current ? uik.accent : uik.pill,
                                       current ? 150 : 235);
             lv_obj_set_style_border_width(pill, 1, 0);
-            lv_obj_set_style_border_color(pill, lv_color_hex(0xFFFFFF), 0);
+            lv_obj_set_style_border_color(pill, lv_color_hex(uik.line), 0);
             lv_obj_set_style_border_opa(pill, 26, 0);
             lv_obj_add_flag(pill, LV_OBJ_FLAG_CLICKABLE);
             add_tap(pill, gpu ? "gmode %d" : "cmode %d", mv, mv);
@@ -1146,7 +1153,8 @@ static void build_power_pane(void)
                 g_focus_radius = 23;
             }
             const char *lab = gpu ? g_gpu_labels[i] : g_perf_labels[i];
-            lv_obj_t *l = pane_label(pill, lab, g_font_tiny, 0xFFFFFF,
+            lv_obj_t *l = pane_label(pill, lab, g_font_tiny,
+                                     current ? 0xFFFFFFu : uik.text,
                                      0, 7, bw, 32);
             lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
         }
@@ -1159,8 +1167,8 @@ static void build_power_pane(void)
     char bpct[24];
     if (g_bright_avail) snprintf(bpct, sizeof(bpct), "%d%%", g_bright);
     else snprintf(bpct, sizeof(bpct), "--");
-    pane_label(g_detail, "亮度", g_font_small, 0xFFFFFF, pad, y, 120, 40);
-    lv_obj_t *bv = pane_label(g_detail, bpct, g_font_small, 0xFFFFFF,
+    pane_label(g_detail, "亮度", g_font_small, uik.text, pad, y, 120, 40);
+    lv_obj_t *bv = pane_label(g_detail, bpct, g_font_small, uik.text,
                               pad + cw - 98, y, 90, 40);
     lv_obj_set_style_text_align(bv, LV_TEXT_ALIGN_RIGHT, 0);
     pane_slider(g_detail, pad, y + 42, cw, g_bright,
@@ -1188,18 +1196,20 @@ static void build_power_pane(void)
         g_focus_obj = g_power_mark[0];
         g_focus_radius = 12;
     }
-    pane_label(g_detail, "风扇", g_font_small, 0xFFFFFF, pad, y, 78, 40);
-    pane_label(g_detail, fan_s, g_font_small, 0xFFFFFF, pad + 72, y,
+    pane_label(g_detail, "风扇", g_font_small, uik.text, pad, y, 78, 40);
+    pane_label(g_detail, fan_s, g_font_small, uik.text, pad + 72, y,
                cw - 220, 40);
     lv_obj_t *ftog = pane_box(g_detail, pad + cw - 96, y - 6, 96, 40, 20,
-                               g_fan_manual ? 0x0A84FF : 0x202A36, 235);
+                               g_fan_manual ? uik.accent : uik.pill, 235);
     lv_obj_set_style_border_width(ftog, 1, 0);
-    lv_obj_set_style_border_color(ftog, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_color(ftog, lv_color_hex(uik.line), 0);
     lv_obj_set_style_border_opa(ftog, 30, 0);
     lv_obj_add_flag(ftog, LV_OBJ_FLAG_CLICKABLE);
     add_tap(ftog, "fantoggle", -1, -1);
     lv_obj_t *ftl = pane_label(ftog, g_fan_manual ? "手动" : "自动",
-                               g_font_tiny, 0xFFFFFF, 0, 5, 96, 32);
+                               g_font_tiny,
+                               g_fan_manual ? 0xFFFFFFu : uik.text,
+                               0, 5, 96, 32);
     lv_obj_set_style_text_align(ftl, LV_TEXT_ALIGN_CENTER, 0);
     int fan_pct = g_fan_pct < 5 ? 5 : (g_fan_pct > 100 ? 100 : g_fan_pct);
     pane_slider(g_detail, pad, y + 42, cw, fan_pct,
@@ -1211,18 +1221,18 @@ static void build_power_pane(void)
         g_focus_radius = 10;
     }
     lv_obj_t *fpersist = pane_box(g_detail, pad, y, cw, 44, 12,
-                                  0x0A0F18, 40);
+                                  uik.row, 40);
     lv_obj_add_flag(fpersist, LV_OBJ_FLAG_CLICKABLE);
     add_tap(fpersist, "fanpersist", -1, -1);
     pane_label(fpersist, g_fan_persist ? "持久化风扇: 开" : "持久化风扇: 关",
-               g_font_small, g_fan_persist ? 0x64D2FF : 0xFFFFFF,
+               g_font_small, g_fan_persist ? uik.accent2 : uik.text,
                12, 7, cw - 24, 36);
     y += 54;
     pane_divider(g_detail, pad, y, cw);
     y += 10;
 
     /* Advanced frequency. */
-    lv_obj_t *advhead = pane_box(g_detail, pad, y, cw, 44, 10, 0x0A0F18, 0);
+    lv_obj_t *advhead = pane_box(g_detail, pad, y, cw, 44, 10, uik.row, 0);
     lv_obj_add_flag(advhead, LV_OBJ_FLAG_CLICKABLE);
     add_tap(advhead, "advtoggle", -1, -1);
     g_power_mark[2] = pane_focus_marker(g_detail, pad, y, cw, 44, 10);
@@ -1230,9 +1240,9 @@ static void build_power_pane(void)
         g_focus_obj = g_power_mark[2];
         g_focus_radius = 10;
     }
-    pane_label(advhead, "高级频率", g_font_small, 0xFFFFFF, 6, 5, 260, 36);
+    pane_label(advhead, "高级频率", g_font_small, uik.text, 6, 5, 260, 36);
     lv_obj_t *chev = pane_label(advhead, g_adv_open ? LV_SYMBOL_UP : LV_SYMBOL_DOWN,
-                                g_font_tiny, 0xFFFFFF, cw - 40, 7, 30, 30);
+                                g_font_tiny, uik.text, cw - 40, 7, 30, 30);
     (void)chev;
     y += 50;
     if (g_adv_open) {
@@ -1249,7 +1259,7 @@ static void build_power_pane(void)
                          a->cur + 1, a->max + 1);
             else
                 snprintf(lab, sizeof(lab), "%s  %d MHz", a->label, a->display);
-            pane_label(g_detail, lab, g_font_small, 0xFFFFFF, pad + 4, y, cw - 8, 40);
+            pane_label(g_detail, lab, g_font_small, uik.text, pad + 4, y, cw - 8, 40);
             char cmd[64];
             snprintf(cmd, sizeof(cmd), a->gpu ? "advgpu %%d" : "advcpu %d %%d",
                      a->cluster);
@@ -1259,22 +1269,22 @@ static void build_power_pane(void)
             y += 70;
         }
         int bw = (cw - 8) / 2;
-        lv_obj_t *rst = pane_box(g_detail, pad, y, bw, 44, 12, 0x202A36, 235);
+        lv_obj_t *rst = pane_box(g_detail, pad, y, bw, 44, 12, uik.pill, 235);
         lv_obj_add_flag(rst, LV_OBJ_FLAG_CLICKABLE);
         add_tap(rst, "advrestore", -1, -1);
         g_adv_btn[0] = rst;
-        lv_obj_t *rl = pane_label(rst, "恢复自动", g_font_tiny, 0xFFFFFF,
+        lv_obj_t *rl = pane_label(rst, "恢复自动", g_font_tiny, uik.text,
                                   0, 7, bw, 34);
         lv_obj_set_style_text_align(rl, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_t *fp = pane_box(g_detail, pad + bw + 8, y, bw, 44, 12,
-                                0x202A36, 235);
+                                uik.pill, 235);
         lv_obj_add_flag(fp, LV_OBJ_FLAG_CLICKABLE);
         add_tap(fp, "freqpersist", -1, -1);
         g_adv_btn[1] = fp;
         char fpl[40];
         snprintf(fpl, sizeof(fpl), "持久化: %s", g_freq_persist ? "开" : "关");
         lv_obj_t *fl = pane_label(fp, fpl, g_font_tiny,
-                                  g_freq_persist ? 0x64D2FF : 0xFFFFFF,
+                                  g_freq_persist ? uik.accent2 : uik.text,
                                   0, 7, bw, 34);
         lv_obj_set_style_text_align(fl, LV_TEXT_ALIGN_CENTER, 0);
         if (g_col == 1 && g_power_row == 4 && g_adv_open) {
@@ -1292,7 +1302,7 @@ static void build_power_pane(void)
     /* CPU scheduler (sched_ext / SCX) entry row. */
     pane_divider(g_detail, pad, y, cw);
     y += 10;
-    lv_obj_t *scxrow = pane_box(g_detail, pad, y, cw, 44, 12, 0x0A0F18, 40);
+    lv_obj_t *scxrow = pane_box(g_detail, pad, y, cw, 44, 12, uik.row, 40);
     lv_obj_add_flag(scxrow, LV_OBJ_FLAG_CLICKABLE);
     add_tap(scxrow, "scxopen", -1, -1);
     g_scx_mark = pane_focus_marker(g_detail, pad, y, cw, 44, 12);
@@ -1300,7 +1310,7 @@ static void build_power_pane(void)
         g_focus_obj = g_scx_mark;
         g_focus_radius = 12;
     }
-    pane_label(scxrow, "CPU 调度器", g_font_small, 0xFFFFFF, 12, 5, 170, 36);
+    pane_label(scxrow, "CPU 调度器", g_font_small, uik.text, 12, 5, 170, 36);
     char scxv[128];
     if (!g_scx_available)
         snprintf(scxv, sizeof(scxv), "不可用");
@@ -1310,7 +1320,7 @@ static void build_power_pane(void)
         snprintf(scxv, sizeof(scxv), "%s",
                  g_scx_status[0] ? g_scx_status : "默认（EEVDF）");
     lv_obj_t *sv = pane_label(scxrow, scxv, g_font_tiny,
-                              g_scx_warn[0] ? 0xFFD60A : 0x64D2FF,
+                              g_scx_warn[0] ? uik.warn : uik.accent2,
                               180, 7, cw - 192, 32);
     lv_obj_set_style_text_align(sv, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_long_mode(sv, LV_LABEL_LONG_DOT);
@@ -1319,7 +1329,7 @@ static void build_power_pane(void)
     lv_obj_t *hint = pane_label(g_detail,
         g_col == 1 ? "A 应用   B 返回"
                    : "右键进入电源调节   B 返回",
-        g_font_tiny, 0xFFFFFF, pad, y + 4, cw, 34);
+        g_font_tiny, uik.text, pad, y + 4, cw, 34);
     (void)hint;
 
     lv_obj_update_layout(g_detail);
@@ -1344,12 +1354,12 @@ static void build_volume_pane(void)
     int pad = 14;
     int cw = CTRL_PANE_W - pad * 2;
     int y = 2;
-    pane_label(g_detail, "音量", g_font_name, 0xFFFFFF, 0, y, 120, 48);
+    pane_label(g_detail, "音量", g_font_name, uik.text, 0, y, 120, 48);
     char top[64];
     if (!g_vol_avail) snprintf(top, sizeof(top), "系统音量不可用");
     else if (g_vol_muted) snprintf(top, sizeof(top), "主音量 静音");
     else snprintf(top, sizeof(top), "主音量 %d%%", g_vol);
-    lv_obj_t *tv = pane_label(g_detail, top, g_font_small, 0xFFFFFF,
+    lv_obj_t *tv = pane_label(g_detail, top, g_font_small, uik.text,
                               cw - 240, y + 8, 240, 40);
     lv_obj_set_style_text_align(tv, LV_TEXT_ALIGN_RIGHT, 0);
     y += 56;
@@ -1373,10 +1383,10 @@ static void build_volume_pane(void)
         int row_h = 60;
         int x = sub ? 14 : 0;
         int w = cw - 6 - (sub ? 14 : 0);
-        lv_obj_t *row = pane_box(list, x, ry, w, row_h, 12, 0x0A0F18,
+        lv_obj_t *row = pane_box(list, x, ry, w, row_h, 12, uik.row,
                                  focused ? 46 : (sub ? 28 : 36));
         lv_obj_set_style_border_width(row, 1, 0);
-        lv_obj_set_style_border_color(row, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(uik.line), 0);
         lv_obj_set_style_border_opa(row, focused ? 30 : 20, 0);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         add_tap(row, "volact %d", i, i);
@@ -1390,10 +1400,10 @@ static void build_volume_pane(void)
 
         int tx = 14;
         if (r->selected) {
-            pane_label(row, LV_SYMBOL_OK, g_font_tiny, 0x30D158, 12, 14, 26, 30);
+            pane_label(row, LV_SYMBOL_OK, g_font_tiny, uik.ok, 12, 14, 26, 30);
             tx = 34;
         }
-        lv_obj_t *lab = pane_label(row, r->label, g_font_small, 0xFFFFFF,
+        lv_obj_t *lab = pane_label(row, r->label, g_font_small, uik.text,
                                    tx, 6, w - tx - 160, 40);
         lv_label_set_long_mode(lab, LV_LABEL_LONG_DOT);
         char val[96];
@@ -1402,14 +1412,14 @@ static void build_volume_pane(void)
             snprintf(val, sizeof(val), "%s%d%%", r->muted ? "静音 " : "", r->pct);
         if (val[0]) {
             lv_obj_t *v = pane_label(row, val, g_font_small,
-                                     r->selected ? 0x64D2FF : 0xFFFFFF,
+                                     r->selected ? uik.accent2 : uik.text,
                                      w - 156, 6, 140, 40);
             lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
             lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
         }
         if (r->expandable)
             pane_label(row, r->expanded ? LV_SYMBOL_UP : LV_SYMBOL_DOWN,
-                       g_font_tiny, 0xFFFFFF, w - 30, 12, 26, 30);
+                       g_font_tiny, uik.text, w - 30, 12, 26, 30);
         if (r->pct >= 0) {
             char cmd[40];
             snprintf(cmd, sizeof(cmd), "volset %d %%d", i);
@@ -1436,10 +1446,10 @@ static void build_scx_pane(void)
     int pad = 14;
     int cw = CTRL_PANE_W - pad * 2;
     int y = 2;
-    lv_obj_t *back = pane_box(g_detail, pad, y + 4, 96, 40, 12, 0x202A36, 235);
+    lv_obj_t *back = pane_box(g_detail, pad, y + 4, 96, 40, 12, uik.pill, 235);
     lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
     add_tap(back, "scxback", -1, -1);
-    lv_obj_t *bl = pane_label(back, LV_SYMBOL_LEFT " 返回", g_font_tiny, 0xFFFFFF, 0, 6, 96, 32);
+    lv_obj_t *bl = pane_label(back, LV_SYMBOL_LEFT " 返回", g_font_tiny, uik.text, 0, 6, 96, 32);
     lv_obj_set_style_text_align(bl, LV_TEXT_ALIGN_CENTER, 0);
     char scx_title[128];
     if (g_scx_pane == 2) {
@@ -1453,7 +1463,7 @@ static void build_scx_pane(void)
         snprintf(scx_title, sizeof(scx_title), "CPU 调度器");
     }
     pane_label(g_detail, scx_title,
-               g_font_name, 0xFFFFFF, pad + 108, y, cw - 108, 48);
+               g_font_name, uik.text, pad + 108, y, cw - 108, 48);
     y += 54;
 
     char phase_s[64];
@@ -1471,21 +1481,21 @@ static void build_scx_pane(void)
     int top_h = tiny_h > 28 ? tiny_h : 28;
     int warn_h = g_scx_warn[0] ? (tiny_h * 2 + 4) : 0;
     int card_h = 6 + top_h + 2 + small_h + 4 + warn_h + 4;
-    lv_obj_t *card = pane_box(g_detail, pad, y, cw, card_h, 16, 0x0A0F18, 44);
+    lv_obj_t *card = pane_box(g_detail, pad, y, cw, card_h, 16, uik.row, 44);
     lv_obj_set_style_border_width(card, 1, 0);
-    lv_obj_set_style_border_color(card, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(uik.line), 0);
     lv_obj_set_style_border_opa(card, 22, 0);
-    pane_label(card, "当前生效", g_font_tiny, 0xDCE6F5, 14, 4, 160, top_h);
-    lv_obj_t *pv = pane_label(card, phase_s, g_font_tiny, 0xFFFFFF,
+    pane_label(card, "当前生效", g_font_tiny, uik.subtext, 14, 4, 160, top_h);
+    lv_obj_t *pv = pane_label(card, phase_s, g_font_tiny, uik.text,
                               cw - 224, 4, 210, top_h);
     lv_obj_set_style_text_align(pv, LV_TEXT_ALIGN_RIGHT, 0);
     int status_y = 4 + top_h + 2;
     lv_obj_t *st = pane_label(card, g_scx_status[0] ? g_scx_status : "默认（EEVDF）",
-                              g_font_small, 0x64D2FF, 14, status_y,
+                              g_font_small, uik.accent2, 14, status_y,
                               cw - 28, small_h);
     lv_label_set_long_mode(st, LV_LABEL_LONG_DOT);
     if (g_scx_warn[0]) {
-        lv_obj_t *wl = pane_label(card, g_scx_warn, g_font_tiny, 0xFFD60A,
+        lv_obj_t *wl = pane_label(card, g_scx_warn, g_font_tiny, uik.warn,
                                   14, status_y + small_h + 2,
                                   cw - 28, warn_h - 2);
         lv_label_set_long_mode(wl, LV_LABEL_LONG_WRAP);
@@ -1496,7 +1506,7 @@ static void build_scx_pane(void)
         "实验性/性能取向功能，可能影响帧率、发热和续航。\n"
         "停止或出错会自动回退到内核默认 EEVDF。\n"
         "推荐首选 scx_lavd，备选 scx_bpfland。",
-        g_font_tiny, 0xDCE6F5, pad, y, cw, tiny_h * 3 + 4);
+        g_font_tiny, uik.subtext, pad, y, cw, tiny_h * 3 + 4);
     lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
     y += tiny_h * 3 + 10;
 
@@ -1510,9 +1520,9 @@ static void build_scx_pane(void)
         bool focused = g_col == 1 && focus == i;
         int rh = 60;
         lv_obj_t *row = pane_box(g_detail, pad, y, cw, rh, 12,
-                                 0x0A0F18, focused ? 58 : 38);
+                                 uik.row, focused ? 58 : 38);
         lv_obj_set_style_border_width(row, 1, 0);
-        lv_obj_set_style_border_color(row, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(uik.line), 0);
         lv_obj_set_style_border_opa(row, focused ? 34 : 20, 0);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         add_tap(row, g_scx_pane == 2 ? "scxmode %d" : "scxsched %d", i, i);
@@ -1524,15 +1534,15 @@ static void build_scx_pane(void)
         }
         int tx = 14;
         if (r->selected) {
-            pane_label(row, LV_SYMBOL_OK, g_font_tiny, 0x30D158, 12, 14, 26, 30);
+            pane_label(row, LV_SYMBOL_OK, g_font_tiny, uik.ok, 12, 14, 26, 30);
             tx = 38;
         }
         int lw = cw - tx - (r->note[0] ? 132 : 24);
-        lv_obj_t *lab = pane_label(row, r->label, g_font_small, 0xFFFFFF,
+        lv_obj_t *lab = pane_label(row, r->label, g_font_small, uik.text,
                                    tx, 4, lw, 36);
         lv_label_set_long_mode(lab, LV_LABEL_LONG_DOT);
         if (r->note[0]) {
-            lv_obj_t *nv = pane_label(row, r->note, g_font_tiny, 0xDCE6F5,
+            lv_obj_t *nv = pane_label(row, r->note, g_font_tiny, uik.subtext,
                                       cw - 128, 8, 116, 32);
             lv_obj_set_style_text_align(nv, LV_TEXT_ALIGN_RIGHT, 0);
             lv_label_set_long_mode(nv, LV_LABEL_LONG_DOT);
@@ -1540,7 +1550,7 @@ static void build_scx_pane(void)
         y += rh + 7;
     }
     lv_obj_t *hint = pane_label(g_detail, "A 选择   B 返回", g_font_tiny,
-                                0xFFFFFF, pad, y + 4, cw, 34);
+                                uik.text, pad, y + 4, cw, 34);
     (void)hint;
     lv_obj_update_layout(g_detail);
     if (g_col == 1 && g_focus_obj) detail_ensure_visible(g_focus_obj);
@@ -1629,10 +1639,10 @@ static void update_focus_only(void)
             } else {
             if (g_power_labels[0])
                 lv_obj_set_style_text_color(g_power_labels[0],
-                    lv_color_hex(g_power_row == 0 ? 0x64D2FF : 0xFFFFFF), 0);
+                    lv_color_hex(g_power_row == 0 ? uik.accent2 : uik.text), 0);
             if (g_power_labels[1])
                 lv_obj_set_style_text_color(g_power_labels[1],
-                    lv_color_hex(g_power_row == 1 ? 0x64D2FF : 0xFFFFFF), 0);
+                    lv_color_hex(g_power_row == 1 ? uik.accent2 : uik.text), 0);
 
             if (g_power_row == 0 || g_power_row == 1) {
                 int m = g_power_row;
@@ -1814,8 +1824,40 @@ static void make_sig(const char *s, char *dst, size_t cap)
     dst[o] = 0;
 }
 
+static int overlay_theme_preset(const Config *cfg)
+{
+    if (cfg->theme_auto)
+        return theme_auto_is_dark(cfg->auto_dark_min,
+                                  cfg->auto_light_min) ? 0 : 1;
+    if (cfg->theme_name[0]) {
+        int named = theme_find(cfg->theme_name);
+        if (named >= 0) return named;
+    }
+    int preset = cfg->theme;
+    if (preset < 0 || preset >= theme_preset_count()) preset = 0;
+    return preset;
+}
+
+static bool refresh_theme(void)
+{
+    Config cfg;
+    config_init(&cfg);
+    config_load(&cfg);
+    int preset = overlay_theme_preset(&cfg);
+    config_free(&cfg);
+    if (preset == g_theme_preset) return false;
+    g_theme_preset = preset;
+    theme_set_preset(preset);
+    uik_apply_palette(&PAL);
+    return true;
+}
+
 static void parse_state(const char *s)
 {
+    if (refresh_theme()) {
+        build_ui();
+        g_last_state_sig[0] = 0;
+    }
     g_dev_count = 0;
     g_adv_count = 0;
     g_volrow_count = 0;
@@ -1934,12 +1976,11 @@ static void parse_state(const char *s)
             copy_field(r->value, sizeof(r->value), f[9]);
         }
     }
-    static char last_sig[8192];
     char sig[8192];
     make_sig(s, sig, sizeof(sig));
-    bool need_rebuild = strcmp(last_sig, sig) != 0;
+    bool need_rebuild = strcmp(g_last_state_sig, sig) != 0;
     if (need_rebuild)
-        snprintf(last_sig, sizeof(last_sig), "%s", sig);
+        snprintf(g_last_state_sig, sizeof(g_last_state_sig), "%s", sig);
     free(copy);
     update_ui();
     if (need_rebuild) build_detail();
@@ -2157,18 +2198,30 @@ static void compute_ui_scale(void)
 
 static void build_ui(void)
 {
-    g_font_title = load_cjk_font(SC(48), sym_font(28));
-    g_font_name = load_cjk_font(SC(34), sym_font(20));
-    g_font_small = load_cjk_font(SC(30), sym_font(16));
-    g_font_tiny = load_cjk_font(SC(26), sym_font(16));
-    g_font_big = load_cjk_font(SC(66), sym_font(28));
+    if (!g_font_title) {
+        g_font_title = load_cjk_font(SC(48), sym_font(28));
+        g_font_name = load_cjk_font(SC(34), sym_font(20));
+        g_font_small = load_cjk_font(SC(30), sym_font(16));
+        g_font_tiny = load_cjk_font(SC(26), sym_font(16));
+        g_font_big = load_cjk_font(SC(66), sym_font(28));
+    }
 
-    lv_obj_t *scr = lv_obj_create(NULL);
-    lv_obj_remove_style_all(scr);
-    lv_obj_set_size(scr, g_w, g_h);
-    lv_obj_set_style_bg_opa(scr, LV_OPA_TRANSP, 0);
-    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
-    lv_screen_load(scr);
+    if (!g_scr) {
+        g_scr = lv_obj_create(NULL);
+        lv_obj_remove_style_all(g_scr);
+        lv_obj_set_size(g_scr, g_w, g_h);
+        lv_obj_set_style_bg_opa(g_scr, LV_OPA_TRANSP, 0);
+        lv_obj_remove_flag(g_scr, LV_OBJ_FLAG_SCROLLABLE);
+        lv_screen_load(g_scr);
+    } else {
+        lv_obj_clean(g_scr);
+    }
+    g_tap_count = 0;
+    g_focus_obj = NULL;
+    g_focus_radius = 0;
+    g_last_section = -1;
+    g_detail_viewkey = -1;
+    lv_obj_t *scr = g_scr;
 
     /* The compositor supplies the frosted backdrop; only a faint rim and the
      * text are drawn here. */
@@ -2179,7 +2232,7 @@ static void build_ui(void)
     g_title = lv_label_create(panel);
     lv_label_set_text(g_title, "控制中心");
     lv_obj_set_style_text_font(g_title, g_font_title, 0);
-    lv_obj_set_style_text_color(g_title, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_color(g_title, lv_color_hex(uik.text), 0);
     lv_obj_set_pos(g_title, SC(32), SC(18));
 
     static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量"};
@@ -2187,8 +2240,8 @@ static void build_ui(void)
         LV_SYMBOL_WIFI, LV_SYMBOL_BLUETOOTH, LV_SYMBOL_CHARGE,
         LV_SYMBOL_VOLUME_MAX
     };
-    static const uint32_t colors[CTRL_ROWS] = {
-        0x0A84FF, 0x0A84FF, 0x30D158, 0x0A84FF
+    uint32_t colors[CTRL_ROWS] = {
+        uik.accent, uik.accent, uik.ok, uik.accent
     };
     for (int i = 0; i < CTRL_ROWS; i++) {
         lv_obj_t *c = uik_glass_card(panel, SC(CTRL_CARD_X),
@@ -2270,6 +2323,8 @@ int main(void)
     compute_ui_scale();
     lv_init();
     lv_tick_set_cb(tick_cb);
+    theme_init();
+    refresh_theme();
     g_disp = lv_display_create(g_w, g_h);
     g_buf_size = (size_t)g_w * g_h * 4u;
     g_buf = calloc(1, g_buf_size);

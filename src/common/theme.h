@@ -41,6 +41,7 @@ typedef struct {
     int blur_passes;    /* 1..3 box-blur iterations */
     float white_wash;   /* extra milk wash factor on top of fill_white */
     float lens;         /* rim-lens displacement multiplier */
+    float blur_boost;   /* extra frosted blur (mip levels) for this theme */
 } GlassStyle;
 
 typedef struct {

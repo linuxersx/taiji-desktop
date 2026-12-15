@@ -43,6 +43,9 @@
 #include <wayland-client.h>
 
 #include "ui_kit.h"
+#include "config.h"
+#include "theme.h"
+#include "theme_auto.h"
 
 #define DLG_MAX_W 3000
 #define DLG_MAX_H 2400
@@ -81,6 +84,7 @@ static int g_h = 640;
  * with the sheet so a 4K output does not get tiny text. */
 static float g_ui_scale = 1.0f;
 static float g_built_scale;
+static int g_theme_preset = -1;
 static inline int SC(int v) { return (int)lround((double)v * (double)g_ui_scale); }
 static size_t g_buf_cap;
 static int g_out_w = 0, g_out_h = 0;  /* compositor output */
@@ -560,15 +564,18 @@ static void layout_rows(void)
              * behind the full-screen sheet, this translucent fill + bright
              * rim makes each button read as the same material. */
             lv_obj_set_style_radius(r, rh / 2, 0);
-            lv_obj_set_style_bg_color(r, lv_color_hex(0xEAF2FF), 0);
-            lv_obj_set_style_bg_grad_color(r, lv_color_hex(0x93AFCB), 0);
+            lv_obj_set_style_bg_color(r, lv_color_hex(
+                uik.light ? uik.card_top : 0xEAF2FF), 0);
+            lv_obj_set_style_bg_grad_color(r, lv_color_hex(
+                uik.light ? uik.bg : 0x93AFCB), 0);
             lv_obj_set_style_bg_grad_dir(r, LV_GRAD_DIR_VER, 0);
-            lv_obj_set_style_bg_opa(r, 46, 0);
+            lv_obj_set_style_bg_opa(r, uik.light ? 120 : 46, 0);
             lv_obj_set_style_border_width(r, 1, 0);
-            lv_obj_set_style_border_color(r, lv_color_hex(0xFFFFFF), 0);
-            lv_obj_set_style_border_opa(r, 52, 0);
+            lv_obj_set_style_border_color(r, lv_color_hex(
+                uik.light ? uik.line : 0xFFFFFF), 0);
+            lv_obj_set_style_border_opa(r, uik.light ? 36 : 52, 0);
             lv_obj_set_style_shadow_width(r, SC(24), 0);
-            lv_obj_set_style_shadow_color(r, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_shadow_color(r, lv_color_hex(uik.shadow), 0);
             lv_obj_set_style_shadow_opa(r, 70, 0);
         }
         if (g_row_labels[i]) {
@@ -632,6 +639,34 @@ static bool peek_size(const char *msg, int *w, int *h)
     if (ww < 200 || hh < 200) return false;
     *w = ww;
     *h = hh;
+    return true;
+}
+
+static int overlay_theme_preset(const Config *cfg)
+{
+    if (cfg->theme_auto)
+        return theme_auto_is_dark(cfg->auto_dark_min,
+                                  cfg->auto_light_min) ? 0 : 1;
+    if (cfg->theme_name[0]) {
+        int named = theme_find(cfg->theme_name);
+        if (named >= 0) return named;
+    }
+    int preset = cfg->theme;
+    if (preset < 0 || preset >= theme_preset_count()) preset = 0;
+    return preset;
+}
+
+static bool refresh_theme(void)
+{
+    Config cfg;
+    config_init(&cfg);
+    config_load(&cfg);
+    int preset = overlay_theme_preset(&cfg);
+    config_free(&cfg);
+    if (preset == g_theme_preset) return false;
+    g_theme_preset = preset;
+    theme_set_preset(preset);
+    uik_apply_palette(&PAL);
     return true;
 }
 
@@ -1324,6 +1359,8 @@ int main(void)
     }
     lv_init();
     lv_tick_set_cb(tick_cb);
+    theme_init();
+    refresh_theme();
     g_disp = lv_display_create(g_w, g_h);
     g_buf_cap = (size_t)DLG_MAX_W * DLG_MAX_H * 4u;
     g_buf = calloc(1, g_buf_cap);
@@ -1362,7 +1399,8 @@ int main(void)
                     float want = g_built_scale;
                     if (peek_size(msg, &pw, &ph))
                         want = dialog_scale_for(pw);
-                    if (fabsf(want - g_built_scale) > 0.05f) {
+                    bool theme_changed = refresh_theme();
+                    if (fabsf(want - g_built_scale) > 0.05f || theme_changed) {
                         /* New output scale: rebuild the sheet content so the
                          * fonts and paddings match the new sheet size. */
                         static char copy[32768];
