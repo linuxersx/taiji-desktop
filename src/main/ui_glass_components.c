@@ -370,9 +370,9 @@ void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
         else if (kind == UI_PAD_XBOX) glow = 0x3FCF55;
         else if (kind == UI_PAD_SWITCH) glow = 0xFF4A52;
         lv_obj_set_style_shadow_color(badge, lv_color_hex(glow), 0);
-        lv_obj_set_style_shadow_opa(badge, 135, 0);
-        lv_obj_set_style_shadow_width(badge, (int)((float)bs * 0.60f), 0);
-        lv_obj_set_style_shadow_spread(badge, (int)((float)bs * 0.03f), 0);
+        lv_obj_set_style_shadow_opa(badge, 175, 0);
+        lv_obj_set_style_shadow_width(badge, (int)((float)bs * 1.35f), 0);
+        lv_obj_set_style_shadow_spread(badge, (int)((float)bs * 0.08f), 0);
         lv_obj_set_style_shadow_offset_x(badge, 0, 0);
         lv_obj_set_style_shadow_offset_y(badge, 0, 0);
     }
