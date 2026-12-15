@@ -350,17 +350,14 @@ void ui_comp_bar_glow(lv_obj_t *bar, bool on)
         lv_obj_set_style_shadow_width(bar, 0, 0);
         return;
     }
-    int h = lv_obj_get_height(bar);
-    if (h < 20) h = 70;
+    /* Only the top and bottom edges carry a thin lit white rim (the rounded
+     * end caps stay natural), like the reference action bar. */
     lv_obj_set_style_border_width(bar, 1, 0);
-    lv_obj_set_style_border_color(bar, lv_color_hex(0xE4F5FF), 0);
-    lv_obj_set_style_border_opa(bar, 210, 0);
-    lv_obj_set_style_shadow_color(bar, lv_color_hex(0x8FD0FF), 0);
-    lv_obj_set_style_shadow_opa(bar, 150, 0);
-    lv_obj_set_style_shadow_width(bar, (int)((float)h * 0.46f), 0);
-    lv_obj_set_style_shadow_spread(bar, 0, 0);
-    lv_obj_set_style_shadow_offset_x(bar, 0, 0);
-    lv_obj_set_style_shadow_offset_y(bar, 0, 0);
+    lv_obj_set_style_border_side(bar,
+                                 LV_BORDER_SIDE_TOP | LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_color(bar, lv_color_hex(0xE8F5FF), 0);
+    lv_obj_set_style_border_opa(bar, 225, 0);
+    lv_obj_set_style_shadow_width(bar, 0, 0);
 }
 
 void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
@@ -383,21 +380,31 @@ void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
     if (bs < 14) bs = 14;
     int bx = (int)(h * 0.28f + 0.5f);
     int by = (h - bs) / 2;
+    /* Outer halo ring behind the controller badge: the badge interior stays
+     * opaque and unlit, only the ring outside bleeds soft brand-coloured
+     * light. */
+    UiPadKind pad_kind = ui_pad_kind(c->controller);
+    uint32_t glow = 0x9FB8D8;
+    if (pad_kind == UI_PAD_PS) glow = 0x3E8BFF;
+    else if (pad_kind == UI_PAD_XBOX) glow = 0x3FCF55;
+    else if (pad_kind == UI_PAD_SWITCH) glow = 0xFF4A52;
+    int halo_pad = bs >= 30 ? 3 : 2;
+    lv_obj_t *halo = lv_obj_create(bar);
+    lv_obj_remove_style_all(halo);
+    lv_obj_set_pos(halo, bx - halo_pad, by - halo_pad);
+    lv_obj_set_size(halo, bs + halo_pad * 2, bs + halo_pad * 2);
+    lv_obj_set_style_radius(halo, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(halo, lv_color_hex(glow), 0);
+    lv_obj_set_style_bg_opa(halo, 150, 0);
+    lv_obj_set_style_shadow_color(halo, lv_color_hex(glow), 0);
+    lv_obj_set_style_shadow_opa(halo, 180, 0);
+    lv_obj_set_style_shadow_width(halo, (int)((float)bs * 1.25f), 0);
+    lv_obj_set_style_shadow_spread(halo, 0, 0);
+    lv_obj_set_style_shadow_offset_x(halo, 0, 0);
+    lv_obj_set_style_shadow_offset_y(halo, 0, 0);
+    lv_obj_remove_flag(halo, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *badge = ui_comp_pad_badge(bar, bx, by, bs, c->controller);
-    if (badge) {
-        /* Soft glow around the connected-controller badge, tinted by family. */
-        UiPadKind kind = ui_pad_kind(c->controller);
-        uint32_t glow = 0x9FB8D8;
-        if (kind == UI_PAD_PS) glow = 0x3E8BFF;
-        else if (kind == UI_PAD_XBOX) glow = 0x3FCF55;
-        else if (kind == UI_PAD_SWITCH) glow = 0xFF4A52;
-        lv_obj_set_style_shadow_color(badge, lv_color_hex(glow), 0);
-        lv_obj_set_style_shadow_opa(badge, 175, 0);
-        lv_obj_set_style_shadow_width(badge, (int)((float)bs * 1.35f), 0);
-        lv_obj_set_style_shadow_spread(badge, (int)((float)bs * 0.08f), 0);
-        lv_obj_set_style_shadow_offset_x(badge, 0, 0);
-        lv_obj_set_style_shadow_offset_y(badge, 0, 0);
-    }
+    if (badge) lv_obj_set_style_shadow_width(badge, 0, 0);
 
     int gap = (int)(h * 0.20f + 0.5f);
     int lx = bx + bs + gap;
