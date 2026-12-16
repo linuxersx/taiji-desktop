@@ -21,6 +21,7 @@ export TAIJI_COMPOSITOR_SOCKET="$RUNTIME/$IPC_NAME"
 export TAIJI_WM=/usr/libexec/taiji/taiji-wm
 export TAIJI_WM_LIB=/usr/libexec/taiji/taiji-wm-lib
 export LIBSEAT_BACKEND="${LIBSEAT_BACKEND:-logind}"
+export SDL_JOYSTICK_HIDAPI=0
 
 COMP_PID=""
 LOOP_PID=""

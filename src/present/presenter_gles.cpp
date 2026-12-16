@@ -42,13 +42,19 @@ const char* kFS = R"GLSL(
 precision highp float;
 in vec2 v_uv;
 uniform sampler2D u_overlay;
+uniform sampler2D u_slide_from;
 uniform float u_fade;
 uniform float u_flip;
 uniform vec2 u_size;
+uniform vec2 u_img_size;
 uniform vec4 u_focus;
 uniform float u_focus_on;
 uniform float u_phase;
 uniform float u_focus_r;
+uniform float u_slide_on;
+uniform float u_slide_t;
+uniform float u_slide_px;
+uniform vec2 u_slide_band;
 out vec4 o_color;
 
 vec3 hsv2rgb(vec3 c)
@@ -60,7 +66,28 @@ vec3 hsv2rgb(vec3 c)
 void main()
 {
     vec2 tuv = vec2(v_uv.x, u_flip > 0.5 ? 1.0 - v_uv.y : v_uv.y);
-    vec4 ui = texture(u_overlay, tuv);
+    vec4 ui;
+    if (u_slide_on > 0.5 && u_flip > 0.5) {
+        vec2 pxy = vec2(v_uv.x * u_img_size.x, (1.0 - v_uv.y) * u_img_size.y);
+        if (pxy.y >= u_slide_band.x && pxy.y <= u_slide_band.y) {
+            float s = u_slide_px;
+            float t = u_slide_t;
+            float dx = (1.0 - t) * s;
+            float unew = pxy.x - dx;
+            if (unew >= 0.0 && unew <= u_img_size.x) {
+                ui = texture(u_overlay, vec2(unew / u_img_size.x,
+                                             pxy.y / u_img_size.y));
+            } else {
+                float pold = clamp(pxy.x + t * s, 0.0, u_img_size.x);
+                ui = texture(u_slide_from, vec2(pold / u_img_size.x,
+                                                1.0 - pxy.y / u_img_size.y));
+            }
+        } else {
+            ui = texture(u_overlay, tuv);
+        }
+    } else {
+        ui = texture(u_overlay, tuv);
+    }
     /* LVGL stores straight (non-premultiplied) ARGB.  Keep the surface alpha:
      * transparent desktop pixels must let the compositor wallpaper show
      * through instead of being flattened to opaque black. */
@@ -98,6 +125,38 @@ void main()
 }
 )GLSL";
 
+
+const char* kZoomFS = R"GLSL(
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_img;
+uniform vec2 u_sz;
+uniform float u_radius;
+uniform float u_alpha;
+out vec4 o_color;
+
+float sdRound(vec2 p, vec2 b, float r)
+{
+    vec2 q = abs(p) - b + vec2(r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}
+
+void main()
+{
+    vec2 q = v_uv * u_sz;
+    vec2 p = q - u_sz * 0.5;
+    vec2 b = max(u_sz * 0.5 - vec2(1.0), vec2(1.0));
+    float r = min(u_radius, min(b.x, b.y));
+    float sd = sdRound(p, b, r);
+    float aa = max(length(vec2(dFdx(sd), dFdy(sd))), 1e-3);
+    float cov = clamp(0.5 - sd / aa, 0.0, 1.0);
+    if (cov <= 0.002) discard;
+    vec4 c = texture(u_img, vec2(v_uv.x, 1.0 - v_uv.y));
+    float a = c.a * cov * u_alpha;
+    o_color = vec4(c.rgb * a, a);
+}
+)GLSL";
 
 const char* kGlassVS = R"GLSL(
 #version 300 es
@@ -320,6 +379,31 @@ GLuint compile(GLenum type, const char* src, std::string* err)
     return s;
 }
 
+/* Same cubic-bezier(0, 0, 0.58, 1) curve as LVGL's lv_anim_path_ease_out,
+ * used by the control-centre focus frame move. */
+static float focus_ease_out(float t)
+{
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    const float x1 = 0.0f, x2 = 0.58f;
+    float u = t;
+    for (int i = 0; i < 6; i++) {
+        float mu = 1.0f - u;
+        float x = 3.0f * mu * mu * u * x1 + 3.0f * mu * u * u * x2 + u * u * u;
+        float dx = 3.0f * mu * mu * x1 + 6.0f * mu * u * (x2 - x1) +
+                   3.0f * u * u * (1.0f - x2);
+        if (dx < 0.0f) dx = -dx;
+        if (dx < 1e-5f) break;
+        float nu = u - (x - t) / dx;
+        if (nu < 0.0f) nu = 0.0f;
+        if (nu > 1.0f) nu = 1.0f;
+        u = nu;
+    }
+    float mu = 1.0f - u;
+    /* y control points are 0 and 1. */
+    return 3.0f * mu * u * u + u * u * u;
+}
+
 class GLESPresenter final : public Presenter {
 public:
     explicit GLESPresenter(SDL_Window* win) : win_(win) {}
@@ -381,6 +465,33 @@ public:
         }
         if (gvs) glDeleteShader(gvs);
         if (gfs) glDeleteShader(gfs);
+        {
+            GLuint zvs = compile(GL_VERTEX_SHADER, kVS, err);
+            GLuint zfs = zvs ? compile(GL_FRAGMENT_SHADER, kZoomFS, err) : 0;
+            if (zvs && zfs) {
+                zoom_prog_ = glCreateProgram();
+                glAttachShader(zoom_prog_, zvs);
+                glAttachShader(zoom_prog_, zfs);
+                glLinkProgram(zoom_prog_);
+                GLint zlink = 0;
+                glGetProgramiv(zoom_prog_, GL_LINK_STATUS, &zlink);
+                zoom_ok_ = zlink != 0;
+                if (!zoom_ok_) {
+                    char zlog[2048] = {0};
+                    glGetProgramInfoLog(zoom_prog_, sizeof(zlog), nullptr, zlog);
+                    fprintf(stderr, "[presenter] zoom link failed: %s\n", zlog);
+                    glDeleteProgram(zoom_prog_);
+                    zoom_prog_ = 0;
+                } else {
+                    zoom_loc_img_ = glGetUniformLocation(zoom_prog_, "u_img");
+                    zoom_loc_sz_ = glGetUniformLocation(zoom_prog_, "u_sz");
+                    zoom_loc_radius_ = glGetUniformLocation(zoom_prog_, "u_radius");
+                    zoom_loc_alpha_ = glGetUniformLocation(zoom_prog_, "u_alpha");
+                }
+            }
+            if (zvs) glDeleteShader(zvs);
+            if (zfs) glDeleteShader(zfs);
+        }
         if (glass_ok_) {
             gl_.wall = glGetUniformLocation(glass_prog_, "u_wall");
             gl_.page = glGetUniformLocation(glass_prog_, "u_page");
@@ -410,6 +521,7 @@ public:
 
     const char* name() const override { return name_.c_str(); }
     BackendApi api() const override { return BackendApi::OpenGLES30; }
+    bool focus_animating() const override { return focus_anim_; }
     bool resize(int w, int h) override { w_ = w; h_ = h; return true; }
 
     void begin_frame() override {}
@@ -468,6 +580,112 @@ public:
 
     bool glass_supported() const override { return glass_ok_; }
 
+    bool zoom_supported() const override { return zoom_ok_; }
+    bool zoom_active() const override { return zoom_ok_ && zoom_on_ && zoom_tex_; }
+
+    void set_zoom_image(const uint8_t* rgba, int w, int h) override
+    {
+        if (!rgba || w <= 0 || h <= 0) {
+            if (zoom_tex_) { glDeleteTextures(1, &zoom_tex_); zoom_tex_ = 0; }
+        if (slide_tex_) { glDeleteTextures(1, &slide_tex_); slide_tex_ = 0; }
+            zoom_img_w_ = zoom_img_h_ = 0;
+            return;
+        }
+        if (!zoom_tex_) {
+            glGenTextures(1, &zoom_tex_);
+            glBindTexture(GL_TEXTURE_2D, zoom_tex_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+        glBindTexture(GL_TEXTURE_2D, zoom_tex_);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, rgba);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        zoom_img_w_ = w;
+        zoom_img_h_ = h;
+    }
+
+    void set_zoom_quad(float x, float y, float w, float h, float radius,
+                       float alpha, bool on) override
+    {
+        zoom_x_ = x; zoom_y_ = y; zoom_w_ = w; zoom_h_ = h;
+        zoom_r_ = radius < 0.0f ? 0.0f : radius;
+        zoom_alpha_ = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha);
+        zoom_on_ = on && w > 0.0f && h > 0.0f;
+    }
+
+    bool slide_supported() const override { return prog_ != 0; }
+    bool slide_active() const override { return slide_on_; }
+
+    bool slide_prepare(int slide_px, int top, int bottom) override
+    {
+        if (!prog_ || !tex_ || tex_w_ <= 0 || tex_h_ <= 0 || !has_overlay_)
+            return false;
+        int tw = tex_w_, th = tex_h_;
+        if (!slide_tex_ || slide_w_ != tw || slide_h_ != th) {
+            if (slide_tex_) glDeleteTextures(1, &slide_tex_);
+            glGenTextures(1, &slide_tex_);
+            glBindTexture(GL_TEXTURE_2D, slide_tex_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0, GL_RGBA,
+                         GL_UNSIGNED_BYTE, nullptr);
+            slide_w_ = tw;
+            slide_h_ = th;
+        }
+        GLint prev_fbo = 0;
+        GLint prev_vp[4] = {0, 0, 0, 0};
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+        glGetIntegerv(GL_VIEWPORT, prev_vp);
+        GLuint fbo = 0;
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D, slide_tex_, 0);
+        glViewport(0, 0, tw, th);
+        glDisable(GL_BLEND);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_DEPTH_TEST);
+        glUseProgram(prog_);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, tex_);
+        glUniform1i(glGetUniformLocation(prog_, "u_overlay"), 0);
+        glUniform1f(glGetUniformLocation(prog_, "u_fade"), 1.0f);
+        glUniform1f(glGetUniformLocation(prog_, "u_flip"), 1.0f);
+        glUniform2f(glGetUniformLocation(prog_, "u_size"),
+                    (float)w_, (float)h_);
+        glUniform2f(glGetUniformLocation(prog_, "u_img_size"),
+                    (float)tw, (float)th);
+        glUniform1f(glGetUniformLocation(prog_, "u_focus_on"), 0.0f);
+        glUniform1f(glGetUniformLocation(prog_, "u_slide_on"), 0.0f);
+        glBindVertexArray(vao_);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+        glDeleteFramebuffers(1, &fbo);
+        glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+        glEnable(GL_BLEND);
+        slide_px_ = (float)slide_px;
+        slide_top_ = (float)top;
+        slide_bottom_ = (float)bottom;
+        slide_t_ = 0.0f;
+        slide_on_ = true;
+        return true;
+    }
+
+    void slide_set_progress(float t) override
+    {
+        slide_t_ = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    }
+
+    void slide_clear() override { slide_on_ = false; }
+
     void request_page_capture() override { capture_page_next_ = true; }
     void set_page_live(bool live) override { page_live_ = live; }
     void set_page_pass(bool pass) override { page_pass_ = pass; }
@@ -522,6 +740,7 @@ public:
         focus_target_[2] = (float)w; focus_target_[3] = (float)h;
         focus_target_r_ = (float)radius;
         focus_target_on_ = on && w > 4 && h > 4;
+        if (!focus_target_on_) focus_anim_ = false;
         if (focus_target_on_ &&
             (focus_target_[0] != focus_from_target_[0] ||
              focus_target_[1] != focus_from_target_[1] ||
@@ -545,6 +764,7 @@ public:
              * previous (possibly off-screen) rect. */
             for (int i = 0; i < 4; i++) focus_[i] = focus_target_[i];
             focus_r_ = focus_target_r_;
+            focus_anim_ = false;
             focus_on_ = true;
         }
     }
@@ -595,6 +815,7 @@ public:
             glUniform2f(glGetUniformLocation(prog_, "u_size"),
                         (float)dw, (float)dh);
             glUniform1f(glGetUniformLocation(prog_, "u_focus_on"), 0.0f);
+            glUniform1f(glGetUniformLocation(prog_, "u_slide_on"), 0.0f);
             glBindVertexArray(vao_);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             glBindVertexArray(0);
@@ -720,21 +941,16 @@ public:
             last_anim_ms_ = now_ms;
             if (!focus_target_on_) {
                 focus_on_ = false;
+                focus_anim_ = false;
             } else {
-                float dx = focus_target_[0] - focus_from_[0];
-                float dy = focus_target_[1] - focus_from_[1];
-                if (dx * dx + dy * dy > 300.0f * 300.0f) {
-                    for (int i = 0; i < 4; i++) focus_[i] = focus_target_[i];
-                    focus_r_ = focus_target_r_;
-                    focus_anim_ = false;
-                } else if (focus_anim_) {
-                    float t = (float)(now_ms - focus_anim_ms_) / 160.0f;
+                if (focus_anim_) {
+                    float t = (float)(now_ms - focus_anim_ms_) / 170.0f;
                     if (t >= 1.0f) {
                         for (int i = 0; i < 4; i++) focus_[i] = focus_target_[i];
                         focus_r_ = focus_target_r_;
                         focus_anim_ = false;
                     } else {
-                        float e = 1.0f - (1.0f - t) * (1.0f - t);
+                        float e = focus_ease_out(t);
                         for (int i = 0; i < 4; i++)
                             focus_[i] = focus_from_[i] +
                                         (focus_target_[i] - focus_from_[i]) * e;
@@ -752,14 +968,27 @@ public:
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, tex_);
             glUniform1i(glGetUniformLocation(prog_, "u_overlay"), 0);
+            bool slide_draw = slide_on_ && slide_tex_ != 0;
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, slide_draw ? slide_tex_ : tex_);
+            glUniform1i(glGetUniformLocation(prog_, "u_slide_from"), 1);
+            glActiveTexture(GL_TEXTURE0);
             glUniform1f(glGetUniformLocation(prog_, "u_fade"), fade_);
             glUniform1f(glGetUniformLocation(prog_, "u_flip"), 1.0f);
             glUniform2f(glGetUniformLocation(prog_, "u_size"),
                         (float)dw, (float)dh);
+            glUniform2f(glGetUniformLocation(prog_, "u_img_size"),
+                        (float)tex_w_, (float)tex_h_);
+            glUniform1f(glGetUniformLocation(prog_, "u_slide_on"),
+                        slide_draw ? 1.0f : 0.0f);
+            glUniform1f(glGetUniformLocation(prog_, "u_slide_t"), slide_t_);
+            glUniform1f(glGetUniformLocation(prog_, "u_slide_px"), slide_px_);
+            glUniform2f(glGetUniformLocation(prog_, "u_slide_band"),
+                        slide_top_, slide_bottom_);
             glUniform4f(glGetUniformLocation(prog_, "u_focus"),
                         focus_[0], focus_[1], focus_[2], focus_[3]);
             glUniform1f(glGetUniformLocation(prog_, "u_focus_on"),
-                        (!page_pass_ && focus_on_) ? 1.0f : 0.0f);
+                        (!page_pass_ && focus_on_ && !slide_draw) ? 1.0f : 0.0f);
             glUniform1f(glGetUniformLocation(prog_, "u_focus_r"), focus_r_);
             double now = (double)SDL_GetTicks() / 1000.0;
             glUniform1f(glGetUniformLocation(prog_, "u_phase"),
@@ -767,6 +996,9 @@ public:
             glBindVertexArray(vao_);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             glBindVertexArray(0);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glActiveTexture(GL_TEXTURE0);
         }
         if (page_pass_ && dw > 0 && dh > 0) {
             if (!page_tex_) {
@@ -788,6 +1020,32 @@ public:
             glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, dw, dh);
             glGenerateMipmap(GL_TEXTURE_2D);
         }
+        if (zoom_on_ && zoom_tex_ && zoom_ok_) {
+            float scx = w_ > 0 ? (float)dw / (float)w_ : 1.0f;
+            float scy = h_ > 0 ? (float)dh / (float)h_ : 1.0f;
+            int rx = (int)(zoom_x_ * scx + 0.5f);
+            int ry = (int)(zoom_y_ * scy + 0.5f);
+            int rw = (int)(zoom_w_ * scx + 0.5f);
+            int rh = (int)(zoom_h_ * scy + 0.5f);
+            if (rw > 0 && rh > 0) {
+                glUseProgram(zoom_prog_);
+                glDisable(GL_SCISSOR_TEST);
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                glViewport(rx, dh - (ry + rh), rw, rh);
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, zoom_tex_);
+                glUniform1i(zoom_loc_img_, 0);
+                glUniform2f(zoom_loc_sz_, (float)rw, (float)rh);
+                glUniform1f(zoom_loc_radius_, zoom_r_ * scx);
+                glUniform1f(zoom_loc_alpha_, zoom_alpha_);
+                glBindVertexArray(vao_);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                glBindVertexArray(0);
+                glBindTexture(GL_TEXTURE_2D, 0);
+                glViewport(0, 0, dw, dh);
+            }
+        }
         glFlush();
         if (!page_pass_) SDL_GL_SwapWindow(win_);
         last_ms_ = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 /
@@ -805,6 +1063,8 @@ private:
         if (page_tex_) { glDeleteTextures(1, &page_tex_); page_tex_ = 0; }
         free(page_px_); page_px_ = nullptr; page_w_ = page_h_ = 0; page_dirty_ = false;
         if (glass_prog_) { glDeleteProgram(glass_prog_); glass_prog_ = 0; }
+        if (zoom_prog_) { glDeleteProgram(zoom_prog_); zoom_prog_ = 0; }
+        if (zoom_tex_) { glDeleteTextures(1, &zoom_tex_); zoom_tex_ = 0; }
         if (vao_) { glDeleteVertexArrays(1, &vao_); vao_ = 0; }
         if (prog_) { glDeleteProgram(prog_); prog_ = 0; }
         if (ctx_) { SDL_GL_DestroyContext(ctx_); ctx_ = nullptr; }
@@ -848,6 +1108,19 @@ private:
     uint32_t focus_anim_ms_ = 0;
     bool focus_anim_ = false;
     float focus_target_r_ = 8.0f;
+    GLuint zoom_prog_ = 0, zoom_tex_ = 0;
+    GLint zoom_loc_img_ = -1, zoom_loc_sz_ = -1, zoom_loc_radius_ = -1,
+          zoom_loc_alpha_ = -1;
+    bool zoom_ok_ = false;
+    bool zoom_on_ = false;
+    int zoom_img_w_ = 0, zoom_img_h_ = 0;
+    float zoom_x_ = 0, zoom_y_ = 0, zoom_w_ = 0, zoom_h_ = 0;
+    float zoom_r_ = 0, zoom_alpha_ = 1.0f;
+    GLuint slide_tex_ = 0;
+    int slide_w_ = 0, slide_h_ = 0;
+    bool slide_on_ = false;
+    float slide_t_ = 0.0f;
+    float slide_px_ = 0.0f, slide_top_ = 0.0f, slide_bottom_ = 0.0f;
     bool focus_on_ = false;
     bool focus_target_on_ = false;
     uint32_t last_anim_ms_ = 0;

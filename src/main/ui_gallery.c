@@ -45,6 +45,7 @@ static int per_page(void);
 static int g_viewing = -1;      /* index in g_shots, -1 = none */
 static int g_confirm_delete = -1; /* index, -1 = none */
 static bool g_confirm_batch;    /* confirm deletes every selected shot */
+static bool g_preview_standalone; /* preview overlaid on the running app */
 static int g_view_action;       /* 0 delete, 1 keep/save in the preview */
 static char g_sel_paths[GAL_MAX][PATH_MAX];
 static int g_sel_count;
@@ -54,6 +55,7 @@ static lv_obj_t *g_view_buttons[2];
 static lv_obj_t *g_view_labels[2];
 static time_t g_dir_mtime;
 static int64_t g_last_scan_ms;
+static void viewer_refresh(void);
 
 static bool shot_selected(const char *path)
 {
@@ -195,6 +197,10 @@ static void close_viewer(void)
     g_viewing = -1;
     g_confirm_delete = -1;
     g_confirm_batch = false;
+    if (g_preview_standalone) {
+        if (g_app) app_shot_preview_finish(g_app);
+        return;
+    }
     if (g_app) app_rebuild(g_app);
 }
 
@@ -257,6 +263,10 @@ static void viewer_activate(App *app)
     } else {
         g_viewing = -1;
     }
+    if (g_preview_standalone) {
+        app_shot_preview_finish(app);
+        return;
+    }
     app_rebuild(app);
 }
 
@@ -305,6 +315,81 @@ void gallery_open_preview(App *app, const char *path)
     int pp = per_page();
     if (pp > 0) g_page = idx / pp;
     app_rebuild(app);
+}
+
+bool gallery_standalone_preview_active(void)
+{
+    return g_preview_standalone;
+}
+
+bool gallery_open_preview_standalone(App *app, const char *path)
+{
+    if (!app) return false;
+    g_app = app;
+    g_preview_standalone = true;
+    if (g_viewer_overlay) {
+        if (lv_obj_is_valid(g_viewer_overlay)) lv_obj_del(g_viewer_overlay);
+        g_viewer_overlay = NULL;
+    }
+    if (g_confirm_overlay) {
+        if (lv_obj_is_valid(g_confirm_overlay)) lv_obj_del(g_confirm_overlay);
+        g_confirm_overlay = NULL;
+    }
+    gallery_scan();
+    int idx = -1;
+    if (path && *path) {
+        for (int i = 0; i < g_shot_count; i++) {
+            if (strcmp(g_shots[i].path, path) == 0) { idx = i; break; }
+        }
+    }
+    if (idx < 0 && g_shot_count > 0) idx = 0;
+    if (idx < 0) {
+        g_preview_standalone = false;
+        return false;
+    }
+    g_focus = idx;
+    g_viewing = idx;
+    g_view_action = 1;
+    g_confirm_delete = -1;
+    g_confirm_batch = false;
+    app->screen = SCREEN_GALLERY;
+    app_rebuild(app);
+    return true;
+}
+
+void gallery_close_standalone_preview(App *app)
+{
+    gallery_reset_overlays();
+    g_preview_standalone = false;
+    if (app) ui_discard_current_root(app);
+}
+
+void gallery_standalone_preview_input(App *app, InputAction action)
+{
+    if (!app || !g_preview_standalone) return;
+    if (g_viewing < 0) {
+        app_shot_preview_finish(app);
+        return;
+    }
+    if (action == IN_CANCEL || action == IN_B) {
+        g_viewing = -1;
+        app_shot_preview_finish(app);
+        return;
+    }
+    if (action == IN_LEFT || action == IN_RIGHT) {
+        g_view_action = g_view_action == 0 ? 1 : 0;
+        viewer_refresh();
+        return;
+    }
+    if (action == IN_CONFIRM || action == IN_A) {
+        viewer_activate(app);
+        return;
+    }
+    if (action == IN_X) {
+        g_view_action = 0;
+        viewer_activate(app);
+        return;
+    }
 }
 
 static void delete_yes_cb(lv_event_t *e)
@@ -387,12 +472,17 @@ static void build_viewer(App *app, lv_obj_t *parent, int w, int h)
     lv_obj_t *screen = lv_screen_active();
     int sw = lv_obj_get_width(screen);
     int sh = lv_obj_get_height(screen);
-    int bx = 0, by = 0, bw = 0, bh = 0;
-    ui_glass_bar_rect(&bx, &by, &bw, &bh);
     int top = sh * 9 / 100;
-    int bottom = (bw > 100 && bh > 20 && by > top && by < sh) ? by
-                                                              : sh * 915 / 1000;
-    (void)bx;
+    int bottom = sh * 915 / 1000;
+    if (!g_preview_standalone) {
+        int bx = 0, by = 0, bw = 0, bh = 0;
+        ui_glass_bar_rect(&bx, &by, &bw, &bh);
+        if (bw > 100 && bh > 20 && by > top && by < sh) bottom = by;
+        (void)bx;
+    } else {
+        top = sh * 7 / 100;
+        bottom = sh * 93 / 100;
+    }
     int free_h = bottom - top;
     if (free_h < 160) free_h = sh;
 
@@ -438,7 +528,7 @@ static void build_viewer(App *app, lv_obj_t *parent, int w, int h)
     lv_obj_set_pos(ov, 0, 0);
     lv_obj_set_size(ov, sw, sh);
     lv_obj_set_style_bg_color(ov, lv_color_hex(PAL.overlay & 0xFFFFFF), 0);
-    lv_obj_set_style_bg_opa(ov, 210, 0);
+    lv_obj_set_style_bg_opa(ov, g_preview_standalone ? 140 : 210, 0);
     lv_obj_add_flag(ov, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(ov, viewer_click_cb, LV_EVENT_CLICKED, app);
     lv_obj_move_foreground(ov);
@@ -810,6 +900,18 @@ void ui_build_gallery(App *app)
 {
     if (!app) return;
     g_app = app;
+    if (g_preview_standalone) {
+        float prev_s = ui_draw_scale();
+        float prev_b = ui_get_base_scale();
+        g_build_base = prev_b;
+        ui_set_draw_scale(1.0f);
+        ui_set_base_scale(1.0f);
+        if (g_viewing >= 0 && g_viewing < g_shot_count)
+            build_viewer(app, NULL, 0, 0);
+        ui_set_base_scale(prev_b);
+        ui_set_draw_scale(prev_s);
+        return;
+    }
     app->desk_side = 3;
     app->desk_on_side = true;
     if (getenv("TGD_GALLERY_TRACE")) fprintf(stderr, "[g1] before frame\n");

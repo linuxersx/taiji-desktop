@@ -134,14 +134,30 @@ lv_obj_t *uik_glass_panel(lv_obj_t *parent, int x, int y, int w, int h,
     return p;
 }
 
-void uik_style_glass_card(lv_obj_t *c)
+void uik_style_glass_row(lv_obj_t *c)
 {
-    int w = lv_obj_get_width(c), h = lv_obj_get_height(c);
+    if (!c) return;
     lv_obj_set_style_radius(c, uik.radius_card, 0);
     lv_obj_set_style_bg_opa(c, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_grad_dir(c, LV_GRAD_DIR_NONE, 0);
     lv_obj_set_style_border_width(c, 1, 0);
     lv_obj_set_style_border_color(c, lv_color_hex(uik.line), 0);
     lv_obj_set_style_border_opa(c, 26, 0);
+    lv_obj_set_style_shadow_width(c, 0, 0);
+    lv_obj_set_style_shadow_opa(c, 0, 0);
+}
+
+void uik_style_glass_pill(lv_obj_t *c, int radius)
+{
+    uik_style_glass_row(c);
+    if (!c) return;
+    lv_obj_set_style_radius(c, radius, 0);
+}
+
+void uik_style_glass_card(lv_obj_t *c)
+{
+    int w = lv_obj_get_width(c), h = lv_obj_get_height(c);
+    uik_style_glass_row(c);
     lv_obj_t *top = uik_box(c, 20, 1, w - 40, 1, 1,
                             uik.light ? 0xFFFFFFu : uik.line, 70);
     (void)top;

@@ -157,7 +157,8 @@ static void list_dlg_send(App *app)
     if (w > 1400) w = 1400;
     int maxh = (int)((float)usable_h * 0.94f * base);
     if (maxh < 300) maxh = 300;
-    if (h < 300) h = 300;
+    int min_h = g_list_dlg.sel_kind == DLG_SEL_CONFIRM ? 250 : 300;
+    if (h < min_h) h = min_h;
     if (h > maxh) h = maxh;
     /* Input dialogs sit above the on-screen keyboard instead of under it. */
     /* The text/search dialogs always drive the on-screen keyboard: reserve
@@ -192,6 +193,9 @@ static void list_dlg_send(App *app)
     if (g_list_dlg.block[0] && used < 32000)
         used += (size_t)snprintf(msg + used, 32768 - used,
                                  "\x1f@block\x1e%s", g_list_dlg.block);
+    if (g_list_dlg.sel_kind == DLG_SEL_CONFIRM && used < 32000)
+        used += (size_t)snprintf(msg + used, 32768 - used,
+                                 "\x1f@confirm\x1e" "1");
     if (kb_off > 0 && used < 32000)
         used += (size_t)snprintf(msg + used, 32768 - used,
                                  "\x1f@offset\x1e%d", kb_off);
@@ -730,7 +734,7 @@ void ui_build_modal_confirm(App *app)
                    "{A} 确认 / {B} 取消");
     ui_label_center(panel, confirm_hint, FONT_XS, PAL.text3, 0, 254, 600, 20);
     const char *cl[2] = {"确认", "取消"};
-    dialog_publish_list(app, app->modal_title, DLG_SEL_CONFIRM, 0.50f, 0.56f,
+    dialog_publish_list(app, app->modal_title, DLG_SEL_CONFIRM, 0.44f, 0.29f,
                         cl, NULL, 2, app->modal_body,
                         "A 确认 / B 取消");
 }

@@ -9,6 +9,7 @@
 #include "taiji-compositor/view.h"
 #include "taiji-compositor/xdg_shell.h"
 #include "taiji-compositor/blur.h"
+#include "taiji-compositor/ipc.h"
 
 struct taiji_popup {
 	struct taiji_server *server;
@@ -86,8 +87,14 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
 	}
 	/* Any client frame under the OSD changes the glass backdrop. */
 	struct wlr_surface *surface = view->xdg_toplevel->base->surface;
-	if (view->server != NULL && surface != NULL && surface->mapped) {
-		taiji_blur_mark_dirty(view->server, NULL);
+	if (view->server != NULL && surface != NULL) {
+		if (surface->mapped)
+			taiji_blur_mark_dirty(view->server, NULL);
+		/* Complete a workspace-when-committed request only after the new
+		 * surface state has been applied to the scene buffer, so switching
+		 * workspaces can never briefly show the previous Taiji frame. */
+		taiji_ipc_workspace_commit(view->server, view->workspace,
+			(uint64_t)surface->current.seq);
 	}
 }
 

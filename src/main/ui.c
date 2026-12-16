@@ -2146,6 +2146,19 @@ void ui_invalidate_all(void)
     page_cache_drop_all();
 }
 
+void ui_discard_current_root(struct App *app)
+{
+    if (!app) return;
+    g_toast_obj = NULL;
+    g_focus_obj = NULL;
+    g_modal_return_focus = NULL;
+    if (app->ui.root && lv_obj_is_valid(app->ui.root)) {
+        if (g_cur_root == app->ui.root) g_cur_root = NULL;
+        lv_obj_del(app->ui.root);
+    }
+    app->ui.root = NULL;
+}
+
 static void page_cache_drop_all(void)
 {
     g_focus_obj = NULL;
@@ -2439,7 +2452,8 @@ void ui_build(App *app)
     /* Persistent bottom bar: drawn on the root at the home bar's slot so it
      * stays put whatever page is showing. */
     int64_t p3 = lv_tick_get();
-    if (app->screen != SCREEN_HOME) ui_draw_bottom_bar(app);
+    if (app->screen != SCREEN_HOME && !app->shot_preview_active)
+        ui_draw_bottom_bar(app);
     if (app->screen == SCREEN_GALLERY) gallery_raise_overlays();
     int64_t p4 = lv_tick_get();
     if (getenv("TAIJI_PROFILE_BUILD"))
@@ -2450,7 +2464,8 @@ void ui_build(App *app)
     g_cur_root = app->ui.root;
     /* Save before creating the transient toast widget so cached pages never
      * contain a toast child whose lifetime is shorter than the cache. */
-    if (app->modal == MODAL_NONE) page_cache_save(app);
+    if (app->modal == MODAL_NONE && !app->shot_preview_active)
+        page_cache_save(app);
     if (app->toast_text[0] && app->toast_until > lv_tick_get()) {
         ui_toast(app, app->toast_text);
     }
@@ -3087,7 +3102,7 @@ void ui_tick(App *app)
         app->pending_overview_focus = -1;
         if (app->screen == SCREEN_OVERVIEW) {
             app->overview_focus = focus;
-            app_rebuild(app);
+            ui_build_overview_focus(app);
         }
     }
     if (app->pending_overview_activate >= 0) {

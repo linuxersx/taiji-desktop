@@ -7,6 +7,9 @@ STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/taiji"
 STATE_FILE="${TAIJI_STATE_FILE:-$STATE_DIR/state}"
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || printf '.')
 . "$SELF_DIR/taiji-task-lib" 2>/dev/null || . /usr/libexec/taiji/taiji-task-lib
+if [ -r "${TAIJI_WM_LIB:-/usr/libexec/taiji/taiji-wm-lib}" ]; then
+    . "${TAIJI_WM_LIB:-/usr/libexec/taiji/taiji-wm-lib}"
+fi
 SCALE_HELPER="${TAIJI_SCALE_HELPER:-$SELF_DIR/taiji-scale}"
 [ -x "$SCALE_HELPER" ] || SCALE_HELPER="/usr/libexec/taiji/taiji-scale"
 THUMB_DIR="$STATE_DIR/thumbs"
@@ -93,6 +96,15 @@ switch_to_taiji() {
             printf '%s\n' "$SHOT" > "$STATE_DIR/overview_shrink" 2>/dev/null || true
             chmod 600 "$STATE_DIR/overview_shrink" 2>/dev/null || true
         fi
+        # Remember Taiji's surface commit sequence before asking it to build
+        # the overview while hidden.  The compositor below only switches the
+        # workspace after it has actually processed a newer Taiji commit, so
+        # the old home/page frame can never flash for a frame first.
+        _ws_min_seq=""
+        if [ "${TAIJI_WM_BACKEND:-none}" = "custom" ] && [ -n "${TAIJI_WM:-}" ]; then
+            _ws_min_seq=$("$TAIJI_WM" view-seq taiji 2>/dev/null | head -n 1)
+            case "$_ws_min_seq" in ''|*[!0-9]*) _ws_min_seq="" ;; esac
+        fi
         # Build the overview while Taiji is still hidden behind the app.  The
         # full-screen frame is committed before the workspace switch, so the
         # first thing the user sees is the screenshot, never the home page.
@@ -110,8 +122,15 @@ switch_to_taiji() {
             sleep 0.05
             j=$((j + 1))
         done
-        # The new frame is already committed; show it.
-        swaymsg_run workspace taiji
+        # The new frame is committed; let the compositor switch only once that
+        # commit has been applied to its scene graph.
+        if [ -n "$_ws_min_seq" ] && [ "${TAIJI_WM_BACKEND:-none}" = "custom" ] && \
+           [ -n "${TAIJI_WM:-}" ]; then
+            "$TAIJI_WM" workspace-when-committed taiji "$_ws_min_seq" \
+                >/dev/null 2>&1 || swaymsg_run workspace taiji
+        else
+            swaymsg_run workspace taiji
+        fi
         focus_taiji
         sleep 0.10
         # Start the shrink only after the compositor is showing the overlay.
@@ -144,7 +163,28 @@ trap 'finalize' EXIT
 trap 'finalize; exit 0' INT TERM HUP
 
 FOCUS_PID=0
-if command -v swaymsg >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+if [ "${TAIJI_WM_BACKEND:-none}" = "custom" ] && [ -n "${TAIJI_WM:-}" ]; then
+    _q=$("$TAIJI_WM" query focused 2>/dev/null | head -n 1 || true)
+    case "$_q" in
+        ok*focused=1*)
+            _qfield() {
+                printf '%s\n' "$_q" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -n 1
+            }
+            FOCUS_PID=$(_qfield pid)
+            FOCUS_APP=$(_qfield app_id)
+            FX=$(_qfield x); FY=$(_qfield y)
+            FW=$(_qfield width); FH=$(_qfield height)
+            case "$FOCUS_PID" in ''|*[!0-9]*) FOCUS_PID=0 ;; esac
+            case "$FOCUS_APP" in
+                *taiji*|*Taiji*) FOCUS_PID=0 ;;
+            esac
+            if [ "$FOCUS_PID" -gt 0 ] 2>/dev/null && \
+               [ "$(cat "/proc/$FOCUS_PID/comm" 2>/dev/null)" = "taiji" ]; then
+                FOCUS_PID=0
+            fi
+            ;;
+    esac
+elif command -v swaymsg >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
     if [ -n "$SOCK" ]; then
         TREE=$(SWAYSOCK="$SOCK" swaymsg -s "$SOCK" -t get_tree 2>/dev/null || true)
     else
@@ -236,7 +276,31 @@ fi
 FULL_SHOT=""
 OUT_W=""
 OUT_H=""
-if [ "$FOCUS_PID" -gt 0 ] 2>/dev/null && command -v grim >/dev/null 2>&1; then
+if [ "$FOCUS_PID" -gt 0 ] 2>/dev/null && \
+   [ "${TAIJI_WM_BACKEND:-none}" = "custom" ] && [ -n "${TAIJI_WM:-}" ]; then
+    rm -f "$THUMB_DIR"/summon-"$FOCUS_PID"-* 2>/dev/null || true
+    _full="$THUMB_DIR/thumb-$FOCUS_PID.png"
+    _ftmp="$_full.tmp.$$"
+    _pg="${PGID:-0}"
+    case "$_pg" in ''|*[!0-9]*) _pg=0 ;; esac
+    _rep=$("$TAIJI_WM" capture "$FOCUS_PID" "$_ftmp" 0 "$_pg" "-" \
+        2>/dev/null || true)
+    case "$_rep" in
+        ok*)
+            if [ -s "$_ftmp" ]; then
+                chmod 600 "$_ftmp" 2>/dev/null || true
+                mv -f "$_ftmp" "$_full" 2>/dev/null && FULL_SHOT="$_full"
+                if [ -n "$PGID" ] && [ "$PGID" != "$FOCUS_PID" ]; then
+                    cp "$_full" "$THUMB_DIR/thumb-$PGID.png" 2>/dev/null || true
+                    chmod 600 "$THUMB_DIR/thumb-$PGID.png" 2>/dev/null || true
+                    rm -f "$THUMB_DIR/thumb-$PGID.bmp" 2>/dev/null || true
+                fi
+            fi
+            ;;
+    esac
+    rm -f "$_ftmp" 2>/dev/null || true
+fi
+if [ -z "$FULL_SHOT" ] && [ "$FOCUS_PID" -gt 0 ] 2>/dev/null && command -v grim >/dev/null 2>&1; then
     if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
         for _w in "$XDG_RUNTIME_DIR"/wayland-*; do
             [ -S "$_w" ] || continue

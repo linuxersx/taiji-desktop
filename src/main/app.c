@@ -127,6 +127,34 @@ static void app_capture_self_preview(void)
     }
 }
 
+/* Non-blocking variant used when the Guide button goes down before the long
+ * press threshold: the compositor snapshot finishes long before the overview
+ * opens, so the shrink transition always starts from the current screen. */
+static void app_capture_self_preview_async(void)
+{
+    const char *env = getenv("TAIJI_CAPTURE_HELPER");
+    char *path = env && *env ? xstrdup(env)
+                             : xstrdup("/usr/libexec/taiji/taiji-capture");
+    if (access(path, X_OK) != 0) {
+        free(path);
+        return;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        setsid();
+        int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        execl(path, path, "--self", (char *)NULL);
+        _exit(127);
+    }
+    free(path);
+}
+
 static uint32_t g_last_input_ms;
 static int64_t g_modal_cancel_guard_ms;
 
@@ -286,7 +314,8 @@ void app_update_pad_labels(App *app)
         ui_build_modal(app);
         return;
     }
-    if (app->modal == MODAL_NONE && !app->ui_suspended)
+    if (app->modal == MODAL_NONE && !app->ui_suspended &&
+        !app->shot_preview_active)
         app_rebuild(app);
 }
 
@@ -1262,6 +1291,7 @@ void app_set_ui_suspended(App *app, bool suspended)
 
 void app_refresh_runtime(App *app)
 {
+    if (app->shot_preview_active || app->control_app_overlay_active) return;
     char *path = apps_runtime_path();
     bool has_state = file_exists(path);
     free(path);
@@ -1528,9 +1558,8 @@ static int mode_index_of(const bool modes[3], int mode)
     return 0;
 }
 
-void app_open_control_center_view(App *app, int view)
+static void app_open_control_center_view_impl(App *app, int view)
 {
-    if (app->ui_suspended) return;
     app->scx.pane = 0;
     app->control_return_status = false;
     app->control_osd = false;
@@ -1578,6 +1607,53 @@ void app_open_control_center_view(App *app, int view)
     app->modal = MODAL_CONTROL;
     ui_set_input_active(false);
     ui_build_modal(app);
+}
+
+void app_open_control_center_view(App *app, int view)
+{
+    if (!app || app->ui_suspended) return;
+    app_open_control_center_view_impl(app, view);
+}
+
+/* Open the control centre above a fullscreen app without switching back to
+ * Taiji.  The foreground process is paused while the control layer is up so
+ * controller input cannot leak into the game; Taiji's window stays hidden and
+ * the compositor layer blurs the live app frame behind the panel. */
+static void app_open_control_center_overlay(App *app)
+{
+    if (!app || app->oobe || app->shot_preview_active ||
+        app->control_app_overlay_active || gallery_preview_active())
+        return;
+    apps_runtime_read(&app->runtime);
+    bool fg_app = strcmp(app->runtime.foreground, "app") == 0 ||
+                  strcmp(app->runtime.foreground, "music") == 0;
+    if (!fg_app) {
+        if (!app->ui_suspended && app->modal == MODAL_NONE) {
+            app_open_control_center_view(app, STATUS_WIFI);
+            audio_play(SND_ENTER);
+        }
+        return;
+    }
+    if (app->modal != MODAL_NONE) return;
+    pid_t stop_target = 0;
+    bool stopped = false;
+    pid_t pid = (pid_t)app->runtime.pid;
+    pid_t pgid = (pid_t)app->runtime.pgid;
+    if (pgid > 0 && kill(-pgid, SIGSTOP) == 0) {
+        stopped = true;
+        stop_target = -pgid;
+    } else if (pid > 0 && kill(pid, SIGSTOP) == 0) {
+        stopped = true;
+        stop_target = pid;
+    }
+    app->control_app_overlay_active = true;
+    app->control_overlay_paused = true;
+    app->control_overlay_stopped = stopped;
+    app->control_overlay_stop_target = (int)stop_target;
+    if (app->ui_suspended)
+        app_set_ui_suspended_ex(app, false, false);
+    app_open_control_center_view_impl(app, STATUS_WIFI);
+    audio_play(SND_ENTER);
 }
 
 static void spawn_power_action(const char *action)
@@ -2334,6 +2410,9 @@ static void control_cmd_dispatch(App *app, char *cmd)
         scx_control_choose_sched(app, a);
     } else if (strcmp(word, "scxmode") == 0 && a >= 0) {
         scx_control_choose_mode(app, a);
+    } else if (strcmp(word, "close") == 0) {
+        app_close_modal(app);
+        return;
     } else {
         return;
     }
@@ -2747,6 +2826,125 @@ static void app_apply_system_scale(App *app)
 }
 
 static uint32_t g_overview_opened_at;
+
+/* ── In-app screenshot preview ────────────────────────────────────────────
+ * Triggered from the capture key while a fullscreen app is running.  The
+ * gallery viewer is hosted in Taiji but composited as a temporary overlay
+ * above the app workspace, without pausing/leaving the app permanently. */
+static bool app_compositor_cmd(const char *cmd, char *reply, size_t reply_size)
+{
+    if (!cmd || !*cmd) return false;
+    char path[PATH_MAX];
+    const char *sock = getenv("TAIJI_COMPOSITOR_SOCKET");
+    if (!sock || !*sock) {
+        const char *rt = getenv("XDG_RUNTIME_DIR");
+        if (!rt || !*rt) return false;
+        snprintf(path, sizeof(path), "%s/taiji-compositor.sock", rt);
+        sock = path;
+    }
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return false;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return false;
+    }
+    size_t len = strlen(cmd);
+    if (write(fd, cmd, len) != (ssize_t)len || write(fd, "\n", 1) != 1) {
+        close(fd);
+        return false;
+    }
+    if (reply && reply_size > 0) {
+        size_t used = 0;
+        while (used + 1 < reply_size) {
+            ssize_t n = read(fd, reply + used, reply_size - 1 - used);
+            if (n <= 0) break;
+            used += (size_t)n;
+        }
+        reply[used] = '\0';
+    }
+    close(fd);
+    return true;
+}
+
+static void app_shot_preview_write_ready(void)
+{
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (!rt || !*rt) return;
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/taiji/shot_preview_ready", rt);
+    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+        ssize_t n = write(fd, "1\n", 2);
+        (void)n;
+        close(fd);
+    }
+}
+
+static bool app_open_shot_preview(App *app, const char *shot_path)
+{
+    if (!app || app->shot_preview_active) return false;
+    apps_runtime_read(&app->runtime);
+    bool fg_app = strcmp(app->runtime.foreground, "app") == 0 ||
+                  strcmp(app->runtime.foreground, "music") == 0;
+    Screen ret = app->screen;
+    pid_t stop_target = 0;
+    bool stopped = false;
+    if (fg_app) {
+        pid_t pid = (pid_t)app->runtime.pid;
+        pid_t pgid = (pid_t)app->runtime.pgid;
+        if (pgid > 0 && kill(-pgid, SIGSTOP) == 0) {
+            stopped = true;
+            stop_target = -pgid;
+        } else if (pid > 0 && kill(pid, SIGSTOP) == 0) {
+            stopped = true;
+            stop_target = pid;
+        }
+    }
+    app->shot_preview_return_screen = ret;
+    app->shot_preview_pause_app = fg_app;
+    app->shot_preview_stopped = stopped;
+    app->shot_preview_stop_target = (int)stop_target;
+    if (app->ui_suspended)
+        app_set_ui_suspended_ex(app, false, false);
+    app->shot_preview_active = true;
+    if (!gallery_open_preview_standalone(app, shot_path)) {
+        app->shot_preview_active = false;
+        app->shot_preview_pause_app = false;
+        app->shot_preview_stopped = false;
+        app->shot_preview_stop_target = 0;
+        app->screen = ret;
+        if (stopped && stop_target != 0) kill(stop_target, SIGCONT);
+        if (fg_app) app_set_ui_suspended_ex(app, true, false);
+        return false;
+    }
+    app->shot_preview_ready_pending = true;
+    return true;
+}
+
+void app_shot_preview_finish(App *app)
+{
+    if (!app || !app->shot_preview_active) return;
+    bool pause_app = app->shot_preview_pause_app;
+    bool stopped = app->shot_preview_stopped;
+    int stop_target = app->shot_preview_stop_target;
+    Screen ret = app->shot_preview_return_screen;
+    app->shot_preview_active = false;
+    app->shot_preview_ready_pending = false;
+    app->shot_preview_pause_app = false;
+    app->shot_preview_stopped = false;
+    app->shot_preview_stop_target = 0;
+    gallery_close_standalone_preview(app);
+    char reply[128];
+    app_compositor_cmd("overlay off", reply, sizeof(reply));
+    if (stopped && stop_target != 0) kill((pid_t)stop_target, SIGCONT);
+    app->screen = ret;
+    app_rebuild(app);
+    if (pause_app) app_set_ui_suspended_ex(app, true, false);
+}
 /* Set when the overview was just built; the next presented frame tells the
  * helper that the (possibly resized) transition frame is really on screen. */
 static bool g_overview_present_pending;
@@ -3804,6 +4002,39 @@ static void app_restore_after_control(App *app)
     backend_request_full_redraw(&app->backend);
 }
 
+static void app_finish_control_app_overlay(App *app)
+{
+    if (!app || !app->control_app_overlay_active) return;
+    bool paused = app->control_overlay_paused;
+    bool stopped = app->control_overlay_stopped;
+    int stop_target = app->control_overlay_stop_target;
+    app->control_app_overlay_active = false;
+    app->control_overlay_paused = false;
+    app->control_overlay_stopped = false;
+    app->control_overlay_stop_target = 0;
+
+    app_control_overlay_hide();
+    if (app->modal == MODAL_CONTROL || app->modal == MODAL_NONE)
+        app_restore_after_control(app);
+    if (stopped && stop_target != 0)
+        kill((pid_t)stop_target, SIGCONT);
+
+    apps_runtime_read(&app->runtime);
+    bool still_app = strcmp(app->runtime.foreground, "app") == 0 ||
+                     strcmp(app->runtime.foreground, "music") == 0;
+    if (paused && still_app)
+        app_set_ui_suspended_ex(app, true, false);
+    else if (paused) {
+        /* The app disappeared while the panel was open: stay on Taiji. */
+        ui_page_restore_live();
+        ui_focus_rearm(app);
+        ui_glassify_pending();
+        backdrop_rebake_all();
+        backdrop_reposition_all();
+        backend_request_full_redraw(&app->backend);
+    }
+}
+
 void app_close_modal(App *app)
 {
     taiji_debug_log("close_modal enter modal=%d closing=%d ui_modal=%p",
@@ -3816,6 +4047,24 @@ void app_close_modal(App *app)
     g_modal_cancel_guard_ms = lv_tick_get();
     if (app->modal == MODAL_CONTROL) {
         app_control_overlay_hide();
+        if (app->control_app_overlay_active) {
+            /* Keep the app paused/overlay mode alive until the next loop;
+             * a follow-up modal (e.g. the power menu opened from the control
+             * centre) can then take over without resuming the app first. */
+            app->control_return_status = false;
+            if (app->control_focus_saved) {
+                app->desk_on_side = app->control_prev_desk_on_side;
+                app->menu_bar_focus = app->control_prev_menu_bar;
+                app->home_section = app->control_prev_home_section;
+                app->home_focus = app->control_prev_home_focus;
+                app->control_focus_saved = false;
+            }
+            app->control_closed_at = lv_tick_get();
+            app->modal = MODAL_NONE;
+            app->modal_closing = false;
+            app->control_closing = false;
+            return;
+        }
         app_restore_after_control(app);
         return;
     }
@@ -6352,7 +6601,12 @@ static void modal_input(App *app, InputAction action, const char *text)
     }
     if (app->modal == MODAL_SEARCH) { modal_search_input(app, action, text); return; }
     if (app->modal == MODAL_CONFIRM) {
-        if (action == IN_LEFT || action == IN_RIGHT) { app->confirm_focus = 1 - app->confirm_focus; ui_refresh_modal(app); }
+        if (action == IN_UP || action == IN_DOWN ||
+            action == IN_LEFT || action == IN_RIGHT) {
+            app->confirm_focus = 1 - app->confirm_focus;
+            ui_refresh_modal(app);
+            audio_play(SND_NAV);
+        }
         else if (action == IN_CONFIRM) { if (app->confirm_focus == 0) run_confirm(app); else app_close_modal(app); }
         else if (action == IN_CANCEL) app_close_modal(app);
         return;
@@ -6760,12 +7014,16 @@ static void input_overview(App *app, InputAction action)
         return;
     }
     if (focus != app->overview_focus) {
-        bool next = (action == IN_RIGHT);
-        app->overview_slide_dir = next ? 1 : -1;
+        /* Slide direction follows the actual layout shift: old layout equals
+         * the new layout shifted right by (focus - old_focus) slots. */
+        int old_focus = app->overview_focus;
+        app->overview_slide_dir = (focus >= old_focus) ? 1 : -1;
         app->overview_focus = focus;
         app->overview_kill_armed = false;
         audio_play(SND_NAV);
-        app_rebuild(app);
+        /* Rebuild only the task cards; a full page rebuild would tear down
+         * the wallpaper, chrome and stage every key press and stutter. */
+        ui_build_overview_focus(app);
     }
 }
 
@@ -7878,6 +8136,11 @@ void app_input(App *app, InputAction action, const char *text)
         }
         return;
     }
+    if (app->shot_preview_active) {
+        if (action == IN_QUIT) app->backend.running = false;
+        else gallery_standalone_preview_input(app, action);
+        return;
+    }
     if (app->modal_closing) return;
     if (app->control_closing) return;
     if (app->ui_suspended) {
@@ -8464,6 +8727,10 @@ void app_run(App *app)
         external_osk_poll(app);
         control_cmd_poll(app);
         dialog_cmd_poll(app);
+        /* If the control-centre overlay closed (or a child dialog dismissed
+         * it) without another modal taking over, resume the paused app. */
+        if (app->control_app_overlay_active && app->modal == MODAL_NONE)
+            app_finish_control_app_overlay(app);
         /* While the control-centre layer owns the screen, the main LVGL
          * refresh is paused, so handle a tap outside the sheet directly from
          * the raw backend pointer state and dismiss the control centre. */
@@ -8538,7 +8805,18 @@ void app_run(App *app)
         if (lv_tick_get() - last_runtime_poll > 150) {
             last_runtime_poll = lv_tick_get();
             if (app->oobe) ui_oobe_tick(app);
-            app_refresh_runtime(app);
+            /* Do not auto-resume/rebuild the hidden page during the brief
+             * interval between taiji-overview pausing the app and its
+             * explicit overview_request being consumed below: that extra
+             * rebuild would commit an old Taiji frame just before the
+             * overview frame and can flash the previous page. */
+            char pending_req[PATH_MAX];
+            bool incoming_session =
+                session_request_pending("overview_request", pending_req,
+                                        sizeof(pending_req)) ||
+                session_request_pending("return_request", pending_req,
+                                        sizeof(pending_req));
+            if (!incoming_session) app_refresh_runtime(app);
             app_files_poll(app);
             {
                 int scx_ev = scx_poll(app);
@@ -8645,6 +8923,7 @@ void app_run(App *app)
             if (gd && !prev_guide) {
                 down_at = lv_tick_get();
                 long_fired = false;
+                if (!app->oobe) app_capture_self_preview_async();
             } else if (gd && !long_fired && !app->oobe &&
                        lv_tick_get() - down_at >= 450) {
                 long_fired = true;
@@ -8747,6 +9026,10 @@ void app_run(App *app)
                             g_overview_summon_request = false;
                         }
                     }
+                    if (session_request_pending("control_center_request", req, sizeof(req))) {
+                        session_request_clear("control_center_request");
+                        app_open_control_center_overlay(app);
+                    }
                     /* Capture key pressed while the saved-card OSD is up:
                      * host the interactive preview in Taiji so the controller
                      * can delete or keep the shot. */
@@ -8755,8 +9038,6 @@ void app_run(App *app)
                         char *pdata = read_file(req, &plen);
                         session_request_clear("shot_preview_request");
                         (void)plen;
-                        if (app->ui_suspended)
-                            app_set_ui_suspended_ex(app, false, false);
                         char shot_path[PATH_MAX];
                         shot_path[0] = '\0';
                         if (pdata) {
@@ -8770,10 +9051,8 @@ void app_run(App *app)
                         /* Do not stack a preview while one is already open:
                          * the new capture would contain the preview overlay
                          * and display it recursively. */
-                        if (!gallery_preview_active()) {
-                            app_goto_screen(app, SCREEN_GALLERY);
-                            gallery_open_preview(app, shot_path);
-                        }
+                        if (!app->shot_preview_active && !gallery_preview_active())
+                            app_open_shot_preview(app, shot_path);
                         osd_send("hide");
                     }
                 }
@@ -9086,7 +9365,18 @@ void app_run(App *app)
             if (!ov_active && app->modal == MODAL_NONE &&
                 lv_tick_get() - last_ring_check > 1000) {
                 last_ring_check = lv_tick_get();
-                if (ui_focus_ring_missing()) ui_focus_rearm(app);
+                if (ui_focus_ring_missing()) {
+                    if (app->screen == SCREEN_OVERVIEW) {
+                        /* The overview intentionally hides the ring during its
+                         * zoom transition; never trigger a full page rebuild
+                         * here (that aborted the zoom animation and made the
+                         * overview flash). */
+                        if (!ui_overview_transition_active())
+                            ui_overview_report_focus(app);
+                    } else {
+                        ui_focus_rearm(app);
+                    }
+                }
             }
         }
         if (!app->ui_suspended && ov_active) {
@@ -9116,10 +9406,16 @@ void app_run(App *app)
             if (!app->ui_suspended) {
                 lv_refr_now(NULL);
                 ui_tick(app);
-                /* Presenter glass removes the per-card canvases, so LVGL clears
-                 * transparent panels in place.  Upload the whole framebuffer to
-                 * make sure those cleared areas replace the previous texture. */
-                backend_present(&app->backend);
+                if (!app->ui_suspended) {
+                    /* ui_tick handles deferred gestures/overview actions and can
+                     * rebuild the page (which clears the framebuffer).  Flush
+                     * the new widgets before presenting, otherwise the cleared
+                     * or stale frame is shown for one frame (flash/stutter). */
+                    lv_refr_now(NULL);
+                    /* Presenter glass removes the per-card canvases, so LVGL clears
+                     * transparent panels in place.  Upload the whole framebuffer to
+                     * make sure those cleared areas replace the previous texture. */
+                    backend_present(&app->backend);
             if (getenv("TAIJI_OVERVIEW_DEBUG") && ui_overview_paging_active()) {
                 /* Temporary paging frame trace (TAIJI_OVERVIEW_DEBUG only). */
                 const char *rt = getenv("XDG_RUNTIME_DIR");
@@ -9139,10 +9435,15 @@ void app_run(App *app)
                 g_overview_present_pending = false;
                 overview_write_present_ready();
             }
+            if (app->shot_preview_ready_pending && app->shot_preview_active) {
+                app->shot_preview_ready_pending = false;
+                app_shot_preview_write_ready();
+            }
             if (g_close_home_present_pending && app->screen != SCREEN_OVERVIEW) {
                 g_close_home_present_pending = false;
                 overview_write_ack("overview_home_ready");
             }
+                }
             }
         }
         const char *delay_env = getenv("TAIJI_SCREENSHOT_DELAY");
@@ -9159,6 +9460,10 @@ void app_run(App *app)
     if (app->files_op_running && app->files_op_pid > 0) {
         kill(-app->files_op_pid, SIGTERM);
     }
+    if (app->shot_preview_stopped && app->shot_preview_stop_target != 0)
+        kill((pid_t)app->shot_preview_stop_target, SIGCONT);
+    if (app->control_overlay_stopped && app->control_overlay_stop_target != 0)
+        kill((pid_t)app->control_overlay_stop_target, SIGCONT);
     app_save_settings(app);
     library_save_cache(&app->library);
     apps_save(&app->apps);

@@ -59,6 +59,8 @@ public:
     /* Flowing focus ring: conic rainbow border around (x, y, w, h) in the
      * LVGL coordinate space (top-left origin). */
     virtual void set_focus_rect(int x, int y, int w, int h, int radius, bool on) = 0;
+    /* True while a focus-frame move animation is still running. */
+    virtual bool focus_animating() const { return false; }
 
     /* Optional presenter-side glass layer.  Backends that cannot draw it
      * leave the defaults and the app keeps its own material. */
@@ -77,6 +79,35 @@ public:
     {
         (void)items; (void)count;
     }
+
+    /* Optional presenter-side zoom quad used by the multitask transition.
+     * Backends without it leave zoom_supported() false and the UI falls back
+     * to its in-LVGL overlay animation. */
+    virtual bool zoom_supported() const { return false; }
+    virtual void set_zoom_image(const uint8_t* rgba, int w, int h)
+    {
+        (void)rgba; (void)w; (void)h;
+    }
+    virtual void set_zoom_quad(float x, float y, float w, float h,
+                               float radius, float alpha, bool on)
+    {
+        (void)x; (void)y; (void)w; (void)h;
+        (void)radius; (void)alpha; (void)on;
+    }
+    virtual bool zoom_active() const { return false; }
+
+    /* Presenter-side horizontal slide between two full UI frames (multitask
+     * focus switch).  The new frame is uploaded as usual; the previous frame
+     * is copied once and the card band is shifted on the GPU. */
+    virtual bool slide_supported() const { return false; }
+    virtual bool slide_prepare(int slide_px, int top, int bottom)
+    {
+        (void)slide_px; (void)top; (void)bottom;
+        return false;
+    }
+    virtual void slide_set_progress(float t) { (void)t; }
+    virtual void slide_clear() {}
+    virtual bool slide_active() const { return false; }
 
     /* Submit the frame: composite the overlay, then swap/present. */
     virtual void end_frame() = 0;

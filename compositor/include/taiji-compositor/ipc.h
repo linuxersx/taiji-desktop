@@ -10,4 +10,9 @@ void taiji_ipc_fini(struct taiji_server *server);
 void taiji_ipc_finish_output_power(struct taiji_server *server, bool ok,
 	const char *err);
 
+/* Notify a pending workspace-when-committed request about a new surface
+ * commit in the target workspace. */
+void taiji_ipc_workspace_commit(struct taiji_server *server,
+	enum taiji_workspace workspace, uint64_t seq);
+
 #endif

@@ -71,6 +71,7 @@ static int g_ptr_x, g_ptr_y;
 static int g_touch_id = -1;
 static int g_touch_x, g_touch_y, g_touch_last_y;
 static bool g_power;                       /* full-screen four-button menu */
+static bool g_confirm;                     /* two-button liquid-glass confirm */
 static int g_power_row_w;                  /* width set by fit_panel */
 static bool g_touch_drag;
 static const struct wl_seat_listener seat_listener;
@@ -539,6 +540,37 @@ static const struct wl_seat_listener seat_listener = {
 static void layout_rows(void)
 {
     int lh = lv_font_get_line_height(g_font_row);
+    if (g_confirm) {
+        int margin = SC(32);
+        int gap = SC(18);
+        int btn_h = SC(76);
+        if (btn_h < 44) btn_h = 44;
+        int bw = (g_w - margin * 2 - gap) / 2;
+        if (bw < 60) bw = 60;
+        int by = g_h - SC(26) - btn_h;
+        for (int i = 0; i < g_row_count; i++) {
+            lv_obj_t *r = g_rows[i];
+            if (!r) continue;
+            if (i >= 2) {
+                lv_obj_add_flag(r, LV_OBJ_FLAG_HIDDEN);
+                continue;
+            }
+            lv_obj_set_pos(r, margin + i * (bw + gap), by);
+            lv_obj_set_size(r, bw, btn_h);
+            uik_style_glass_pill(r, btn_h / 2);
+            if (g_row_labels[i]) {
+                lv_obj_set_pos(g_row_labels[i], 0, (btn_h - lh) / 2);
+                lv_obj_set_size(g_row_labels[i], bw, lh);
+                lv_obj_set_style_text_align(g_row_labels[i],
+                                            LV_TEXT_ALIGN_CENTER, 0);
+            }
+            if (g_row_values[i]) {
+                lv_obj_set_pos(g_row_values[i], g_w, 0);
+                lv_obj_set_size(g_row_values[i], 1, 1);
+            }
+        }
+        return;
+    }
     int vh = lv_font_get_line_height(g_font_tiny);
     /* Row height follows the type size, not the available space: the list is
      * the only scrollable part, so rows keep a comfortable touch height and
@@ -561,6 +593,7 @@ static void layout_rows(void)
         if (!r) continue;
         lv_obj_set_pos(r, 0, i * (rh + gap));
         lv_obj_set_size(r, rw, rh);
+        if (!g_power) uik_style_glass_row(r);
         if (g_power) {
             /* Pill buttons with a frosted-glass body: the compositor blur is
              * behind the full-screen sheet, this translucent fill + bright
@@ -811,7 +844,37 @@ static void fit_panel(void)
     }
     lv_obj_set_style_radius(g_panel, SC(uik.radius_panel), 0);
     lv_obj_set_style_border_width(g_panel, 1, 0);
-    lv_obj_set_style_bg_opa(g_panel, 62, 0);
+    /* New liquid glass: the compositor supplies the subtle blur; the sheet is
+     * pure transparent with only a faint rim, never a tinted plate. */
+    lv_obj_set_style_bg_opa(g_panel, LV_OPA_TRANSP, 0);
+    if (g_confirm) {
+        int margin = SC(32);
+        int title_h = lv_font_get_line_height(g_font_title);
+        int sub_h = lv_font_get_line_height(g_font_small);
+        lv_obj_set_pos(g_title, margin, SC(22));
+        lv_obj_set_size(g_title, g_w - margin * 2, title_h);
+        lv_obj_remove_flag(g_title, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_long_mode(g_title, LV_LABEL_LONG_DOT);
+        int body_y = SC(22) + title_h + SC(18);
+        int btn_top = g_h - SC(26) - SC(76);
+        int body_h = btn_top - body_y - SC(10);
+        if (body_h < sub_h * 2 + 4) body_h = sub_h * 2 + 4;
+        lv_obj_set_pos(g_hint, margin, body_y);
+        lv_label_set_long_mode(g_hint, LV_LABEL_LONG_WRAP);
+        lv_obj_set_size(g_hint, g_w - margin * 2, body_h);
+        if (g_hint) {
+            const char *ht = lv_label_get_text(g_hint);
+            if (ht && ht[0]) lv_obj_remove_flag(g_hint, LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_add_flag(g_hint, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (g_foot) lv_obj_add_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(g_list, 0, 0);
+        lv_obj_set_size(g_list, g_w, g_h);
+        lv_obj_set_scroll_dir(g_list, LV_DIR_NONE);
+        layout_rows();
+        restyle_rows();
+        return;
+    }
     int title_h = lv_font_get_line_height(g_font_title);
     int sub_h = lv_font_get_line_height(g_font_small);
     bool hint_shown = g_hint &&
@@ -859,6 +922,7 @@ static void fit_panel(void)
         if (g_has_input) top += SC(64) + SC(12);
     }
     if (g_list) {
+        lv_obj_set_scroll_dir(g_list, LV_DIR_VER);
         int list_h = g_h - top - bottom;
         if (list_h < SC(60)) list_h = SC(60);
         int ly = top;
@@ -888,6 +952,7 @@ static void apply_state(char *msg)
     char *title = NULL;
     bool foot_set = false;
     bool hint_set = false;
+    g_confirm = false;
     g_has_input = false;
     g_has_progress = false;
     g_has_image = false;
@@ -907,6 +972,10 @@ static void apply_state(char *msg)
             char *lab = strtok_r(tok, DLG_FIELD, &fsave);
             char *val = strtok_r(NULL, DLG_FIELD, &fsave);
             /* Optional metadata rows, not list entries. */
+            if (lab && strcmp(lab, "@confirm") == 0) {
+                g_confirm = true;
+                break;
+            }
             if (lab && strcmp(lab, "@body") == 0) {
                 if (val) { lv_label_set_text(g_hint, tr(val)); hint_set = true; }
                 break;

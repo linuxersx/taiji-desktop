@@ -61,6 +61,7 @@ compositor_sources = [
 	'src/osd.c',
 	'src/blur.c',
 	'src/wallpaper.c',
+	'src/thumbnail.c',
 	layer_header,
 ]
 

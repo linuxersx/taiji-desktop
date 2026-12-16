@@ -181,6 +181,14 @@ struct taiji_server {
 
 	/* Deferred output-power IPC: stop issuing frames, let the pending page
 	 * flip retire, then commit from a short timer and answer the client. */
+	int deferred_ws_client;
+	bool deferred_ws_pending;
+	int deferred_ws_kind; /* 0 = workspace switch, 1 = overlay on */
+	enum taiji_workspace deferred_ws;
+	uint64_t deferred_ws_min_seq;
+	struct wl_event_source *deferred_ws_timer;
+	bool overlay_active;
+
 	int output_power_client;
 	bool output_power_pending;
 	bool output_power_on;
@@ -211,5 +219,10 @@ struct taiji_view *taiji_focused_view(struct taiji_server *server);
 void taiji_server_set_output_scale(struct taiji_server *server, double scale);
 void taiji_server_set_output_transform(struct taiji_server *server,
 	int transform_override);
+uint64_t taiji_workspace_latest_seq(struct taiji_server *server,
+	enum taiji_workspace workspace);
+/* Temporarily composite the Taiji workspace above the active app workspace
+ * without changing active_workspace (used for the in-app screenshot preview). */
+void taiji_workspace_set_overlay(struct taiji_server *server, bool on);
 
 #endif

@@ -44,9 +44,26 @@ case "$ACTION" in
         json="$(get_outputs)" || exit 1
         name="$(printf '%s' "$json" | jq -r '([.[] | select(.focused == true)][0] // .[0]).name // empty')"
         [ -n "$name" ] || exit 1
-        if [ ! -f "$SCALED_FILE" ]; then
+        if [ -f "$BASE_FILE" ]; then
+            base=$(cat "$BASE_FILE" 2>/dev/null || true)
+        else
             base=$(printf '%s' "$json" | jq -r '([.[] | select(.focused == true)][0] // .[0]).scale // 1' 2>/dev/null)
-            case "$base" in ''|*[!0-9.]*) base=1.00 ;; esac
+        fi
+        case "$base" in ''|*[!0-9.]*) base=1.00 ;; esac
+        # The app scale often equals the native output scale (1.00).  Do not
+        # leave stale output_scaled markers behind in that case: the overview
+        # close path would otherwise run the old scale-transition helper (and
+        # flash the home screen) even though nothing changed.
+        same=$(awk -v a="$factor" -v b="$base" 'BEGIN {
+            d = a - b; if (d < 0) d = -d;
+            print d < 0.005 ? 1 : 0;
+        }')
+        if [ "$same" = "1" ]; then
+            set_scale "$base" >/dev/null 2>&1 || true
+            rm -f "$SCALED_FILE" "$BASE_FILE"
+            exit 0
+        fi
+        if [ ! -f "$SCALED_FILE" ]; then
             printf '%s\n' "$name" > "$SCALED_FILE.tmp"
             printf '%s\n' "$base" > "$BASE_FILE.tmp"
             mv -f "$SCALED_FILE.tmp" "$SCALED_FILE"

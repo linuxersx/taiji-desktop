@@ -65,12 +65,67 @@ void taiji_workspace_switch(struct taiji_server *server,
 		return;
 	}
 	server->active_workspace = workspace;
+	server->overlay_active = false;
 	for (int i = 0; i < TAIJI_WORKSPACE_COUNT; i++) {
 		wlr_scene_node_set_enabled(
 			&server->workspace_trees[i]->node, i == workspace);
 	}
 	wlr_log(WLR_INFO, "workspace -> %s", taiji_workspace_name(workspace));
 	taiji_workspace_focus(server);
+}
+
+void taiji_workspace_set_overlay(struct taiji_server *server, bool on) {
+	if (server == NULL) return;
+	server->overlay_active = on;
+	if (on) {
+		struct wlr_scene_tree *tree =
+			server->workspace_trees[TAIJI_WORKSPACE_TAIJI];
+		if (tree != NULL) {
+			wlr_scene_node_set_enabled(&tree->node, true);
+			wlr_scene_node_raise_to_top(&tree->node);
+		}
+		/* Give the overlay Taiji view keyboard/pointer focus without changing
+		 * active_workspace, so the app underneath keeps its workspace while
+		 * the preview receives input. */
+		struct wlr_surface *prev =
+			server->seat != NULL ? server->seat->keyboard_state.focused_surface : NULL;
+		struct taiji_view *view;
+		wl_list_for_each(view, &server->views, link) {
+			if (!view->mapped || view->workspace != TAIJI_WORKSPACE_TAIJI)
+				continue;
+			struct wlr_surface *surface = view->xdg_toplevel->base->surface;
+			if (surface == NULL) continue;
+			if (prev != NULL && prev != surface) {
+				struct wlr_xdg_toplevel *prev_tl =
+					wlr_xdg_toplevel_try_from_wlr_surface(prev);
+				if (prev_tl != NULL)
+					wlr_xdg_toplevel_set_activated(prev_tl, false);
+			}
+			wlr_scene_node_raise_to_top(&view->scene_tree->node);
+			wl_list_remove(&view->link);
+			wl_list_insert(&server->views, &view->link);
+			wlr_xdg_toplevel_set_activated(view->xdg_toplevel, true);
+			struct wlr_keyboard *keyboard =
+				wlr_seat_get_keyboard(server->seat);
+			if (keyboard != NULL) {
+				wlr_seat_keyboard_notify_enter(server->seat, surface,
+					keyboard->keycodes, keyboard->num_keycodes,
+					&keyboard->modifiers);
+			} else {
+				wlr_seat_keyboard_notify_enter(server->seat, surface,
+					NULL, 0, NULL);
+			}
+			break;
+		}
+		wlr_log(WLR_INFO, "overlay workspace -> taiji");
+	} else {
+		for (int i = 0; i < TAIJI_WORKSPACE_COUNT; i++) {
+			wlr_scene_node_set_enabled(&server->workspace_trees[i]->node,
+				i == (int)server->active_workspace);
+		}
+		taiji_workspace_focus(server);
+		wlr_log(WLR_INFO, "overlay workspace -> off");
+	}
 }
 
 struct taiji_view *taiji_focused_view(struct taiji_server *server) {
@@ -564,6 +619,34 @@ bool taiji_server_start(struct taiji_server *server) {
 void taiji_server_run(struct taiji_server *server) {
 	wlr_log(WLR_INFO, "event loop running; own socket=%s", server->socket);
 	wl_display_run(server->wl_display);
+}
+
+uint64_t taiji_workspace_latest_seq(struct taiji_server *server,
+		enum taiji_workspace workspace) {
+	uint64_t latest = 0;
+	if (server == NULL) {
+		return 0;
+	}
+	struct taiji_view *view;
+	wl_list_for_each(view, &server->views, link) {
+		if (view->workspace != workspace || view->xdg_toplevel == NULL ||
+				view->xdg_toplevel->base == NULL ||
+				view->xdg_toplevel->base->surface == NULL) {
+			continue;
+		}
+		uint64_t seq = (uint64_t)view->xdg_toplevel->base->surface->current.seq;
+		if (seq > latest) latest = seq;
+	}
+	struct taiji_x11_view *xv;
+	wl_list_for_each(xv, &server->x11_views, link) {
+		if (xv->workspace != workspace || xv->xsurface == NULL ||
+				xv->xsurface->surface == NULL) {
+			continue;
+		}
+		uint64_t seq = (uint64_t)xv->xsurface->surface->current.seq;
+		if (seq > latest) latest = seq;
+	}
+	return latest;
 }
 
 void taiji_server_fini(struct taiji_server *server) {

@@ -110,6 +110,78 @@ discover_sway_focus() {
     return 0
 }
 
+discover_custom_focus() {
+    [ -n "${TAIJI_WM:-}" ] || return 1
+    _q=$("$TAIJI_WM" query focused 2>/dev/null | head -n 1 || true)
+    case "$_q" in
+        ok*focused=1*) ;;
+        *) return 1 ;;
+    esac
+    _qfield() {
+        printf '%s\n' "$_q" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -n 1
+    }
+    PID=$(_qfield pid)
+    APP_ID=$(_qfield app_id)
+    FX=$(_qfield x)
+    FY=$(_qfield y)
+    FW=$(_qfield width)
+    FH=$(_qfield height)
+    case "$PID" in ''|*[!0-9]*) PID="" ;; esac
+    [ -n "$PID" ] && [ "$PID" -gt 0 ] 2>/dev/null || return 1
+    return 0
+}
+
+try_compositor() {
+    [ "${TAIJI_WM_BACKEND:-none}" = "custom" ] || return 1
+    [ -n "${TAIJI_WM:-}" ] || return 1
+    _c_target=""
+    _c_pgid="0"
+    _c_maxw="960"
+    _c_full="-"
+    if [ "$SELF" = 1 ]; then
+        _c_target="taiji"
+        _c_full="$THUMB_DIR/taiji-full.png"
+    else
+        if [ -z "${PID:-}" ] || [ "$PID" -le 0 ] 2>/dev/null; then
+            return 1
+        fi
+        _c_target="$PID"
+        if [ -n "$EXPECT_PGRP" ]; then
+            _c_pgid="$EXPECT_PGRP"
+        else
+            _c_pgid="$PID"
+        fi
+    fi
+    _c_out="$THUMB_DIR/$BASE.png"
+    _c_rep=$("$TAIJI_WM" capture "$_c_target" "$_c_out" "$_c_maxw" \
+        "$_c_pgid" "$_c_full" 2>>"$LOG" || true)
+    case "$_c_rep" in
+        ok*)
+            if [ -s "$_c_out" ]; then
+                chmod 600 "$_c_out" 2>/dev/null || true
+                drop_bmp
+                mirror_by_pgrp png
+                if [ "$SELF" = 1 ] && [ -s "$_c_full" ]; then
+                    chmod 600 "$_c_full" 2>/dev/null || true
+                fi
+                log "compositor $BASE (pid=${PID:-?})"
+                [ "$SELF" = 1 ] || printf '%s\n' "$PID"
+                return 0
+            fi
+            log "compositor $BASE produced no file"
+            return 1
+            ;;
+        error\ no-view*|error\ not-ready*|error\ render-failed*|error\ output-off*)
+            log "compositor not ready for $BASE (pid=${PID:-?}): $_c_rep"
+            return 2
+            ;;
+        *)
+            log "compositor failed for $BASE (pid=${PID:-?}): $_c_rep"
+            return 1
+            ;;
+    esac
+}
+
 is_wayland_session() {
     [ -n "${WAYLAND_DISPLAY:-}" ] && return 0
     [ -n "$(sway_socket || true)" ] && return 0
@@ -284,12 +356,20 @@ try_fb() {
 # ── main ────────────────────────────────────────────────────────────────────
 
 if is_wayland_session; then
-    # With a required process group we must resolve the focused window even
-    # when a pid was supplied: the supplied pid is only the launcher/session
-    # leader, not the window owner.
-    if [ -z "$PID" ] || [ -n "$EXPECT_PGRP" ]; then
-        if discover_sway_focus; then
-            FOCUS_DISCOVERED=1
+    if [ "${TAIJI_WM_BACKEND:-none}" = "custom" ]; then
+        if [ "$SELF" = 0 ] && [ -z "$PID" ]; then
+            if discover_custom_focus; then
+                FOCUS_DISCOVERED=1
+            fi
+        fi
+    else
+        # With a required process group we must resolve the focused window even
+        # when a pid was supplied: the supplied pid is only the launcher/session
+        # leader, not the window owner.
+        if [ -z "$PID" ] || [ -n "$EXPECT_PGRP" ]; then
+            if discover_sway_focus; then
+                FOCUS_DISCOVERED=1
+            fi
         fi
     fi
 fi
@@ -298,6 +378,37 @@ if [ -n "$PID" ]; then
     case "$PID" in *[!0-9]*) PID="" ;; esac
 fi
 set_base
+
+if [ "$SELF" = 0 ] && [ -n "$PID" ] && [ "$PID" -gt 0 ] 2>/dev/null; then
+    if [ "$(cat "/proc/$PID/comm" 2>/dev/null)" = "taiji" ]; then
+        # Target has no window yet; retry rather than capture Taiji.
+        [ -n "$EXPECT_PGRP" ] && exit 2
+        exit 0
+    fi
+    case "$APP_ID" in
+        *taiji*|*Taiji*) [ -n "$EXPECT_PGRP" ] && exit 2; exit 0 ;;
+    esac
+fi
+
+# The custom compositor renders thumbnails directly from its scene graph.
+# This works for hidden/paused windows, requires no grim/screencopy and matches
+# the view by pid/process-group instead of relying on focus races.
+if [ "${TAIJI_WM_BACKEND:-none}" = "custom" ]; then
+    if [ "$SELF" = 1 ] || { [ -n "$PID" ] && [ "$PID" -gt 0 ] 2>/dev/null; }; then
+        try_compositor
+        _c_rc=$?
+        if [ "$_c_rc" = "0" ]; then
+            exit 0
+        fi
+        if [ -n "$EXPECT_PGRP" ]; then
+            log "skip $BASE: compositor could not capture target (rc=$_c_rc)"
+            exit 2
+        fi
+    elif [ -n "$EXPECT_PGRP" ]; then
+        log "skip $BASE: no focused window (target pgid $EXPECT_PGRP)"
+        exit 2
+    fi
+fi
 
 if [ -n "$EXPECT_PGRP" ] && [ "$FOCUS_VERIFIED" != 1 ] && is_wayland_session; then
     if [ "$FOCUS_DISCOVERED" != 1 ]; then
@@ -315,17 +426,6 @@ if [ -n "$EXPECT_PGRP" ] && [ "$FOCUS_VERIFIED" != 1 ] && is_wayland_session; th
         exit 2
     fi
     FOCUS_VERIFIED=1
-fi
-
-if [ "$SELF" = 0 ] && [ -n "$PID" ] && [ "$PID" -gt 0 ] 2>/dev/null; then
-    if [ "$(cat "/proc/$PID/comm" 2>/dev/null)" = "taiji" ]; then
-        # Target has no window yet; retry rather than capture Taiji.
-        [ -n "$EXPECT_PGRP" ] && exit 2
-        exit 0
-    fi
-    case "$APP_ID" in
-        *taiji*|*Taiji*) [ -n "$EXPECT_PGRP" ] && exit 2; exit 0 ;;
-    esac
 fi
 
 if is_wayland_session; then

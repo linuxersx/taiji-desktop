@@ -60,6 +60,11 @@ lv_obj_t *uik_glass_panel(lv_obj_t *parent, int x, int y, int w, int h,
                           int radius, int tint_opa);
 lv_obj_t *uik_glass_card(lv_obj_t *parent, int x, int y, int w, int h);
 void uik_style_glass_card(lv_obj_t *card);
+/* Flat liquid-glass chip/pill: transparent body, faint theme rim only. */
+void uik_style_glass_pill(lv_obj_t *c, int radius);
+/* Reset a row/list card to the glass-card recipe without spawning highlight
+ * bars (safe to call on every relayout). */
+void uik_style_glass_row(lv_obj_t *c);
 /* Reference-style glass scrollbar: thin white capsule near the right edge,
  * visible whenever the list can scroll. */
 void uik_scrollbar_style(lv_obj_t *obj);

@@ -27,6 +27,10 @@ fi
 [ -n "$_taiji_orient" ] || _taiji_orient=auto
 export TAIJI_ORIENTATION="$_taiji_orient"
 export TAIJI_OUTPUT_SCALE="${TAIJI_OUTPUT_SCALE:-1.0}"
+# Keep SDL on evdev instead of HIDAPI/hidraw: taiji-hotkeyd grabs the pad's
+# evdev node while the capture key is held to adjust brightness, and HIDAPI
+# would bypass that grab and leak d-pad presses to the foreground app.
+export SDL_JOYSTICK_HIDAPI=0
 
 LOG_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/taiji"
 mkdir -p "$LOG_DIR"

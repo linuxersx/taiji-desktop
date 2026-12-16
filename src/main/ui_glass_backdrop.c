@@ -19,6 +19,7 @@
 #include "glass_gpu.h"
 #include "../present/present_glass.h"
 #include "theme.h"
+extern int ui_overview_slide_band_dx(int y, int h);
 #include "util.h"
 
 #include <math.h>
@@ -1063,6 +1064,12 @@ void backdrop_push_glass(void)
         g->liquid = s->liquid ? 1 : 0;
         g->card = s->kind == GLASS_CARD ? 1 : 0;
         g->blur_boost = theme_style()->glass.blur_boost;
+        int sdx = ui_overview_slide_band_dx(g->y, g->h);
+        if (sdx != 0) {
+            g->x += sdx;
+            g->cx1 += sdx;
+            g->cx2 += sdx;
+        }
     }
     /* g_surfaces is prepended (LIFO), so this array is in reverse creation
      * order.  Glass must paint in creation order: the sidebar panel first,

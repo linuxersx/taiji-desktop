@@ -2,9 +2,10 @@
 # Open the interactive screenshot preview in Taiji.
 #
 # The layer-shell OSD cannot receive controller input, so the delete/keep
-# preview is hosted by Taiji's gallery viewer.  This helper records the latest
-# shot (written by taiji-screenshot) and brings Taiji forward; the running app
-# reads the request and opens the preview.
+# preview is hosted by Taiji's gallery viewer.  Under the Taiji compositor the
+# preview is shown as a temporary overlay above the running fullscreen app (the
+# app stays in place, paused briefly) instead of switching back to Taiji's main
+# screen.
 set -u
 
 STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/taiji"
@@ -13,17 +14,52 @@ chmod 700 "$STATE_DIR" 2>/dev/null || true
 
 LAST="$STATE_DIR/last_shot"
 REQ="$STATE_DIR/shot_preview_request"
-if [ -f "$LAST" ]; then
-    PNG="$(cut -f1 "$LAST" 2>/dev/null || true)"
-    if [ -n "${PNG:-}" ]; then
-        printf '%s\n' "$PNG" > "$REQ" 2>/dev/null || true
-        chmod 600 "$REQ" 2>/dev/null || true
-    fi
+READY="$STATE_DIR/shot_preview_ready"
+if [ -r "${TAIJI_WM_LIB:-/usr/libexec/taiji/taiji-wm-lib}" ]; then
+    . "${TAIJI_WM_LIB:-/usr/libexec/taiji/taiji-wm-lib}"
 fi
-
+TAIJI_WM="${TAIJI_WM:-/usr/libexec/taiji/taiji-wm}"
+[ -x "$TAIJI_WM" ] || TAIJI_WM="$(command -v taiji-wm 2>/dev/null || true)"
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || printf '.')
 RET="$SELF_DIR/taiji-return"
 [ -x "$RET" ] || RET="/usr/libexec/taiji/taiji-return"
+
+PNG=""
+if [ -f "$LAST" ]; then
+    PNG="$(cut -f1 "$LAST" 2>/dev/null || true)"
+fi
+
+if [ "${TAIJI_WM_BACKEND:-none}" = "custom" ] && [ -n "${TAIJI_WM:-}" ] && \
+   [ -n "${PNG:-}" ]; then
+    _old_seq=$("$TAIJI_WM" view-seq taiji 2>/dev/null | head -n 1 || true)
+    case "$_old_seq" in ''|*[!0-9]*) _old_seq="" ;; esac
+    rm -f "$READY" 2>/dev/null || true
+    printf '%s\n' "$PNG" > "$REQ" 2>/dev/null || true
+    chmod 600 "$REQ" 2>/dev/null || true
+    _k=0
+    while [ "$_k" -lt 80 ]; do
+        [ -f "$READY" ] && break
+        sleep 0.02
+        _k=$((_k + 1))
+    done
+    if [ -f "$READY" ] && [ -n "$_old_seq" ]; then
+        # Let the compositor show Taiji over the app only after Taiji's new
+        # preview frame has actually been committed.
+        "$TAIJI_WM" overlay-when-committed on "$_old_seq" >/dev/null 2>&1 || true
+        exit 0
+    fi
+    # Fallback if the overlay path did not come up.
+    rm -f "$READY" 2>/dev/null || true
+    if [ -x "$RET" ]; then
+        "$RET" >/dev/null 2>&1 || true
+    fi
+    exit 0
+fi
+
+if [ -n "${PNG:-}" ]; then
+    printf '%s\n' "$PNG" > "$REQ" 2>/dev/null || true
+    chmod 600 "$REQ" 2>/dev/null || true
+fi
 if [ -x "$RET" ]; then
     "$RET" >/dev/null 2>&1 || true
 fi

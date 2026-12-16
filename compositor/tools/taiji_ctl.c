@@ -11,8 +11,11 @@
 static void usage(const char *argv0) {
 	fprintf(stderr,
 		"Usage: %s [--socket PATH] COMMAND [ARGS...]\n"
-		"Commands: workspace NAME | focus next|APP_ID | fullscreen [on|off]\n"
+		"Commands: workspace NAME | workspace-when-committed NAME SEQ | view-seq NAME\n"
+		"          overlay on|off | overlay-when-committed on SEQ\n"
+		"          focus next|APP_ID | fullscreen [on|off]\n"
 		"          query focused | query windows | get_tree | get_outputs\n"
+		"          capture TARGET OUT [MAX_W] [PGID] [FULL_OUT]\n"
 		"          set-output-scale F | set-output-transform normal|90|180|270|auto\n"
 		"          set-output-power off|on\n"
 		"          workspaces | ping\n"

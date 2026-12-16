@@ -394,6 +394,18 @@ typedef struct App {
     int overview_slide_dir;   /* -1 enter from left, +1 enter from right */
     bool overview_kill_armed;
     int overview_kill_index;
+    /* Interactive screenshot preview hosted as a Taiji overlay above the app. */
+    bool shot_preview_active;
+    bool shot_preview_ready_pending;
+    bool shot_preview_pause_app;
+    bool shot_preview_stopped;
+    int shot_preview_stop_target; /* negative pgid or pid */
+    Screen shot_preview_return_screen;
+    /* Control-centre overlay shown above a running fullscreen app. */
+    bool control_app_overlay_active;
+    bool control_overlay_paused;
+    bool control_overlay_stopped;
+    int control_overlay_stop_target; /* negative pgid or pid */
     int overview_close_pending;  /* index queued after the swipe-up animation */
     int pending_input_action;    /* gesture-generated input, run from ui_tick */
     int pending_overview_focus;  /* gesture-selected card, run from ui_tick */
@@ -825,5 +837,6 @@ void app_oobe_cycle_render(App *app, int dir);
 void app_oobe_cycle_paused(App *app, int dir);
 int app_timezone_current_option(App *app);
 void app_files_smb_auth_done(App *app);
+void app_shot_preview_finish(struct App *app);
 
 #endif

@@ -5,6 +5,7 @@
  */
 #include "present.h"
 #include "../present/present_glass.h"
+#include "../present/present_zoom.h"
 
 #include <SDL3/SDL.h>
 
@@ -108,6 +109,11 @@ extern "C" void present_set_focus_rect(int x, int y, int w, int h, int radius, i
     if (g_presenter) g_presenter->set_focus_rect(x, y, w, h, radius, on != 0);
 }
 
+extern "C" bool present_focus_animating(void)
+{
+    return g_presenter && g_presenter->focus_animating();
+}
+
 extern "C" bool present_glass_available(void)
 {
     return g_presenter && g_presenter->glass_supported();
@@ -151,6 +157,60 @@ extern "C" void present_set_page_pass(bool pass)
 extern "C" void present_set_glass(const PresentGlass *items, int count)
 {
     if (g_presenter) g_presenter->set_glass(items, count);
+}
+
+extern "C" bool present_zoom_supported(void)
+{
+    return g_presenter && g_presenter->zoom_supported();
+}
+
+extern "C" void present_zoom_set_image(const uint8_t *rgba, int w, int h)
+{
+    if (g_presenter) g_presenter->set_zoom_image(rgba, w, h);
+}
+
+extern "C" void present_zoom_set_quad(float x, float y, float w, float h,
+                                      float radius, float alpha, bool on)
+{
+    if (g_presenter) g_presenter->set_zoom_quad(x, y, w, h, radius, alpha, on);
+}
+
+extern "C" bool present_zoom_active(void)
+{
+    return g_presenter && g_presenter->zoom_active();
+}
+
+extern "C" void present_zoom_clear(void)
+{
+    if (g_presenter) {
+        g_presenter->set_zoom_quad(0, 0, 0, 0, 0, 0, false);
+        g_presenter->set_zoom_image(nullptr, 0, 0);
+    }
+}
+
+extern "C" bool present_slide_supported(void)
+{
+    return g_presenter && g_presenter->slide_supported();
+}
+
+extern "C" bool present_slide_prepare(int slide_px, int top, int bottom)
+{
+    return g_presenter && g_presenter->slide_prepare(slide_px, top, bottom);
+}
+
+extern "C" void present_slide_set_progress(float t)
+{
+    if (g_presenter) g_presenter->slide_set_progress(t);
+}
+
+extern "C" void present_slide_clear(void)
+{
+    if (g_presenter) g_presenter->slide_clear();
+}
+
+extern "C" bool present_slide_active(void)
+{
+    return g_presenter && g_presenter->slide_active();
 }
 
 extern "C" void present_frame(const uint32_t *fb, int width, int height, int stride,

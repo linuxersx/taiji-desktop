@@ -21,6 +21,7 @@
 #include "taiji-compositor/osd.h"
 #include "taiji-compositor/output.h"
 #include "taiji-compositor/server.h"
+#include "taiji-compositor/thumbnail.h"
 #include "taiji-compositor/view.h"
 #include "taiji-compositor/xwayland.h"
 
@@ -289,6 +290,92 @@ static void handle_command(struct taiji_server *server, char *line,
 		taiji_workspace_switch(server, (enum taiji_workspace)ws);
 		snprintf(out, out_size, "ok workspace=%s\n",
 			taiji_workspace_name((enum taiji_workspace)ws));
+	} else if (strcmp(cmd, "view-seq") == 0) {
+		char *name = strtok_r(NULL, " \t\r\n", &save);
+		int ws = taiji_workspace_from_name(name != NULL ? name : "taiji");
+		if (ws < 0) {
+			snprintf(out, out_size, "error unknown-workspace\n");
+			return;
+		}
+		uint64_t seq = taiji_workspace_latest_seq(server,
+			(enum taiji_workspace)ws);
+		snprintf(out, out_size, "ok seq=%llu\n",
+			(unsigned long long)seq);
+	} else if (strcmp(cmd, "workspace-when-committed") == 0) {
+		char *name = strtok_r(NULL, " \t\r\n", &save);
+		char *seq_arg = strtok_r(NULL, " \t\r\n", &save);
+		int ws = taiji_workspace_from_name(name);
+		if (ws < 0) {
+			snprintf(out, out_size, "error unknown-workspace\n");
+			return;
+		}
+		uint64_t min_seq = 0;
+		if (seq_arg != NULL) {
+			char *end = NULL;
+			unsigned long long v = strtoull(seq_arg, &end, 10);
+			if (end != seq_arg && (end == NULL || *end == '\0'))
+				min_seq = (uint64_t)v;
+		}
+		if (server->deferred_ws_pending) {
+			snprintf(out, out_size, "error busy\n");
+			return;
+		}
+		uint64_t cur = taiji_workspace_latest_seq(server,
+			(enum taiji_workspace)ws);
+		if (min_seq == 0 || cur > min_seq) {
+			taiji_workspace_switch(server, (enum taiji_workspace)ws);
+			snprintf(out, out_size, "ok workspace=%s immediate=1\n",
+				taiji_workspace_name((enum taiji_workspace)ws));
+			return;
+		}
+		server->deferred_ws_pending = true;
+		server->deferred_ws_kind = 0;
+		server->deferred_ws = (enum taiji_workspace)ws;
+		server->deferred_ws_min_seq = min_seq;
+		server->deferred_ws_client = client;
+		if (server->deferred_ws_timer != NULL)
+			wl_event_source_timer_update(server->deferred_ws_timer, 500);
+		*deferred = true;
+	} else if (strcmp(cmd, "overlay") == 0) {
+		char *state_arg = strtok_r(NULL, " \t\r\n", &save);
+		bool on = state_arg != NULL && strcmp(state_arg, "on") == 0;
+		taiji_workspace_set_overlay(server, on);
+		snprintf(out, out_size, "ok overlay=%s\n", on ? "on" : "off");
+	} else if (strcmp(cmd, "overlay-when-committed") == 0) {
+		char *state_arg = strtok_r(NULL, " \t\r\n", &save);
+		char *seq_arg = strtok_r(NULL, " \t\r\n", &save);
+		bool on = state_arg == NULL || strcmp(state_arg, "on") == 0;
+		if (!on) {
+			taiji_workspace_set_overlay(server, false);
+			snprintf(out, out_size, "ok overlay=off\n");
+			return;
+		}
+		uint64_t min_seq = 0;
+		if (seq_arg != NULL) {
+			char *end = NULL;
+			unsigned long long v = strtoull(seq_arg, &end, 10);
+			if (end != seq_arg && (end == NULL || *end == '\0'))
+				min_seq = (uint64_t)v;
+		}
+		if (server->deferred_ws_pending) {
+			snprintf(out, out_size, "error busy\n");
+			return;
+		}
+		uint64_t cur = taiji_workspace_latest_seq(server,
+			TAIJI_WORKSPACE_TAIJI);
+		if (min_seq == 0 || cur > min_seq) {
+			taiji_workspace_set_overlay(server, true);
+			snprintf(out, out_size, "ok overlay=on immediate=1\n");
+			return;
+		}
+		server->deferred_ws_pending = true;
+		server->deferred_ws_kind = 1;
+		server->deferred_ws = TAIJI_WORKSPACE_TAIJI;
+		server->deferred_ws_min_seq = min_seq;
+		server->deferred_ws_client = client;
+		if (server->deferred_ws_timer != NULL)
+			wl_event_source_timer_update(server->deferred_ws_timer, 500);
+		*deferred = true;
 	} else if (strcmp(cmd, "focus") == 0) {
 		char *target = strtok_r(NULL, " \t\r\n", &save);
 		if (target != NULL && strcmp(target, "next") == 0) {
@@ -424,6 +511,42 @@ static void handle_command(struct taiji_server *server, char *line,
 			wl_event_source_timer_update(server->output_power_timer, 60);
 		}
 		*deferred = true;
+	} else if (strcmp(cmd, "capture") == 0) {
+		char *target = strtok_r(NULL, " \t\r\n", &save);
+		char *out_path = strtok_r(NULL, " \t\r\n", &save);
+		char *maxw_arg = strtok_r(NULL, " \t\r\n", &save);
+		char *pgid_arg = strtok_r(NULL, " \t\r\n", &save);
+		char *full_arg = strtok_r(NULL, " \t\r\n", &save);
+		if (out_path == NULL || out_path[0] == '\0') {
+			snprintf(out, out_size,
+				"error usage: capture TARGET OUT [MAX_W] [PGID] [FULL_OUT]\n");
+			return;
+		}
+		int max_width = 0;
+		if (maxw_arg != NULL && strcmp(maxw_arg, "-") != 0) {
+			max_width = atoi(maxw_arg);
+			if (max_width < 0) max_width = 0;
+		}
+		pid_t pgid = 0;
+		if (pgid_arg != NULL && strcmp(pgid_arg, "-") != 0) {
+			long pg = strtol(pgid_arg, NULL, 10);
+			if (pg > 0) pgid = (pid_t)pg;
+		}
+		const char *full_out = (full_arg != NULL &&
+			full_arg[0] != '\0' && strcmp(full_arg, "-") != 0) ?
+			full_arg : NULL;
+		if (target != NULL && (target[0] == '\0' ||
+				strcmp(target, "-") == 0)) {
+			target = NULL;
+		}
+		char terr[64] = {0};
+		if (taiji_thumbnail_capture(server, target, pgid, out_path,
+				max_width, full_out, terr, sizeof(terr))) {
+			snprintf(out, out_size, "ok capture=1\n");
+		} else {
+			snprintf(out, out_size, "error %s\n",
+				terr[0] != '\0' ? terr : "capture-failed");
+		}
 	} else if (strcmp(cmd, "query") == 0) {
 		char *what = strtok_r(NULL, " \t\r\n", &save);
 		if (what != NULL && strcmp(what, "focused") == 0) {
@@ -499,6 +622,61 @@ static int handle_ipc_accept(int fd, uint32_t mask, void *data) {
 		}
 	}
 	close(client);
+	return 0;
+}
+
+static void ipc_write_close(int client, const char *reply) {
+	if (client < 0) return;
+	size_t len = strlen(reply);
+	size_t off = 0;
+	while (off < len) {
+		ssize_t written = write(client, reply + off, len - off);
+		if (written <= 0) break;
+		off += (size_t)written;
+	}
+	close(client);
+}
+
+static void finish_deferred_workspace(struct taiji_server *server,
+		bool committed) {
+	if (!server->deferred_ws_pending) return;
+	int client = server->deferred_ws_client;
+	int kind = server->deferred_ws_kind;
+	enum taiji_workspace ws = server->deferred_ws;
+	server->deferred_ws_pending = false;
+	server->deferred_ws_client = -1;
+	server->deferred_ws_kind = 0;
+	if (server->deferred_ws_timer != NULL)
+		wl_event_source_timer_update(server->deferred_ws_timer, 0);
+	char reply[160];
+	if (kind == 1) {
+		taiji_workspace_set_overlay(server, true);
+		snprintf(reply, sizeof(reply), "ok overlay=on %s\n",
+			committed ? "committed=1" : "timeout=1");
+		if (!committed)
+			wlr_log(WLR_INFO, "overlay switch timed out waiting for commit");
+	} else {
+		taiji_workspace_switch(server, ws);
+		snprintf(reply, sizeof(reply), "ok workspace=%s %s\n",
+			taiji_workspace_name(ws),
+			committed ? "committed=1" : "timeout=1");
+		if (!committed)
+			wlr_log(WLR_INFO, "workspace switch timed out waiting for commit");
+	}
+	ipc_write_close(client, reply);
+}
+
+void taiji_ipc_workspace_commit(struct taiji_server *server,
+		enum taiji_workspace workspace, uint64_t seq) {
+	if (server == NULL || !server->deferred_ws_pending) return;
+	if (workspace != server->deferred_ws) return;
+	if (seq <= server->deferred_ws_min_seq) return;
+	finish_deferred_workspace(server, true);
+}
+
+static int deferred_ws_timer_cb(void *data) {
+	struct taiji_server *server = data;
+	finish_deferred_workspace(server, false);
 	return 0;
 }
 
@@ -582,6 +760,13 @@ bool taiji_ipc_init(struct taiji_server *server) {
 	server->output_power_timer = wl_event_loop_add_timer(
 		wl_display_get_event_loop(server->wl_display),
 		output_power_timer_cb, server);
+	server->deferred_ws_client = -1;
+	server->deferred_ws_pending = false;
+	server->deferred_ws_kind = 0;
+	server->overlay_active = false;
+	server->deferred_ws_timer = wl_event_loop_add_timer(
+		wl_display_get_event_loop(server->wl_display),
+		deferred_ws_timer_cb, server);
 
 	server->ipc_fd = fd;
 	server->ipc_source = wl_event_loop_add_fd(
@@ -598,6 +783,16 @@ bool taiji_ipc_init(struct taiji_server *server) {
 }
 
 void taiji_ipc_fini(struct taiji_server *server) {
+	if (server->deferred_ws_timer != NULL) {
+		wl_event_source_remove(server->deferred_ws_timer);
+		server->deferred_ws_timer = NULL;
+	}
+	if (server->deferred_ws_pending) {
+		server->deferred_ws_pending = false;
+		if (server->deferred_ws_client >= 0)
+			close(server->deferred_ws_client);
+		server->deferred_ws_client = -1;
+	}
 	if (server->ipc_source != NULL) {
 		wl_event_source_remove(server->ipc_source);
 		server->ipc_source = NULL;

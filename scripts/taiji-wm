@@ -198,6 +198,37 @@ case "$cmd" in
 		fi
 		exit 0
 		;;
+	view-seq)
+		[ "$BACKEND" = custom ] || exit 1
+		ctl view-seq "${1:-taiji}" 2>/dev/null | \
+			sed -n 's/^ok seq=\([0-9][0-9]*\).*/\1/p' | head -n 1
+		exit 0
+		;;
+	workspace-when-committed)
+		[ "$BACKEND" = custom ] || exit 1
+		ctl workspace-when-committed "${1:-taiji}" "${2:-0}"
+		exit $?
+		;;
+	overlay)
+		[ "$BACKEND" = custom ] || exit 1
+		ctl overlay "${1:-off}"
+		exit $?
+		;;
+	overlay-when-committed)
+		[ "$BACKEND" = custom ] || exit 1
+		ctl overlay-when-committed "${1:-on}" "${2:-0}"
+		exit $?
+		;;
+	capture)
+		# Compositor-rendered window thumbnail:
+		#   capture TARGET OUT [MAX_W] [PGID] [FULL_OUT]
+		[ "$#" -ge 2 ] || exit 2
+		if [ "$BACKEND" = custom ]; then
+			ctl capture "$@"
+			exit $?
+		fi
+		exit 1
+		;;
 	launch)
 		[ "$#" -eq 0 ] && exit 2
 		setsid "$@" < /dev/null > /dev/null 2>&1 &
@@ -248,7 +279,7 @@ case "$cmd" in
 		exit 1
 		;;
 	*)
-		echo "taiji-wm: usage: $0 backend|workspace|focus|fullscreen|query|get_tree|get_outputs|set-output-scale|launch|compat ..." >&2
+		echo "taiji-wm: usage: $0 backend|workspace|workspace-when-committed|view-seq|overlay|overlay-when-committed|focus|fullscreen|query|get_tree|get_outputs|set-output-scale|capture|launch|compat ..." >&2
 		exit 2
 		;;
 esac

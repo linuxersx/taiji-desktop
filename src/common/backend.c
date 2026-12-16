@@ -11,6 +11,9 @@ extern void present_resize(int width, int height);
 extern void present_frame(const uint32_t *fb, int width, int height, int stride,
                           int x, int y, int rw, int rh);
 extern void present_set_focus_rect(int x, int y, int w, int h, int radius, int on);
+extern bool present_focus_animating(void);
+extern bool present_zoom_active(void);
+extern bool present_slide_active(void);
 static void note_activity(void);
 
 #include "util.h"
@@ -891,6 +894,10 @@ bool backend_init(Backend *b, int width, int height, BackendInputCb cb, void *us
             if (v >= 0.5f && v <= 1.0f) g_render_scale = v;
         }
     }
+    /* Controller input must stay on evdev: taiji-hotkeyd grabs the evdev node
+     * during capture-hold brightness adjustment, and SDL's HIDAPI backend
+     * would bypass the grab via hidraw. */
+    setenv("SDL_JOYSTICK_HIDAPI", "0", 1);
     {
         bool sdl_ok = false;
         for (int attempt = 0; attempt < 40; attempt++) {
@@ -1148,13 +1155,25 @@ void backend_present(Backend *b)
      * ~30 fps while a focus exists (smooth enough for a 2.4 s hue cycle) and
      * drop to zero frames when no focus is shown. */
     static uint32_t last_ring_present;
+    static uint32_t last_zoom_present;
     bool ring = false;
     uint32_t now_ms = SDL_GetTicks();
-    if (g_focus_on && now_ms - last_ring_present >= 33) {
+    bool zoom = present_zoom_active() || present_slide_active();
+    /* Match the control-centre frame pacing while the focus frame is sliding;
+     * idle ring updates stay at ~30 fps.  The presenter-drawn zoom quad runs
+     * at the same 120 Hz cadence without any LVGL redraw. */
+    uint32_t ring_interval = (present_focus_animating() || zoom) ? 8u : 33u;
+    if (g_focus_on && now_ms - last_ring_present >= ring_interval) {
         last_ring_present = now_ms;
         ring = true;
     }
-    bool visual = b->needs_present || b->overlay_full || b->overlay_dirty || ring;
+    bool zoom_frame = false;
+    if (zoom && (!last_zoom_present || now_ms - last_zoom_present >= 8u)) {
+        last_zoom_present = now_ms;
+        zoom_frame = true;
+    }
+    bool visual = b->needs_present || b->overlay_full || b->overlay_dirty ||
+                  ring || zoom_frame;
     b->needs_present = false;
     if (!g_headless_capture) {
         /* Upload only the damaged rect; rw/rh == 0 means nothing changed.

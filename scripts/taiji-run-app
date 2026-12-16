@@ -7,6 +7,10 @@ set -u
 # leak here: a forced SDL_VIDEODRIVER can break apps whose Wayland backend is
 # unavailable, instead of letting SDL fall back to XWayland.
 unset SDL_VIDEODRIVER
+# Keep SDL apps on evdev instead of HIDAPI/hidraw: taiji-hotkeyd grabs the pad's
+# evdev node while the capture key is held to adjust brightness, and HIDAPI
+# would bypass that grab and leak d-pad presses to the foreground app.
+export SDL_JOYSTICK_HIDAPI=0
 
 ID="${1:-app}"
 MODE="${2:-auto}"
@@ -142,10 +146,19 @@ printf '[taiji] workspace=%s\n' "$WS" >> "$LOG_FILE"
 printf '[taiji] %s\n' "$CMD" >> "$LOG_FILE"
 
 # A foreground game/video is a legitimate "do not idle yet" case.  Hold an
-# idle-only delay inhibitor for its lifetime; it never blocks suspend and the
-# kernel/logind sleep path stays available.  Background apps do not inhibit.
+# idle-only inhibitor for its lifetime; it never blocks suspend and the
+# kernel/logind sleep path stays available.  systemd only supports delay mode
+# for shutdown/sleep inhibitors, so idle must use block mode.  Probe first and
+# never let an inhibitor failure prevent the app from starting.
+USE_INHIBIT=0
 if [ "$BACKGROUND" = "0" ] && command -v systemd-inhibit >/dev/null 2>&1; then
-    setsid systemd-inhibit --what=idle --mode=delay \
+    if systemd-inhibit --what=idle --mode=block \
+        --who=Taiji --why="check" true >/dev/null 2>&1; then
+        USE_INHIBIT=1
+    fi
+fi
+if [ "$USE_INHIBIT" = "1" ]; then
+    setsid systemd-inhibit --what=idle --mode=block \
         --who=Taiji --why="应用运行中：$NAME" \
         sh -c "$CMD" >> "$LOG_FILE" 2>&1 < /dev/null &
 else

@@ -365,6 +365,11 @@ void gallery_open_preview(struct App *app, const char *path);
 bool gallery_preview_active(void);
 void gallery_reset_overlays(void);
 void gallery_raise_overlays(void);
+bool gallery_open_preview_standalone(struct App *app, const char *path);
+void gallery_close_standalone_preview(struct App *app);
+void gallery_standalone_preview_input(struct App *app, InputAction action);
+bool gallery_standalone_preview_active(void);
+void ui_discard_current_root(struct App *app);
 /* Media viewer inside the detail overlay (screenshot / label / box front). */
 /* SWAP_OUT of the overlay that is still on screen (called before a shelf tab
  * switch rebuilds it).  Returns false when there is nothing to animate. */
@@ -378,6 +383,9 @@ bool ui_overview_task_zoom_begin(struct App *app, int index);
 void ui_overview_raise_zoom(void);
 void ui_overview_reveal(void);
 bool ui_overview_paging_active(void);
+bool ui_overview_transition_active(void);
+void ui_overview_report_focus(struct App *app);
+int ui_overview_slide_band_dx(int y, int h);
 void ui_build_games(struct App *app, const char *collection_id);
 void ui_build_settings(struct App *app);
 void ui_build_files(struct App *app);

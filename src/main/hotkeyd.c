@@ -53,6 +53,9 @@
 #ifndef BTN_EAST
 #define BTN_EAST 0x131
 #endif
+#ifndef BTN_TR2
+#define BTN_TR2 0x139
+#endif
 #define BRIGHTNESS_STEP 10
 #define SHOT_LONG_MS 600
 #define POWER_LONG_MS 1500
@@ -89,7 +92,9 @@ static int g_share_source_fd = -1;
 static int g_share_grabs[MAX_DEVICES];
 static int g_share_grab_count = 0;
 static int64_t g_share_down_at = 0;
+static int64_t g_share_last_activity = 0;
 static bool g_share_fn_used = false;
+static bool g_share_control_fired = false;
 
 static bool osk_visible(void)
 {
@@ -238,6 +243,8 @@ static void release_share(void)
     g_share_held = false;
     g_share_source_fd = -1;
     g_share_grab_count = 0;
+    g_share_last_activity = 0;
+    g_share_control_fired = false;
 }
 
 /* Grab every d-pad capable pad for the duration of the share/capture hold so
@@ -253,6 +260,25 @@ static int grab_share_pads(void)
             g_share_grabs[g_share_grab_count++] = p->fd;
     }
     return g_share_grab_count;
+}
+
+static bool evdev_key_down(int fd, int code)
+{
+    if (fd < 0 || code < 0) return false;
+    unsigned long keys[(KEY_MAX + LONG_BITS) / LONG_BITS];
+    memset(keys, 0, sizeof(keys));
+    if (ioctl(fd, EVIOCGKEY(sizeof(keys)), keys) < 0) return false;
+    return bit_is_set(keys, code);
+}
+
+static bool any_pad_key_down(int code)
+{
+    for (int i = 0; i < g_count; i++) {
+        Device *p = &g_devices[i];
+        if (p->fd < 0 || !p->is_pad || p->is_touchpad) continue;
+        if (evdev_key_down(p->fd, code)) return true;
+    }
+    return false;
 }
 
 static void close_device(Device *d)
@@ -514,10 +540,31 @@ static void trigger_brightness_request(int delta)
     fprintf(stderr, "[taiji-hotkeyd] capture brightness %+d%% -> %s\n", delta, path);
 }
 
+static void trigger_control_center_request(void)
+{
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    char dir[512];
+    char path[600];
+    if (runtime && *runtime) snprintf(dir, sizeof(dir), "%s/taiji", runtime);
+    else snprintf(dir, sizeof(dir), "/tmp/taiji");
+    mkdir(dir, 0700);
+    snprintf(path, sizeof(path), "%s/control_center_request", dir);
+    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+        ssize_t n = write(fd, "1\n", 2);
+        (void)n;
+        close(fd);
+    }
+    fprintf(stderr, "[taiji-hotkeyd] capture+R2 -> control centre\n");
+}
+
 static void share_watchdog(void)
 {
+    /* Safety net for a lost capture key-up only; while the user is adjusting
+     * brightness the grab must stay held no matter how long they hold the
+     * capture key. */
     if (g_share_held && g_share_down_at &&
-        now_ms() - g_share_down_at > 5000) {
+        now_ms() - g_share_last_activity > 30000) {
         fprintf(stderr, "[taiji-hotkeyd] share grab watchdog release\n");
         release_share();
     }
@@ -525,6 +572,8 @@ static void share_watchdog(void)
 
 static void handle_event(const struct input_event *ev, const Device *d)
 {
+    if (g_share_held && (d->is_pad || d->has_dpad))
+        g_share_last_activity = now_ms();
     if (ev->type == EV_ABS) {
         if (ev->code == ABS_HAT0Y && g_share_held &&
             (d->is_pad || d->has_dpad)) {
@@ -547,7 +596,9 @@ static void handle_event(const struct input_event *ev, const Device *d)
             if (!g_share_held) {
                 g_share_held = true;
                 g_share_down_at = now_ms();
+                g_share_last_activity = g_share_down_at;
                 g_share_fn_used = false;
+                g_share_control_fired = false;
                 g_share_source_fd = d->fd;
                 int grabbed = grab_share_pads();
                 if (grabbed > 0) {
@@ -562,6 +613,13 @@ static void handle_event(const struct input_event *ev, const Device *d)
                     fprintf(stderr,
                             "[taiji-hotkeyd] capture held via %s (no pad grab)\n",
                             d->path);
+                }
+                /* Support R2 being pressed just before capture: the grab
+                 * keeps the held state, so check the current key state. */
+                if (any_pad_key_down(BTN_TR2)) {
+                    g_share_fn_used = true;
+                    g_share_control_fired = true;
+                    trigger_control_center_request();
                 }
             }
         } else if (ev->value == 0 && g_share_held &&
@@ -584,23 +642,30 @@ static void handle_event(const struct input_event *ev, const Device *d)
 
     if (d->is_touchpad) return;
 
-    /* B closes the screenshot OSD.  The event is only observed (the pad is not
-     * grabbed), so the foreground application still receives it. */
-    if (ev->code == BTN_EAST && ev->value == 1) {
-        dismiss_osd();
-        return;
-    }
-
-    /* While the share key is held the paired pad is grabbed so the foreground
-     * game does not also receive the d-pad presses. */
+    /* While the share key is held the paired pad is grabbed and all of its
+     * keys are consumed by hotkeyd: only the d-pad adjusts brightness, and no
+     * other key may trigger hotkeyd actions or leak to the foreground app. */
     if (g_share_held && (d->is_pad || d->has_dpad)) {
-        if (ev->code == BTN_DPAD_UP && ev->value == 1) {
+        if (ev->code == BTN_TR2 && ev->value == 1) {
+            g_share_fn_used = true;
+            if (!g_share_control_fired) {
+                g_share_control_fired = true;
+                trigger_control_center_request();
+            }
+        } else if (ev->code == BTN_DPAD_UP && ev->value == 1) {
             g_share_fn_used = true;
             trigger_brightness_request(BRIGHTNESS_STEP);
         } else if (ev->code == BTN_DPAD_DOWN && ev->value == 1) {
             g_share_fn_used = true;
             trigger_brightness_request(-BRIGHTNESS_STEP);
         }
+        return;
+    }
+
+    /* B closes the screenshot OSD.  The event is only observed (the pad is not
+     * grabbed), so the foreground application still receives it. */
+    if (ev->code == BTN_EAST && ev->value == 1) {
+        dismiss_osd();
         return;
     }
 
