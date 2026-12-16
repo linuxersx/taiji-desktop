@@ -148,8 +148,7 @@ static void search_clicked(lv_event_t *e)
 static void empty_add_clicked(lv_event_t *e)
 {
     App *app = lv_event_get_user_data(e);
-    app_open_text(app, TEXT_ROOT, 0, "添加游戏目录", "",
-                  "输入 ROM 根目录路径，例如 ~/ROMs");
+    app_open_rom_dir_picker(app);
 }
 
 static void apply_panel(App *app, Game *g)
@@ -694,7 +693,7 @@ void ui_build_games(App *app, const char *collection_id)
 
     ui_footer_pill(app, app->collection_name, list.count,
                     list.count == 0 ? "A 添加目录" : "A 开始",
-                    "", "X 详情", "Y 收藏");
+                    "B 返回", "X 详情", "Y 收藏");
     app->ui.game_page_label = NULL;
 
     if (strcmp(cid, "favorites") == 0) {

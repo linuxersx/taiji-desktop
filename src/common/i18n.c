@@ -1359,6 +1359,18 @@ static const Entry ENTRIES[] = {
      "Mount /mnt"},
     {"挂载 /media",
      "Mount /media"},
+    {"更新太极", "Update Taiji"},
+    {"检查更新", "Check for updates"},
+    {"正在检查...", "Checking..."},
+    {"正在安装...", "Installing..."},
+    {"正在检查更新...", "Checking for updates..."},
+    {"正在下载并安装更新...", "Downloading and installing update..."},
+    {"发现新版本", "New version available"},
+    {"更新已安装", "Update installed"},
+    {"更新安装完成", "Update installed"},
+    {"检查更新失败，请检查网络连接", "Update check failed. Check your network connection."},
+    {"更新失败：", "Update failed: "},
+
 };
 
 static const Entry PHRASES[] = {

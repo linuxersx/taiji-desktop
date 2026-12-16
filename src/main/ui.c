@@ -2013,6 +2013,7 @@ typedef struct {
     lv_obj_t *clock, *controller, *wifi, *bt, *batt, *battpct, *vol,
              *volpct, *toast, *focus;
     UiGlassStatusRefs glass_status;
+    bool picker;   /* Files page cached while in directory-picker mode */
 } PageCache;
 static PageCache g_page_cache[PAGE_CACHE_SLOTS];
 static lv_obj_t *g_cur_root;
@@ -2032,6 +2033,8 @@ static void page_cache_save(App *app)
     if (s < 0 || s >= PAGE_CACHE_SLOTS || !app->ui.root) return;
     PageCache *p = &g_page_cache[s];
     p->valid = true;
+    p->picker = (app->screen == SCREEN_FILES &&
+                 app->files_pick != FILES_PICK_NONE);
     p->root = app->ui.root;
     p->ui = app->ui;
     p->clock = g_clock_label;
@@ -2089,9 +2092,12 @@ static void page_cache_restore(App *app, PageCache *p)
 
 bool ui_page_cached(int screen)
 {
-    return screen >= 0 && screen < PAGE_CACHE_SLOTS &&
-           g_page_cache[screen].valid && g_page_cache[screen].root &&
-           lv_obj_is_valid(g_page_cache[screen].root);
+    if (screen < 0 || screen >= PAGE_CACHE_SLOTS || !g_page_cache[screen].valid ||
+        !g_page_cache[screen].root || !lv_obj_is_valid(g_page_cache[screen].root))
+        return false;
+    /* A cached picker variant is not a usable normal Files page. */
+    if (screen == SCREEN_FILES && g_page_cache[screen].picker) return false;
+    return true;
 }
 
 static void page_cache_drop_all(void);
@@ -2177,12 +2183,23 @@ void ui_build(App *app)
 
     bool toast_live = app->toast_text[0] &&
                       app->toast_until > lv_tick_get();
-    bool reuse = app->ui_reuse && !app->oobe &&
+    bool picker_files = app->screen == SCREEN_FILES &&
+                        app->files_pick != FILES_PICK_NONE;
+    bool reuse = app->ui_reuse && !app->oobe && !picker_files &&
                  app->modal == MODAL_NONE && !toast_live;
     app->ui_reuse = false;
     if (reuse) {
         int s = (int)app->screen;
-        if (s >= 0 && s < PAGE_CACHE_SLOTS && g_page_cache[s].valid) {
+        if (s < 0 || s >= PAGE_CACHE_SLOTS || !g_page_cache[s].valid ||
+            !lv_obj_is_valid(g_page_cache[s].root) ||
+            g_page_cache[s].picker != picker_files) {
+            reuse = false;
+        }
+    }
+    if (reuse) {
+        int s = (int)app->screen;
+        if (s >= 0 && s < PAGE_CACHE_SLOTS && g_page_cache[s].valid &&
+            g_page_cache[s].picker == picker_files) {
             /* Exactly one page root may be visible.  Tracking a single
              * g_cur_root was not enough: a preview/build path could leave a
              * second root visible and its text then bled over the new page. */

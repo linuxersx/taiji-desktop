@@ -143,6 +143,7 @@ add_executable(taiji
   src/common/i18n.c
   src/common/system_locale.c
   src/main/external_osk.c
+  src/main/updater.c
   src/store/store.c
   src/store/store_cache.c
   src/store/ui_store.c
@@ -414,6 +415,10 @@ install(TARGETS taiji-smb-helper RUNTIME DESTINATION libexec/taiji)
 add_executable(taiji-store-helper src/store/pkg_helper.c)
 target_compile_options(taiji-store-helper PRIVATE -Wall -Wextra)
 install(TARGETS taiji-store-helper RUNTIME DESTINATION libexec/taiji)
+
+add_executable(taiji-update-helper src/main/update_helper.c)
+target_compile_options(taiji-update-helper PRIVATE -Wall -Wextra)
+install(TARGETS taiji-update-helper RUNTIME DESTINATION libexec/taiji)
 
 add_executable(taiji-files-portal src/files/files_portal.c)
 target_include_directories(taiji-files-portal PRIVATE

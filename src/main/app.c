@@ -538,6 +538,16 @@ static void app_enter_content(App *app)
             lv_refr_now(NULL);
             backend_present(&app->backend);
             break;
+        case SCREEN_GAMES:
+        case SCREEN_FAVORITES:
+        case SCREEN_RECENT:
+            /* Leaving sidebar preview mode: rebuild so the focus frame moves
+             * from the rail back to the page content (first card or the empty
+             * "add folder" button). */
+            app->menu_bar_focus = false;
+            app->side_nav = false;
+            app_rebuild(app);
+            break;
         case SCREEN_FILES:
             /* Second level first: the location rail. */
             app->files_on_sidebar = true;
@@ -570,6 +580,8 @@ void app_goto_screen(App *app, Screen screen)
         gallery_reset_overlays();
     app->side_nav = false;
     if (app->modal != MODAL_NONE) {
+        if (app->modal != MODAL_CONTROL && app->modal != MODAL_GAMEPAD)
+            dialog_overlay_send("hide");
         app->modal = MODAL_NONE;
         ui_set_input_active(false);
         ui_close_modal_visual(app);
@@ -633,7 +645,9 @@ void app_goto_screen(App *app, Screen screen)
          * opening the page or pressing refresh reloads it. */
         if (!g_side_preview_active || !app->files_loaded)
             app_files_enter(app);
-        app->files_on_sidebar = true;
+        /* Directory/file picker opens with focus in the file list, not the
+         * location rail, so A enters folders and Y/选此目录 accepts directly. */
+        app->files_on_sidebar = app->files_pick == FILES_PICK_NONE;
     } else if (screen == SCREEN_SETTINGS) {
         app->settings_on_rail = true;
         app->settings_about = false;
@@ -643,8 +657,12 @@ void app_goto_screen(App *app, Screen screen)
         app->settings_page = 0;
     }
     /* This rebuild is a navigation, not a data change: the target page's
-     * cached view can be shown as-is. */
-    app->ui_reuse = true;
+     * cached view can be shown as-is.  The directory picker is the exception:
+     * its cached Files page was built in normal file-manager mode (rail focus,
+     * old rows/state), so restoring it showed a stale focus ring and listing.
+     * Always build a fresh picker page. */
+    app->ui_reuse = !(screen == SCREEN_FILES &&
+                      app->files_pick != FILES_PICK_NONE);
     app_rebuild(app);
 }
 
@@ -3635,6 +3653,24 @@ void app_control_set_gpu(App *app, int mode)
 
 /* ── Modals: text / confirm / choice ─────────────────────────────────────── */
 
+void app_open_rom_dir_picker(App *app)
+{
+    if (!app) return;
+    app->menu_bar_focus = false;
+    app->side_nav = false;
+    app->status_on_bar = false;
+    app->nav_on_bar = false;
+    app->text_purpose = TEXT_ROOT_PICK;
+    app->input_buf[0] = '\0';
+    app->input_cursor = 0;
+    if (!app_files_pick_supported(app)) {
+        app_open_text(app, TEXT_ROOT, 0, "添加游戏目录", "",
+                      "输入 ROM 根目录路径，例如 ~/ROMs 或 /Volumes/Games");
+        return;
+    }
+    app_files_pick_start(app);
+}
+
 void app_open_text(App *app, TextPurpose purpose, int arg, const char *title,
                    const char *value, const char *hint)
 {
@@ -4051,7 +4087,7 @@ void app_settings_rows(App *app, int *count)
     else if (app->settings_cat == 2) *count = 14;
     else if (app->settings_cat == 3) *count = 6;
     else if (app->settings_cat == 4) *count = 9;
-    else if (app->settings_cat == 5) *count = 8;
+    else if (app->settings_cat == 5) *count = 9;
     else *count = 0;
 }
 
@@ -4369,6 +4405,16 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
             case 7:
                 snprintf(title, title_size, "还原太极设置");
                 snprintf(value, value_size, "恢复默认设置并重走初始设置");
+                *kind = 1;
+                break;
+            case 8:
+                snprintf(title, title_size, "更新太极");
+                if (app->update_checking)
+                    snprintf(value, value_size, "正在检查...");
+                else if (app->update_installing)
+                    snprintf(value, value_size, "正在安装...");
+                else
+                    snprintf(value, value_size, "检查更新");
                 *kind = 1;
                 break;
             default: return false;
@@ -4714,8 +4760,7 @@ void app_settings_activate(App *app, int row)
     char t[256], v[512];
     if (!app_settings_row_info(app, row, t, sizeof(t), v, sizeof(v), &kind)) return;
     if (app->settings_cat == 0) {
-        if (row == 4) app_open_text(app, TEXT_ROOT, 0, "添加游戏目录", "",
-                                    "输入 ROM 根目录路径，例如 ~/ROMs 或 /Volumes/Games");
+        if (row == 4) app_open_rom_dir_picker(app);
         else if (row == 5) {
             app->modal = MODAL_ROOTS;
             app->roots_focus = 0;
@@ -4835,6 +4880,8 @@ void app_settings_activate(App *app, int row)
         } else if (row == 7) {
             app_open_confirm(app, CONFIRM_RESET_TAIJI, 0, "还原太极设置？",
                              "所有设置会恢复默认，应用列表、文件收藏、共享书签和本地共享都会清空，游戏文件不会被删除。");
+        } else if (row == 8) {
+            app_update_check_start(app);
         }
         return;
     }
@@ -5101,8 +5148,7 @@ void app_run_menu_action(App *app, MenuAction action)
         ui_set_input_active(true);
         ui_build_modal(app);
     } else if (action == MENU_SCAN) app_rescan(app);
-    else if (action == MENU_ADD_ROOT) app_open_text(app, TEXT_ROOT, 0, "添加游戏目录", "",
-                                                    "输入 ROM 根目录路径");
+    else if (action == MENU_ADD_ROOT) app_open_rom_dir_picker(app);
     else if (action == MENU_SORT) app_open_choice(app, CHOICE_SORT, "排序方式");
     else if (action == MENU_FILTER) app_open_choice(app, CHOICE_FILTER, "筛选游戏");
     else if (action == MENU_THEME) app_open_choice(app, CHOICE_THEME, "选择主题");
@@ -5478,6 +5524,16 @@ static void run_confirm(App *app)
 {
     if (app->confirm_purpose == CONFIRM_QUIT) {
         app->backend.running = false;
+        return;
+    }
+    if (app->confirm_purpose == CONFIRM_UPDATE_INSTALL) {
+        app_close_modal(app);
+        app_update_install_start(app);
+        return;
+    }
+    if (app->confirm_purpose == CONFIRM_UPDATE_RESTART) {
+        app_close_modal(app);
+        app_update_restart_session(app);
         return;
     }
     if (app->confirm_purpose == CONFIRM_REMOVE_ROOT) {
@@ -6397,8 +6453,7 @@ static void modal_input(App *app, InputAction action, const char *text)
                                  "移除这个目录？", app->config.roots[app->roots_focus]);
         } else if (action == IN_CANCEL) app_close_modal(app);
         else if (action == IN_X) {
-            app_close_modal(app);
-            app_open_text(app, TEXT_ROOT, 0, "添加游戏目录", "", "输入 ROM 根目录路径");
+            app_open_rom_dir_picker(app);
         }
         return;
     }
@@ -6605,6 +6660,21 @@ static void switch_tab(App *app, int delta)
                     (int)app->screen, (int)target, delta, from_tab, tab, tabs);
     app_goto_screen(app, target);
     audio_play(SND_NAV);
+}
+
+/* Hand game-library focus back to the left main-menu rail.  The page is a
+ * framed page whose rail entry stays highlighted; UP/DOWN then previews other
+ * pages, RIGHT/A re-enters this page. */
+static void games_focus_menu(App *app)
+{
+    int side = ui_screen_side_index(app->screen);
+    if (side < 0) return;
+    app->menu_bar_focus = true;
+    app->side_nav = false;
+    app->desk_on_side = true;
+    app->desk_side = side;
+    audio_play(SND_NAV);
+    ui_glass_home_side_focus(side);
 }
 
 static void move_game_focus(App *app, int delta)
@@ -6904,12 +6974,25 @@ static void input_home(App *app, InputAction action)
                 app->home_focus = f + 1;
                 audio_play(SND_NAV);
                 desk_refresh(app);
+            } else if (count == 0 && total <= 0) {
+                app->desk_on_side = true;
+                app->desk_side = 0;
+                audio_play(SND_NAV);
+                desk_refresh(app);
             }
         } else if (action == IN_UP || action == IN_DOWN) {
             int other = app->home_section ? 0 : 1;
-            if (ui_glass_home_section_count(app, other) > 0) {
+            int other_count = ui_glass_home_section_count(app, other);
+            if (other_count > 0) {
                 app->home_section = other;
                 app->home_focus = 0;
+                audio_play(SND_NAV);
+                desk_refresh(app);
+            } else if (count == 0 && other_count == 0) {
+                /* Empty library: directions must still move the focus frame
+                 * into the main menu instead of feeling dead. */
+                app->desk_on_side = true;
+                app->desk_side = 0;
                 audio_play(SND_NAV);
                 desk_refresh(app);
             }
@@ -6940,10 +7023,28 @@ static void input_home(App *app, InputAction action)
     }
 
     if (total <= 0) {
-        if (action == IN_LEFT || action == IN_CANCEL || action == IN_B) {
+        /* Empty library: still respond to the face/menu keys instead of
+         * making the whole page feel dead.  Directions move into the sidebar
+         * (only LEFT/B did before, so UP/DOWN seemed broken). */
+        if (action == IN_LEFT || action == IN_UP || action == IN_DOWN ||
+            action == IN_CANCEL || action == IN_B) {
             app->desk_on_side = true;
             app->desk_side = 0;
+            audio_play(SND_NAV);
             desk_refresh(app);
+        } else if (action == IN_X) {
+            app->modal = MODAL_SEARCH;
+            app->search_buf[0] = '\0';
+            app->search_focus = 0;
+            ui_set_input_active(true);
+            ui_build_modal(app);
+        } else if (action == IN_START || action == IN_Y) {
+            app->modal = MODAL_MENU;
+            app->menu_focus = 0;
+            ui_build_modal(app);
+        } else if (action == IN_SELECT) {
+            app->modal = MODAL_HELP;
+            ui_build_modal(app);
         }
         return;
     }
@@ -7027,7 +7128,21 @@ static void input_games(App *app, InputAction action)
     int count = list.count;
     int cols = game_columns(app);
     game_list_free(&list);
-    if (action == IN_LEFT) move_game_focus(app, -1);
+    if (count == 0 &&
+        (action == IN_LEFT || action == IN_RIGHT ||
+         action == IN_UP || action == IN_DOWN)) {
+        /* Empty library/favorites/recent: the only focusable item is the
+         * "add folder" button.  Directions move the focus frame to the main
+         * menu rail instead of silently doing nothing. */
+        games_focus_menu(app);
+        return;
+    }
+    if (action == IN_LEFT) {
+        if (count > 0 && cols > 0 && (app->game_focus % cols) == 0)
+            games_focus_menu(app);
+        else
+            move_game_focus(app, -1);
+    }
     else if (action == IN_RIGHT) move_game_focus(app, 1);
     else if (action == IN_UP) move_game_focus(app, -cols);
     else if (action == IN_DOWN) move_game_focus(app, cols);
@@ -7036,14 +7151,16 @@ static void input_games(App *app, InputAction action)
     else if (action == IN_CONFIRM || action == IN_A) {
         if (count == 0) {
             audio_play(SND_ENTER);
-            app_open_text(app, TEXT_ROOT, 0, "添加游戏目录", "",
-                          "输入 ROM 根目录路径，例如 ~/ROMs 或 /Volumes/Games");
+            app_open_rom_dir_picker(app);
         } else {
             Game *g = app_selected_game(app);
             if (g) { audio_play(SND_ENTER); app_launch_game(app, g); }
         }
     } else if (action == IN_CANCEL || action == IN_B) {
         audio_play(SND_BACK);
+        /* Back leaves the collection page for the desktop (same as the app
+         * library) instead of being a navigation dead end. */
+        app_goto_screen(app, SCREEN_HOME);
     } else if (action == IN_X) {
         app->modal = MODAL_DETAIL;
         ui_build_modal(app);
@@ -7715,10 +7832,10 @@ void app_input(App *app, InputAction action, const char *text)
     /* Physical B / Circle always closes the control centre, even when the
      * user's face-button mapping swapped A/B or a sub-pane is open. */
     if (action == IN_PAD_BACK) {
-        /* Physical B / Circle is the cancel key for whatever owns the screen.
-         * Treat it as IN_CANCEL so every dialog (confirm, editor, power, …)
-         * closes through its own handler instead of only the two overlays. */
-        if (app->modal == MODAL_NONE) return;
+        /* Physical B / Circle is the cancel key for whatever owns the screen:
+         * dialogs close, and pages handle it like Esc (files up, back out).
+         * It used to be swallowed when no modal was open, which made the
+         * printed B button feel dead everywhere outside dialogs. */
         action = IN_CANCEL;
     }
     /* The app editor is drawn on its own layer and sits above every in-app
@@ -7890,6 +8007,10 @@ void app_input(App *app, InputAction action, const char *text)
             app->side_nav = false;
             app->menu_bar_focus = false;
             audio_play(SND_BACK);
+            if (app->screen == SCREEN_GAMES ||
+                app->screen == SCREEN_FAVORITES ||
+                app->screen == SCREEN_RECENT)
+                app_rebuild(app);
             return;
         } else {
             return;
@@ -8406,6 +8527,7 @@ void app_run(App *app)
         }
         app_scan_poll(app);
         app_desktop_scan_poll(app);
+        app_update_poll(app);
         sig_atomic_t volume_sig = g_volume_signal;
         if (volume_sig) {
             g_volume_signal = 0;

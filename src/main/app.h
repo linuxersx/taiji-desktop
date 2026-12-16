@@ -130,6 +130,7 @@ typedef enum {
 
 typedef enum {
     TEXT_ROOT = 0,
+    TEXT_ROOT_PICK,     /* add ROM folder via the built-in directory picker */
     TEXT_COMMAND,
     TEXT_GAME_COMMAND,
     TEXT_APP_NAME,
@@ -197,6 +198,8 @@ typedef enum {
     CONFIRM_EDITOR_DISCARD,
     CONFIRM_RERUN_OOBE,
     CONFIRM_RESET_TAIJI,
+    CONFIRM_UPDATE_INSTALL,
+    CONFIRM_UPDATE_RESTART,
 } ConfirmPurpose;
 
 typedef enum {
@@ -413,6 +416,17 @@ typedef struct App {
     int desktop_added, desktop_updated, desktop_removed;
     pthread_t desktop_scan_thread;
     AppList desktop_scan_result;
+    /* Online update (GitHub Releases) state. */
+    bool update_checking;
+    volatile bool update_check_done;
+    bool update_check_ok;
+    int update_latest_build;
+    char update_latest_version[64];
+    char update_error[160];
+    bool update_installing;
+    volatile bool update_install_done;
+    bool update_install_ok;
+    char update_install_msg[192];
     bool dirty;
     /* Set for the app_rebuild() issued by app_goto_screen(): the rebuild is a
      * navigation, so a cached page view may be reused.  Any other rebuild is
@@ -689,6 +703,13 @@ void app_store_poll(App *app);
 void app_store_free(App *app);
 void input_store(App *app, InputAction action, const char *text);
 void app_open_control_center(App *app);
+void app_update_check_start(App *app);
+void app_update_install_start(App *app);
+void app_update_restart_session(App *app);
+void app_update_poll(App *app);
+/* Open the built-in directory picker to add a ROM folder (or fall back to the
+ * path text prompt if the picker binary is unavailable). */
+void app_open_rom_dir_picker(App *app);
 void app_open_control_center_view(App *app, int view);
 void app_open_power_menu(App *app);
 void app_power_action(App *app, int action);

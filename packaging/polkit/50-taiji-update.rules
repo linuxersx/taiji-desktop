@@ -1,0 +1,9 @@
+// Allow the active local kiosk session to run the narrow Taiji update helper
+// (GitHub Release package install and session restart) without a password.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.policykit.exec" &&
+        action.lookup("program") == "/usr/libexec/taiji/taiji-update-helper" &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

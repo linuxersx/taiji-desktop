@@ -173,7 +173,9 @@ bool app_files_available(void)
 bool app_files_pick_supported(App *app)
 {
     if (!app_files_available()) return false;
-    return app->text_purpose == TEXT_ROOT || app->text_purpose == TEXT_APP_ICON ||
+    return app->text_purpose == TEXT_ROOT ||
+           app->text_purpose == TEXT_ROOT_PICK ||
+           app->text_purpose == TEXT_APP_ICON ||
            app->text_purpose == TEXT_EXTRACT_DIR ||
            app->text_purpose == TEXT_SMB_SHARE_PATH ||
            app->text_purpose == TEXT_OOBE_ROM;
@@ -202,6 +204,13 @@ void app_files_pick_start(App *app)
     ui_set_input_active(false);
     app->files_pick_return = app->screen;
     app->files_pick = pick_file ? FILES_PICK_FILE : FILES_PICK_DIR;
+    /* Always start the picker on the plain file list: a connect/manage/MTP
+     * panel or an open overlay rail from a previous Files visit must not leak
+     * into directory selection. */
+    app->files_panel = FILES_PANEL_LIST;
+    app->files_mtp_panel = false;
+    app->files_sidebar_open = false;
+    app->files_on_sidebar = false;
     snprintf(app->files_cwd, sizeof(app->files_cwd), "%s", start);
     app->files_focus = 0;
     app->files_message[0] = '\0';
@@ -212,11 +221,14 @@ static void files_pick_restore_text(App *app)
 {
     Screen screen = app->files_pick_return;
     bool extract = app->text_purpose == TEXT_EXTRACT_DIR;
+    bool root_pick = app->text_purpose == TEXT_ROOT_PICK;
     app->files_pick = FILES_PICK_NONE;
     app->screen = extract ? SCREEN_FILES : screen;
     app->status_on_bar = false;
     app->nav_on_bar = false;
-    if (extract) {
+    app->menu_bar_focus = false;
+    app->side_nav = false;
+    if (extract || root_pick) {
         app->modal = MODAL_NONE;
         ui_set_input_active(false);
         app_rebuild(app);
@@ -230,6 +242,29 @@ static void files_pick_restore_text(App *app)
 static void files_pick_accept(App *app, const char *path)
 {
     if (!path || !*path) return;
+    if (app->text_purpose == TEXT_ROOT_PICK) {
+        char *abs = path_absolute(path);
+        if (!abs || !dir_exists(abs)) {
+            free(abs);
+            ui_toast(app, "目录不存在，请检查路径");
+            return;
+        }
+        Screen ret = app->files_pick_return;
+        app->files_pick = FILES_PICK_NONE;
+        app->modal = MODAL_NONE;
+        app->status_on_bar = false;
+        app->nav_on_bar = false;
+        app->menu_bar_focus = false;
+        app->side_nav = false;
+        app->screen = ret;
+        config_add_root(&app->config, abs);
+        free(abs);
+        app_save_settings(app);
+        app_rebuild(app);
+        ui_toast(app, "目录已添加，正在扫描...");
+        app_rescan(app);
+        return;
+    }
     if (app->text_purpose == TEXT_EXTRACT_DIR) {
         app->files_pick = FILES_PICK_NONE;
         app->modal = MODAL_NONE;
@@ -953,6 +988,10 @@ void app_files_enter(App *app)
         snprintf(app->files_cwd, sizeof(app->files_cwd), "%s", fs_home());
     app->files_message[0] = '\0';
     files_load(app);
+    /* The picker only needs the cached location list; spawning lsblk on every
+     * picker open added a visible stall.  A normal Files page still refreshes
+     * mounts/shares on entry. */
+    if (app->files_pick != FILES_PICK_NONE && app->files_loc_count > 0) return;
     files_scan_locations(app);
 }
 
@@ -2078,28 +2117,9 @@ static void input_files_pick(App *app, InputAction action)
         }
         return;
     }
-    if (action == IN_LEFT) {
-        if (app->files_loc_count > 0) {
-            audio_play(SND_NAV);
-            app->files_on_sidebar = true;
-            app->files_sidebar_open = true;
-            for (int i = 0; i < app->files_loc_count; i++) {
-                if (app->files_locs[i].path[0] &&
-                    strcmp(app->files_locs[i].path, app->files_cwd) == 0) {
-                    app->files_side_focus = i;
-                    break;
-                }
-            }
-            if (app->screen == SCREEN_FILES) app_rebuild(app);
-            else ui_update_files(app);
-        }
-        return;
-    }
-    if (action == IN_RIGHT) {
-        int last = files_nav_count(app) - 1;
-        app->files_focus = app->files_focus + 10 < last ? app->files_focus + 10 :
-                           (last > 0 ? last : 0);
-        ui_update_files(app);
+    if (action == IN_LEFT || action == IN_RIGHT) {
+        /* Picker focus is locked to the file list: LEFT/RIGHT do nothing here
+         * (no escape into the location rail, no surprise page jump). */
         return;
     }
     if (action == IN_CONFIRM || action == IN_A) {
@@ -2173,12 +2193,13 @@ void input_files(App *app, InputAction action)
         files_action_refresh(app);
         return;
     }
-    if (app->files_on_sidebar) {
-        input_files_sidebar(app, action);
+    if (app->files_pick != FILES_PICK_NONE) {
+        app->files_on_sidebar = false;
+        input_files_pick(app, action);
         return;
     }
-    if (app->files_pick != FILES_PICK_NONE) {
-        input_files_pick(app, action);
+    if (app->files_on_sidebar) {
+        input_files_sidebar(app, action);
         return;
     }
     if (app->files_op_running) {
@@ -2520,10 +2541,18 @@ static void file_row_free(lv_event_t *e)
 
 static void side_row_clicked(lv_event_t *e)
 {
-    audio_play(SND_ENTER);
     SideRowCtx *ctx = lv_event_get_user_data(e);
-    if (!ctx) return;
+    if (!ctx || !ctx->app) return;
     App *app = ctx->app;
+    /* Directory/file picker focus is locked to the picker: touch may still
+     * jump to a local folder or device, but not open share/MTP panels that
+     * would take input away from the picker. */
+    if (app->files_pick != FILES_PICK_NONE) {
+        if (ctx->index < 0 || ctx->index >= app->files_loc_count) return;
+        FileLocKind kind = app->files_locs[ctx->index].kind;
+        if (kind != FILE_LOC_PATH && kind != FILE_LOC_DEVICE) return;
+    }
+    audio_play(SND_ENTER);
     app->files_on_sidebar = true;
     app->files_side_focus = ctx->index;
     files_sidebar_activate(app, ctx->index);
