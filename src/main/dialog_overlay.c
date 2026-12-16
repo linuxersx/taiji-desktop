@@ -605,13 +605,13 @@ static void layout_rows(void)
                 uik.light ? uik.bg : 0x93AFCB), 0);
             lv_obj_set_style_bg_grad_dir(r, LV_GRAD_DIR_VER, 0);
             lv_obj_set_style_bg_opa(r, uik.light ? 120 : 46, 0);
-            lv_obj_set_style_border_width(r, 1, 0);
-            lv_obj_set_style_border_color(r, lv_color_hex(
-                uik.light ? uik.line : 0xFFFFFF), 0);
-            lv_obj_set_style_border_opa(r, uik.light ? 36 : 52, 0);
-            lv_obj_set_style_shadow_width(r, SC(24), 0);
-            lv_obj_set_style_shadow_color(r, lv_color_hex(uik.shadow), 0);
-            lv_obj_set_style_shadow_opa(r, 70, 0);
+            /* No per-button outline: the faint rim read as a grey box
+             * around every power action.  Keep only the glass body; the
+             * focus ring is the selection cue. */
+            lv_obj_set_style_border_width(r, 0, 0);
+            lv_obj_set_style_border_opa(r, 0, 0);
+            lv_obj_set_style_shadow_width(r, 0, 0);
+            lv_obj_set_style_shadow_opa(r, 0, 0);
         }
         if (g_row_labels[i]) {
             if (g_power) {
