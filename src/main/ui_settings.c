@@ -258,7 +258,7 @@ void ui_build_settings(App *app)
     } else if (s_license_was_open) {
         s_license_was_open = false;
         if (app->settings_cat == 5 && !app->settings_about) {
-            app->settings_row = 5;
+            app->settings_row = 6;
             app->settings_on_rail = false;
         }
     }

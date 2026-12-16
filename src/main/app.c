@@ -4352,7 +4352,17 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
     }
     if (app->settings_cat == 5) {
         switch (row) {
-            case 0: {
+            case 0:
+                snprintf(title, title_size, "更新太极");
+                if (app->update_checking)
+                    snprintf(value, value_size, "正在检查...");
+                else if (app->update_installing)
+                    snprintf(value, value_size, "正在安装...");
+                else
+                    snprintf(value, value_size, "检查更新");
+                *kind = 1;
+                break;
+            case 1: {
                 char tz[128] = "";
                 system_timezone_get(tz, sizeof(tz));
                 snprintf(title, title_size, "时区");
@@ -4360,7 +4370,7 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 *kind = 1;
                 break;
             }
-            case 1: {
+            case 2: {
                 char now[64];
                 time_t t = time(NULL);
                 struct tm tm;
@@ -4371,7 +4381,7 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 *kind = 1;
                 break;
             }
-            case 2: {
+            case 3: {
                 bool ntp = false;
                 snprintf(title, title_size, "自动时间同步");
                 if (system_ntp_get(&ntp))
@@ -4381,40 +4391,30 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 *kind = 2;
                 break;
             }
-            case 3:
+            case 4:
                 snprintf(title, title_size, "语言");
                 snprintf(value, value_size, "%s",
                          app->config.language == 1 ? "English" : "中文");
                 *kind = 3;
                 break;
-            case 4:
+            case 5:
                 snprintf(title, title_size, "关于本机");
                 snprintf(value, value_size, "系统与版本信息");
                 *kind = 1;
                 break;
-            case 5:
+            case 6:
                 snprintf(title, title_size, "开源许可");
                 snprintf(value, value_size, "GPL-3.0-or-later");
                 *kind = 1;
                 break;
-            case 6:
+            case 7:
                 snprintf(title, title_size, "重新运行初始设置");
                 snprintf(value, value_size, "重新设置语言、时区与显示");
                 *kind = 1;
                 break;
-            case 7:
+            case 8:
                 snprintf(title, title_size, "还原太极设置");
                 snprintf(value, value_size, "恢复默认设置并重走初始设置");
-                *kind = 1;
-                break;
-            case 8:
-                snprintf(title, title_size, "更新太极");
-                if (app->update_checking)
-                    snprintf(value, value_size, "正在检查...");
-                else if (app->update_installing)
-                    snprintf(value, value_size, "正在安装...");
-                else
-                    snprintf(value, value_size, "检查更新");
                 *kind = 1;
                 break;
             default: return false;
@@ -4846,10 +4846,12 @@ void app_settings_activate(App *app, int row)
     }
     if (app->settings_cat == 5) {
         if (row == 0) {
-            app_open_choice(app, CHOICE_TIMEZONE, "时区");
+            app_update_check_start(app);
         } else if (row == 1) {
-            app_oobe_date_open(app);
+            app_open_choice(app, CHOICE_TIMEZONE, "时区");
         } else if (row == 2) {
+            app_oobe_date_open(app);
+        } else if (row == 3) {
             bool ntp = false;
             char err[160] = "";
             if (!system_ntp_get(&ntp)) {
@@ -4860,28 +4862,26 @@ void app_settings_activate(App *app, int row)
             } else {
                 ui_toast(app, err[0] ? err : "修改自动时间同步失败");
             }
-        } else if (row == 3) {
-            app_open_choice(app, CHOICE_LANGUAGE, "选择语言");
         } else if (row == 4) {
+            app_open_choice(app, CHOICE_LANGUAGE, "选择语言");
+        } else if (row == 5) {
             app->settings_about = true;
             app->settings_license = false;
             app->settings_on_rail = false;
             app->settings_row = 0;
             app_rebuild(app);
-        } else if (row == 5) {
+        } else if (row == 6) {
             app->settings_about = false;
             app->settings_license = true;
             app->settings_on_rail = false;
-            app->settings_row = 3;
+            app->settings_row = 6;
             app_rebuild(app);
-        } else if (row == 6) {
+        } else if (row == 7) {
             app_open_confirm(app, CONFIRM_RERUN_OOBE, 0, "重新运行初始设置？",
                              "会重新走一遍语言、时区、主题和目录设置，完成后保存。");
-        } else if (row == 7) {
+        } else if (row == 8) {
             app_open_confirm(app, CONFIRM_RESET_TAIJI, 0, "还原太极设置？",
                              "所有设置会恢复默认，应用列表、文件收藏、共享书签和本地共享都会清空，游戏文件不会被删除。");
-        } else if (row == 8) {
-            app_update_check_start(app);
         }
         return;
     }
@@ -4941,7 +4941,7 @@ void app_settings_adjust(App *app, int row, int dir)
         if (row == 1) { app_cycle_render_scale(app, dir); return; }
         row -= 3;
     }
-    if (app->settings_cat == 5 && row == 3) {
+    if (app->settings_cat == 5 && row == 4) {
         app_set_language(app, app->config.language == 1 ? 0 : 1);
         return;
     }
@@ -7466,7 +7466,7 @@ static void input_settings(App *app, InputAction action)
         if (action == IN_CANCEL || action == IN_B) {
             app->settings_license = false;
             app->settings_on_rail = false;
-            app->settings_row = 3;
+            app->settings_row = 6;
             app_rebuild(app);
             audio_play(SND_BACK);
         } else if (action == IN_UP) {
