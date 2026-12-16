@@ -27,11 +27,37 @@ static bool safe_version(const char *v)
 static void log_line(const char *text)
 {
     int fd = open("/var/log/taiji-update.log",
-                  O_WRONLY | O_CREAT | O_APPEND, 0644);
+                  O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0644);
     if (fd >= 0) {
         dprintf(fd, "%s\n", text ? text : "");
         close(fd);
     }
+}
+
+static bool valid_sha256(const char *s)
+{
+    if (!s || strlen(s) != 64) return false;
+    for (const char *p = s; *p; p++)
+        if (!isxdigit((unsigned char)*p)) return false;
+    return true;
+}
+
+static bool file_sha256_matches(const char *path, const char *expected)
+{
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd), "/usr/bin/sha256sum -- '%s' 2>/dev/null", path);
+    FILE *f = popen(cmd, "r");
+    if (!f) return false;
+    char line[128] = "";
+    bool got = fgets(line, sizeof(line), f) != NULL;
+    pclose(f);
+    if (!got) return false;
+    for (int i = 0; i < 64; i++) {
+        if (tolower((unsigned char)line[i]) !=
+            tolower((unsigned char)expected[i]))
+            return false;
+    }
+    return line[64] == ' ' || line[64] == '\t';
 }
 
 static int run_wait(char *const argv[])
@@ -49,10 +75,14 @@ static int run_wait(char *const argv[])
     return -1;
 }
 
-static int install_release(const char *version)
+static int install_release(const char *version, const char *sha256)
 {
     if (!safe_version(version)) {
         fprintf(stderr, "无效的版本号\n");
+        return 2;
+    }
+    if (!valid_sha256(sha256)) {
+        fprintf(stderr, "无效的 SHA-256 校验值\n");
         return 2;
     }
     char tag[96], asset[160], url[512];
@@ -75,11 +105,14 @@ static int install_release(const char *version)
     char path[256];
     snprintf(path, sizeof(path), "%s/%s", dir, asset);
     char logbuf[512];
-    snprintf(logbuf, sizeof(logbuf), "install version=%s url=%s", version, url);
+    snprintf(logbuf, sizeof(logbuf), "install version=%.64s url=%.400s",
+             version, url);
     log_line(logbuf);
 
-    char *curl[] = {"curl", "-fL", "--retry", "2", "--connect-timeout", "15",
-                    "--max-time", "300", "-o", path, url, NULL};
+    char *curl[] = {"/usr/bin/curl", "-q", "-fL", "--proto", "=https",
+                    "--tlsv1.2", "--retry", "2", "--connect-timeout", "15",
+                    "--max-time", "300", "--max-filesize", "268435456",
+                    "-o", path, url, NULL};
     int rc = run_wait(curl);
     if (rc != 0) {
         fprintf(stderr, "下载更新失败（curl 退出码 %d）\n", rc);
@@ -88,19 +121,35 @@ static int install_release(const char *version)
         return 1;
     }
     struct stat st;
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 1024) {
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 ||
+        st.st_size < 1024) {
         fprintf(stderr, "下载的更新包无效\n");
         unlink(path);
         rmdir(dir);
         return 1;
     }
-    char *pacman[] = {"pacman", "-U", "--noconfirm", path, NULL};
+    if (!file_sha256_matches(path, sha256)) {
+        fprintf(stderr, "更新包 SHA-256 校验失败\n");
+        log_line("install checksum mismatch");
+        unlink(path);
+        rmdir(dir);
+        return 1;
+    }
+    char *pacman[] = {"/usr/bin/pacman", "-U", "--noconfirm",
+                      "--noprogressbar", path, NULL};
     rc = run_wait(pacman);
     unlink(path);
     rmdir(dir);
     if (rc != 0) {
         fprintf(stderr, "安装更新失败（pacman 退出码 %d）\n", rc);
         return 1;
+    }
+    mkdir("/run/taiji", 0755);
+    int mfd = open("/run/taiji/update-installed",
+                   O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (mfd >= 0) {
+        dprintf(mfd, "%s\n", version);
+        close(mfd);
     }
     log_line("install ok");
     printf("更新安装完成\n");
@@ -109,7 +158,16 @@ static int install_release(const char *version)
 
 static int restart_session(void)
 {
-    char *args[] = {"systemctl", "restart", "sddm", NULL};
+    /* Only allow a session restart right after a successful update install,
+     * so the polkit rule cannot be abused as an arbitrary sddm restart. */
+    struct stat st;
+    if (lstat("/run/taiji/update-installed", &st) != 0 ||
+        !S_ISREG(st.st_mode) || st.st_uid != 0) {
+        fprintf(stderr, "没有待应用的更新\n");
+        return 1;
+    }
+    unlink("/run/taiji/update-installed");
+    char *args[] = {"/usr/bin/systemctl", "restart", "sddm", NULL};
     int rc = run_wait(args);
     if (rc != 0) {
         fprintf(stderr, "重启会话失败（exit %d）\n", rc);
@@ -124,10 +182,10 @@ int main(int argc, char **argv)
         fprintf(stderr, "需要 root 权限\n");
         return 1;
     }
-    if (argc >= 3 && strcmp(argv[1], "install") == 0)
-        return install_release(argv[2]);
+    if (argc >= 4 && strcmp(argv[1], "install") == 0)
+        return install_release(argv[2], argv[3]);
     if (argc >= 2 && strcmp(argv[1], "restart") == 0)
         return restart_session();
-    fprintf(stderr, "用法: taiji-update-helper <install 版本|restart>\n");
+    fprintf(stderr, "用法: taiji-update-helper <install 版本 sha256|restart>\n");
     return 2;
 }

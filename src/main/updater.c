@@ -85,7 +85,8 @@ static void *update_check_worker(void *ud)
     int latest = -1;
     char cmd[512];
     snprintf(cmd, sizeof(cmd),
-             "curl -fsSL --connect-timeout 10 --max-time 20 "
+             "/usr/bin/curl -q -fsSL --proto '=https' "
+             "--connect-timeout 10 --max-time 20 "
              "-H 'Accept: application/vnd.github+json' "
              "-H 'User-Agent: taiji-updater' '%s' 2>/dev/null",
              TAIJI_RELEASE_API);
@@ -117,6 +118,31 @@ static void *update_check_worker(void *ud)
                 latest = version_build_number(tag);
                 if (latest < 0)
                     snprintf(err, sizeof(err), "发布版本号无法解析");
+                else {
+                    /* Require a SHA-256 digest for this release's package
+                     * asset; the privileged helper verifies it before pacman. */
+                    char asset[160];
+                    snprintf(asset, sizeof(asset),
+                             "taiji-bin-%s-aarch64.pkg.tar.zst", tag);
+                    const char *ap = strstr(buf, asset);
+                    const char *dp = ap ? strstr(ap, "\"digest\"") : NULL;
+                    char digest[160] = "";
+                    if (dp && dp - ap < 8192 &&
+                        json_string_field(dp, "\"digest\"", digest, sizeof(digest)) &&
+                        strncmp(digest, "sha256:", 7) == 0) {
+                        const char *h = digest + 7;
+                        bool ok = strlen(h) == 64;
+                        for (int i = 0; ok && i < 64; i++)
+                            if (!isxdigit((unsigned char)h[i])) ok = false;
+                        if (ok)
+                            snprintf(app->update_latest_sha256,
+                                     sizeof(app->update_latest_sha256), "%s", h);
+                        else
+                            snprintf(err, sizeof(err), "发布包校验值无效");
+                    } else {
+                        snprintf(err, sizeof(err), "发布包缺少 SHA-256 校验值");
+                    }
+                }
             }
         }
         free(buf);
@@ -134,6 +160,7 @@ static void *update_check_worker(void *ud)
         app->update_check_ok = false;
         app->update_latest_build = -1;
         app->update_latest_version[0] = '\0';
+        app->update_latest_sha256[0] = '\0';
         snprintf(app->update_error, sizeof(app->update_error), "%s", err);
     }
     __sync_synchronize();
@@ -157,6 +184,7 @@ void app_update_check_start(App *app)
     app->update_check_ok = false;
     app->update_latest_build = -1;
     app->update_latest_version[0] = '\0';
+    app->update_latest_sha256[0] = '\0';
     app->update_error[0] = '\0';
     pthread_t th;
     if (pthread_create(&th, NULL, update_check_worker, app) != 0) {
@@ -197,8 +225,9 @@ static void *update_install_worker(void *ud)
     App *app = ud;
     char cmd[512];
     snprintf(cmd, sizeof(cmd),
-             "/usr/bin/pkexec %s install %s 2>&1",
-             TAIJI_UPDATE_HELPER, app->update_latest_version);
+             "/usr/bin/pkexec %s install %s %s 2>&1",
+             TAIJI_UPDATE_HELPER, app->update_latest_version,
+             app->update_latest_sha256);
     FILE *f = popen(cmd, "r");
     char out[16384];
     size_t used = 0;
@@ -235,7 +264,8 @@ void app_update_install_start(App *app)
 {
     if (!app || app->update_installing || app->update_checking) return;
     if (!app->update_latest_version[0] ||
-        !version_safe(app->update_latest_version)) {
+        !version_safe(app->update_latest_version) ||
+        strlen(app->update_latest_sha256) != 64) {
         ui_toast(app, "没有可安装的更新");
         return;
     }

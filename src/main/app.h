@@ -422,6 +422,7 @@ typedef struct App {
     bool update_check_ok;
     int update_latest_build;
     char update_latest_version[64];
+    char update_latest_sha256[65];
     char update_error[160];
     bool update_installing;
     volatile bool update_install_done;
