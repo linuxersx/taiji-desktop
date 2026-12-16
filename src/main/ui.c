@@ -616,72 +616,29 @@ void ui_set_card_focus(lv_obj_t *obj, bool focused, uint32_t accent)
     ui_focus_rainbow(obj, focused, 4);
 }
 
-/* Scrollbars stay hidden while a list is idle and fade back in for a moment
- * whenever the content scrolls (touch or D-pad).  The bar is drawn just
- * outside the object so it never covers a row's focus ring. */
-typedef struct {
-    lv_obj_t *obj;
-    lv_timer_t *timer;
-    uint32_t last_scroll;
-} ScrollbarFade;
-
-static void scrollbar_fade_delete(lv_event_t *e)
-{
-    ScrollbarFade *f = lv_event_get_user_data(e);
-    if (!f) return;
-    if (f->timer) lv_timer_del(f->timer);
-    f->timer = NULL;
-    f->obj = NULL;
-    free(f);
-}
-
-static void scrollbar_fade_tick(lv_timer_t *t)
-{
-    ScrollbarFade *f = lv_timer_get_user_data(t);
-    if (!f || !f->obj) return;
-    if (lv_tick_get() - f->last_scroll < 900) return;
-    if (lv_obj_get_style_bg_opa(f->obj, LV_PART_SCROLLBAR) != LV_OPA_TRANSP)
-        lv_obj_set_style_bg_opa(f->obj, LV_OPA_TRANSP, LV_PART_SCROLLBAR);
-}
-
-static void scrollbar_fade_scroll(lv_event_t *e)
-{
-    ScrollbarFade *f = lv_event_get_user_data(e);
-    if (!f || !f->obj) return;
-    f->last_scroll = lv_tick_get();
-    lv_obj_set_style_bg_opa(f->obj, 120, LV_PART_SCROLLBAR);
-    backdrop_live_invalidate();
-}
-
+/* Glass scrollbar: a thin white translucent capsule hugging the right inner
+ * edge of the viewport, always shown while the content can scroll. */
 void ui_scrollbar_style(lv_obj_t *obj)
 {
     if (!obj) return;
     lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_width(obj, 5, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_color(obj, lv_color_hex(PAL.border_focus), LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, LV_PART_SCROLLBAR);
-    lv_obj_set_style_radius(obj, 3, LV_PART_SCROLLBAR);
-    /* Keep the track inside the list, 4px clear of the focus ring stroke
-     * (the ring is drawn on the outer 4px of each row). */
+    lv_obj_set_style_width(obj, 6, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(PAL.accent), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(obj, 200, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, LV_PART_SCROLLBAR);
+    lv_obj_set_style_border_width(obj, 1, LV_PART_SCROLLBAR);
+    lv_obj_set_style_border_color(obj, lv_color_hex(PAL.accent), LV_PART_SCROLLBAR);
+    lv_obj_set_style_border_opa(obj, 120, LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_width(obj, 6, LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_color(obj, lv_color_hex(PAL.is_light ? 0x334155 : PAL.accent),
+                                  LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_opa(obj, PAL.is_light ? 70 : 90, LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_offset_x(obj, 0, LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_offset_y(obj, 1, LV_PART_SCROLLBAR);
+    /* Keep the bar inside the list, clear of the focus ring stroke. */
     lv_obj_set_style_pad_right(obj, 8, LV_PART_SCROLLBAR);
-    ScrollbarFade *f = xmalloc(sizeof(*f));
-    f->obj = obj;
-    f->last_scroll = 0;
-    lv_obj_add_event_cb(obj, scrollbar_fade_scroll, LV_EVENT_SCROLL, f);
-    lv_obj_add_event_cb(obj, scrollbar_fade_delete, LV_EVENT_DELETE, f);
-    f->timer = lv_timer_create(scrollbar_fade_tick, 200, f);
-}
-
-void ui_bottom_fade(lv_obj_t *parent, int x, int y, int w, int h)
-{
-    if (!parent || w <= 0 || h <= 0) return;
-    lv_obj_t *fade = ui_gradient(parent, x, y, w, h, 0, PAL.bg, PAL.bg);
-    /* Top stop fully transparent, bottom stop PAL.bg at ~25% opacity: the cut
-     * row reads as "more below" instead of a rendering glitch. */
-    lv_obj_set_style_bg_main_opa(fade, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_grad_opa(fade, 96, 0);
-    lv_obj_add_flag(fade, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_remove_flag(fade, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_pad_top(obj, 8, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_bottom(obj, 8, LV_PART_SCROLLBAR);
 }
 
 int ui_clip_viewport(int h, int pitch)
@@ -912,7 +869,12 @@ void ui_layout_update(App *app)
     L->app_grid_w = w - app_inset * 2;
     L->app_grid_h = L->footer_y - L->app_grid_y - gap;
     int app_min = w < 600 ? 92 : w < 900 ? 112 : w < 1400 ? 150 : 190;
-    int acols = ui_clamp((L->app_grid_w + gap) / (app_min + gap), 2, 6);
+    /* Reserve a slim right gutter for the scrollbar so it never overlaps the
+     * rightmost column of app cards/icons. */
+    int app_sb_gutter = ui_clamp((int)((float)w * 0.022f), 18, 36);
+    int app_content_w = L->app_grid_w - app_sb_gutter;
+    if (app_content_w < app_min + gap) app_content_w = L->app_grid_w;
+    int acols = ui_clamp((app_content_w + gap) / (app_min + gap), 2, 6);
     /* Three rows, not two filled tiers: the viewport below is clipped to
      * 2.45 row pitches, so the third row peeks in and the page scrolls
      * instead of ending on a clean row with dead space underneath. */
@@ -922,7 +884,7 @@ void ui_layout_update(App *app)
     L->app_cols = acols;
     L->app_rows = arows;
     L->app_page = acols * arows;
-    L->app_card_w = (L->app_grid_w - gap * (acols - 1)) / acols;
+    L->app_card_w = (app_content_w - gap * (acols - 1)) / acols;
     /* Size the card so 2.45 rows fit the viewport: two complete rows and a
      * half-height third row are visible, which is the scroll hint. */
     /* Keep the same tile aspect on every panel.  Deriving the height from the
@@ -1700,7 +1662,7 @@ static void footer_count_label_set(lv_obj_t *label, const App *app, int count)
 {
     if (!label || count < 0) return;
     char buf[48];
-    snprintf(buf, sizeof(buf), "%d %s", count, footer_count_suffix(app));
+    snprintf(buf, sizeof(buf), "%d %s", count, tr(footer_count_suffix(app)));
     lv_label_set_text(label, buf);
 
     lv_obj_t *parent = lv_obj_get_parent(label);
@@ -1747,6 +1709,14 @@ void ui_footer_pill(App *app, const char *title, int count,
     b = footer_button_hint(app, b, bb, sizeof(bb));
     x = footer_button_hint(app, x, bx, sizeof(bx));
     y = footer_button_hint(app, y, by, sizeof(by));
+    /* tr() returns shared static buffers; copy each translated hint before
+     * translating the next one so the pointers stay independent. */
+    char t_a[128], t_b[128], t_x[128], t_y[128];
+    snprintf(t_a, sizeof(t_a), "%s", tr(a));
+    snprintf(t_b, sizeof(t_b), "%s", tr(b));
+    snprintf(t_x, sizeof(t_x), "%s", tr(x));
+    snprintf(t_y, sizeof(t_y), "%s", tr(y));
+    a = t_a; b = t_b; x = t_x; y = t_y;
     if (g_embedded_page) {
         /* Remember what this page wants and let ui_build draw the bar at the
          * window bottom (same place as the home action bar). */
@@ -2476,7 +2446,7 @@ void ui_apply_theme_to_screen(App *app)
 void ui_toast(App *app, const char *text)
 {
     char tmp[512];
-    if (text && *text) snprintf(tmp, sizeof(tmp), "%s", text);
+    if (text && *text) snprintf(tmp, sizeof(tmp), "%s", tr(text));
     else snprintf(tmp, sizeof(tmp), "%s", app->toast_text);
     if (!tmp[0]) {
         fprintf(stderr, "[toast] empty text, skipped\n");
@@ -3163,7 +3133,6 @@ static void modal_overlay_clicked(lv_event_t *e)
         case MODAL_SEARCH:
         case MODAL_SCAN:
         case MODAL_MAPPING:
-        case MODAL_CONTROL:
         case MODAL_OOBE_DATE:
             return;
         default:
@@ -3324,7 +3293,11 @@ void ui_build_modal(App *app)
         snprintf(app->modal_title, sizeof(app->modal_title), "确认操作");
         snprintf(app->modal_body, sizeof(app->modal_body), "确定要执行此操作吗？");
     }
-    ui_build_modal_body(app);
+    /* The control centre is drawn by taiji-control.  Its in-app modal is
+     * only a transparent full-screen click catcher: tapping outside the
+     * panel closes the control centre instead of reaching the page below. */
+    if (app->modal != MODAL_CONTROL)
+        ui_build_modal_body(app);
     g_sx = 1.0f;
     g_sy = 1.0f;
     modal_fonts_end();
@@ -3405,12 +3378,9 @@ void ui_build_modal(App *app)
                 (int)lv_obj_get_child_count(app->ui.modal));
     }
     if (app->modal == MODAL_CONTROL) {
-        /* The visual control centre is a compositor layer (taiji-control);
-         * keep the in-app modal only as an input/state model.  Building its
-         * hidden rows can park the presenter ring on one of them, so drop
-         * the app-side ring outright: the overlay has its own. */
-        if (app->ui.modal)
-            lv_obj_add_flag(app->ui.modal, LV_OBJ_FLAG_HIDDEN);
+        /* The visual control centre is a compositor layer (taiji-control).
+         * Keep the transparent in-app overlay on top as a click catcher so a
+         * tap outside the panel dismisses the control centre. */
         if (!g_control_overlay_active) {
             ui_focus_clear();
             backend_set_focus_rect(&app->backend, 0, 0, 0, 0, 0, false);

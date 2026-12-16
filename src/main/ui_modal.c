@@ -993,7 +993,8 @@ void ui_build_modal_choice(App *app)
     for (int i = first; i < last && i < n; i++) {
         bool sel = i == app->choice_focus;
         int ry = list_y + (scroll ? i * 48 : (i - start_index) * 48);
-        lv_obj_t *row = ui_comp_row(list_parent, list_x, ry, 540, 44, 14);
+        lv_obj_t *row = ui_comp_row(list_parent, list_x, ry,
+                                    scroll ? 526 : 540, 44, 14);
         lv_obj_set_style_bg_opa(row, 80, 0);
         modal_glass_fill(row, sel, false);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
@@ -1194,7 +1195,7 @@ void ui_build_modal_menu(App *app)
     lv_obj_t *focus_row = NULL;
     for (int i = 0; i < n; i++) {
         bool sel = i == app->menu_focus;
-        lv_obj_t *row = ui_comp_row(list, 0, i * 50, 500, 42, 12);
+        lv_obj_t *row = ui_comp_row(list, 0, i * 50, 484, 42, 12);
         lv_obj_set_style_bg_opa(row, 65, 0);
         modal_glass_fill(row, sel, false);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
@@ -1420,7 +1421,7 @@ void ui_build_modal_help(App *app)
                             "A / B / Esc 关闭");
     }
     int desc_x = 36 + label_w;
-    int desc_w = 768 - label_w;
+    int desc_w = 768 - label_w - 14;
     lv_obj_update_layout(panel);
     int panel_h = ui_unscale_y(lv_obj_get_height(panel));
     int scroll_h = panel_h - 90 - 28;

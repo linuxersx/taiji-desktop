@@ -475,13 +475,16 @@ static void build_fav_apps(App *app, int x, int y, int w, int h)
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
     ui_scrollbar_style(list);
     lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    int gutter = ui_clamp((int)((float)w * 0.020f), 16, 32);
+    int row_w = w - gutter;
+    if (row_w < 120) row_w = w;
     int row = 0;
     for (int i = 0; i < app->apps.count; i++) {
         AppEntry *e = &app->apps.apps[i];
         if (!app_favorite_contains(app, e->id)) continue;
         int ry = row * (rh + 4);
-        lv_obj_t *r = ui_comp_row(list, 0, ry, w, rh, 10);
-        if (row + 1 < favs) hairline(list, 16, ry + rh + 1, w - 32);
+        lv_obj_t *r = ui_comp_row(list, 0, ry, row_w, rh, 10);
+        if (row + 1 < favs) hairline(list, 16, ry + rh + 1, row_w - 32);
         int isz = rh - 12;
         if (e->icon[0] && file_exists(e->icon)) {
             lv_obj_t *im = ui_image(r, e->icon, 8, 6, isz, isz, 10, false);
@@ -489,12 +492,12 @@ static void build_fav_apps(App *app, int x, int y, int w, int h)
         }
         lv_font_t *f = rh < 40 ? FONT_XS : FONT_SM;
         ui_label(r, e->name, f, PAL.text, 8 + isz + 10, (rh - ui_text_height(f)) / 2,
-                 w - isz - 70, ui_text_height(f));
+                 row_w - isz - 70, ui_text_height(f));
         int tw = ui_text_width("取消", 0, FONT_XS, 0);
         int hw = tw + 18;
         int hh = ui_text_height(FONT_XS) + 2;
         if (hh > rh - 6) hh = rh - 6;
-        lv_obj_t *heart = ui_rect(r, w - hw - 8, (rh - hh) / 2, hw, hh,
+        lv_obj_t *heart = ui_rect(r, row_w - hw - 8, (rh - hh) / 2, hw, hh,
                                   hh / 2, PAL.surface);
         lv_obj_set_style_bg_opa(heart, 90, 0);
         lv_obj_set_style_border_width(heart, 1, 0);
@@ -510,7 +513,6 @@ static void build_fav_apps(App *app, int x, int y, int w, int h)
         lv_obj_add_event_cb(heart, fav_app_free, LV_EVENT_DELETE, cy);
         row++;
     }
-    ui_bottom_fade(app->ui.root, x, y + list_h - 24, w, 24);
 }
 
 void ui_build_games(App *app, const char *collection_id)
@@ -579,7 +581,21 @@ void ui_build_games(App *app, const char *collection_id)
     int cols = L->game_cols;
     int rows = L->game_rows;
     int gap = ui_clamp(L->w * 10 / 1000, 4, 12);
-    int cell_w = (L->game_grid_w - gap * (cols - 1)) / cols;
+    int grid_gutter = ui_clamp((int)((float)L->game_grid_w * 0.020f), 16, 32);
+    int grid_content_w = L->game_grid_w - grid_gutter;
+    if (grid_content_w < 80) grid_content_w = L->game_grid_w;
+    if (fav_page) {
+        int fmin2 = L->w < 600 ? 64 : L->w < 900 ? 78 : L->w < 1400 ? 110 : 140;
+        int gap0b = ui_clamp(L->w * 10 / 1000, 4, 12);
+        int fcols2 = ui_clamp(grid_content_w / (fmin2 + gap0b), 2, 8);
+        if (app->grid_columns >= 2 && app->grid_columns <= 8)
+            fcols2 = app->grid_columns;
+        if (fcols2 != cols) {
+            cols = fcols2;
+            L->game_cols = fcols2;
+        }
+    }
+    int cell_w = (grid_content_w - gap * (cols - 1)) / cols;
     /* Card size is the standard-tier size: it is not recomputed from the
      * item count.  The viewport below clips the last row. */
     int img = ui_min(cell_w - 6,
@@ -612,9 +628,6 @@ void ui_build_games(App *app, const char *collection_id)
         int cy = r * row_h;
         build_card(app, grid, &list, i, cx, cy, cell_w, img);
     }
-    ui_bottom_fade(app->ui.root, L->game_grid_x,
-                   L->game_grid_y + grid_h - 24,
-                   L->game_grid_w, 24);
     lv_obj_update_layout(grid);
     if (app->ui.game_card_count > 0) {
         int focus = app->game_focus;

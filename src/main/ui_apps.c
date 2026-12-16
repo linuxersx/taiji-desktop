@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app.h"
+#include "i18n.h"
 #include "ui_glass_components.h"
 #include "ui_glass_backdrop.h"
 #include "apps.h"
@@ -230,11 +231,11 @@ static lv_obj_t *build_category_nav(App *app, int x, int w, const char *label, b
     lv_obj_set_style_border_width(nav, 1, 0);
     lv_obj_set_style_border_color(nav, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_border_opa(nav, 150, 0);
-    lv_obj_set_style_shadow_width(nav, 22, 0);
-    lv_obj_set_style_shadow_offset_y(nav, 5, 0);
+    lv_obj_set_style_shadow_width(nav, 8, 0);
+    lv_obj_set_style_shadow_offset_y(nav, 2, 0);
     lv_obj_set_style_shadow_color(nav, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_shadow_opa(nav, 90, 0);
-    lv_obj_set_style_shadow_spread(nav, 1, 0);
+    lv_obj_set_style_shadow_opa(nav, 28, 0);
+    lv_obj_set_style_shadow_spread(nav, 0, 0);
     /* This is a hand-built floating disc, not another flat deferred-glass
      * rectangle; keep its fill/shadow intact. */
     lv_obj_add_flag(nav, LV_OBJ_FLAG_USER_1);
@@ -275,7 +276,8 @@ static void build_category_tabs(App *app, lv_obj_t *bar)
          * simply use a smaller chip and tighter padding. */
         int count = category_count(app, id);
         char label[64];
-        snprintf(label, sizeof(label), "%s %d", apps_category_label(i), count);
+        snprintf(label, sizeof(label), "%s %d",
+                 tr(apps_category_label(i)), count);
         lv_font_t *cat_font = compact ? FONT_XS
                                       : (L->app_cat_h >= 60 ? FONT_MD : FONT_SM);
         lv_point_t sz = {0, 0};
@@ -408,10 +410,10 @@ static void build_app_card(App *app, AppEntry *entry, int global_index, int slot
 
     const char *mode = entry->mode == APP_MODE_HANDOFF ? "太极退出" :
                        entry->mode == APP_MODE_RESIDENT ? "太极留在后台" : "自动";
-    const char *cat = apps_category_label(apps_category_index(entry->category));
+    const char *cat = tr(apps_category_label(apps_category_index(entry->category)));
     char sub[96];
-    snprintf(sub, sizeof(sub), "%s / %s%s", cat, mode,
-             entry->background ? " / 后台" : "");
+    snprintf(sub, sizeof(sub), "%s / %s%s", cat, tr(mode),
+             entry->background ? tr(" / 后台") : "");
     if (show_sub) {
         int sub_y = h - bottom_pad - sub_line;
         lv_obj_t *sl = ui_label_center(card, sub, FONT_XS, PAL.text3,
@@ -566,7 +568,7 @@ void ui_build_apps(App *app)
     char sub[160];
     int cat_count = category_count(app, app->app_cat);
     snprintf(sub, sizeof(sub), "%s / %d 个应用 / %s 返回",
-             app->app_cat[0] ? apps_category_label(apps_category_index(app->app_cat)) : "全部",
+             app->app_cat[0] ? tr(apps_category_label(apps_category_index(app->app_cat))) : tr("全部"),
              cat_count, backend_guide_label(&app->backend));
     int sub_w = L->w - L->pad * 2 - 110;
     if (sub_w < 80) sub_w = 80;
@@ -681,6 +683,8 @@ void ui_build_apps(App *app)
     int nav_w = ui_clamp(L->app_cat_h, 36, 72);
     int nav_gap = ui_clamp(L->app_inset + 12, 14, 22);
     int nav_inset = ui_clamp(L->app_inset / 2, 5, 12);
+    /* Keep the round arrow buttons clear of the category bar's outer rim. */
+    int nav_rim_pad = ui_clamp((int)((float)L->app_cat_h * 0.18f), 8, 16);
     int nav_lx = L->app_inset + nav_inset;
     int nav_rx = L->w - L->app_inset - nav_w - nav_inset;
     int bar_x = nav_lx;
@@ -698,16 +702,18 @@ void ui_build_apps(App *app)
         ui_scale_x(bar_x), ui_scale_y(L->app_cat_y - 4),
         ui_scale_x(bar_w), ui_scale_y(bar_h),
         ui_scale_y(bar_h / 2), PAL.is_light ? 135 : 112, GLASS_BAR);
-    build_category_nav(app, nav_lx, nav_w, backend_shoulder_left_label(&app->backend), false);
-    build_category_nav(app, nav_rx, nav_w, backend_shoulder_right_label(&app->backend), true);
+    build_category_nav(app, nav_lx + nav_rim_pad, nav_w,
+                       backend_shoulder_left_label(&app->backend), false);
+    build_category_nav(app, nav_rx - nav_rim_pad, nav_w,
+                       backend_shoulder_right_label(&app->backend), true);
 
     /* Keep "+ 新增" clear of the right shoulder pill, and end the category
      * strip before it.  Previously the chip sat on top of ZR and the last
      * category was clipped underneath both. */
     /* The strip runs under both shoulder buttons so chips are not clipped at
      * the nav edges; content padding keeps them starting after the left one. */
-    int cat_x = nav_lx + nav_w + nav_gap;
-    int cat_right = nav_rx - nav_gap;
+    int cat_x = nav_lx + nav_w + nav_gap + nav_rim_pad;
+    int cat_right = nav_rx - nav_gap - nav_rim_pad;
     if (cat_right < cat_x + 80) cat_right = cat_x + 80;
     lv_obj_t *catbar = lv_obj_create(app->ui.root);
     lv_obj_remove_style_all(catbar);
@@ -835,10 +841,10 @@ void ui_update_apps(App *app)
     if (app->ui.app_grid_count) {
         char sub[160];
         snprintf(sub, sizeof(sub), "%s / %d 个应用 / %s 返回",
-                 apps_category_label(apps_category_index(app->app_cat)),
+                 tr(apps_category_label(apps_category_index(app->app_cat))),
                  category_count(app, app->app_cat),
                  backend_guide_label(&app->backend));
-        lv_label_set_text(app->ui.app_grid_count, sub);
+        lv_label_set_text(app->ui.app_grid_count, tr(sub));
     }
     ui_footer_update(app, apps_focus_name(app), app->app_filter_count);
 }
@@ -850,7 +856,7 @@ static void app_edit_fill_values(const AppEntry *a, char values[11][640])
     snprintf(values[2], 640, "%s", a->icon[0] ? a->icon : "自动文字图标");
     int cat = apps_category_index(a->category);
     if (cat == 0) cat = apps_category_count() - 1;
-    snprintf(values[3], 640, "%s", apps_category_label(cat));
+    snprintf(values[3], 640, "%s", tr(apps_category_label(cat)));
     snprintf(values[4], 640, "%s", a->mode == APP_MODE_HANDOFF ? "太极退出" :
              a->mode == APP_MODE_RESIDENT ? "太极留在后台" : "自动");
     snprintf(values[5], 640, "%s", a->on_return == APP_ON_RETURN_RUN ? "继续运行" :

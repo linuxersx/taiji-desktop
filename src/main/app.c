@@ -2344,6 +2344,48 @@ void app_control_overlay_hide(void)
     control_overlay_send("hide");
 }
 
+/* Match the taiji-control layer geometry (output-fraction panel anchored to
+ * the top-right) so a tap outside its sheet can dismiss the control centre. */
+static bool app_control_point_inside_panel(const App *app, int px, int py)
+{
+    if (!app) return false;
+    int ow = 0, oh = 0, orf = 0;
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (rt && *rt) {
+        char p[520];
+        snprintf(p, sizeof(p), "%s/taiji/output_live", rt);
+        FILE *f = fopen(p, "r");
+        if (f) {
+            if (fscanf(f, "%d %d %d", &ow, &oh, &orf) != 3) ow = oh = 0;
+            fclose(f);
+        }
+    }
+    if (ow <= 200 || oh <= 200) {
+        ow = app->backend.width > 0 ? app->backend.width : 1920;
+        oh = app->backend.height > 0 ? app->backend.height : 1080;
+    }
+    double sc = 1.0;
+    const char *env = getenv("TAIJI_CONTROL_SCALE");
+    if (env && *env) {
+        double v = atof(env);
+        if (v > 0.3 && v < 3.0) sc = v;
+    } else {
+        double sx = (double)ow * 0.60 / 960.0;
+        double sy = (double)oh * 0.68 / 740.0;
+        sc = sx < sy ? sx : sy;
+    }
+    if (sc < 0.10) sc = 0.10;
+    int gw = (int)(960.0 * sc + 0.5);
+    int gh = (int)(740.0 * sc + 0.5);
+    int right_margin = (int)(24.0 * sc + 0.5);
+    int top_margin = (int)(76.0 * sc + 0.5);
+    int x1 = ow - right_margin;
+    int x0 = x1 - gw;
+    int y0 = top_margin;
+    int y1 = y0 + gh;
+    return px >= x0 && px < x1 && py >= y0 && py < y1;
+}
+
 static bool osd_spawn(void)
 {
     const char *env = getenv("TAIJI_OSD");
@@ -8301,6 +8343,20 @@ void app_run(App *app)
         external_osk_poll(app);
         control_cmd_poll(app);
         dialog_cmd_poll(app);
+        /* While the control-centre layer owns the screen, the main LVGL
+         * refresh is paused, so handle a tap outside the sheet directly from
+         * the raw backend pointer state and dismiss the control centre. */
+        if (app->modal == MODAL_CONTROL && g_control_overlay_active &&
+            !app->modal_closing && !app->control_closing &&
+            app->backend.mouse_released) {
+            int px = app->backend.mouse_x;
+            int py = app->backend.mouse_y;
+            app->backend.mouse_released = false;
+            app->backend.mouse_pressed = false;
+            app->backend.mouse_down = false;
+            if (!app_control_point_inside_panel(app, px, py))
+                app_close_modal(app);
+        }
         {
             static long cmd_off;
             const char *cmdfile = getenv("TAIJI_TEST_CMDS");

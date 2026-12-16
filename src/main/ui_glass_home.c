@@ -10,6 +10,7 @@
 #include "ui_glass_backdrop.h"
 #include "ui_glass_art.h"
 #include "ui_glass_components.h"
+#include "i18n.h"
 #include "util.h"
 
 #include <math.h>
@@ -91,7 +92,7 @@ static lv_obj_t *label_raw(lv_obj_t *parent, const char *text,
 {
     lv_obj_t *l = lv_label_create(parent);
     lv_obj_remove_style_all(l);
-    lv_label_set_text(l, text);
+    lv_label_set_text(l, text ? tr(text) : "");
     lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
     lv_obj_set_style_text_opa(l, opa, 0);
@@ -1474,7 +1475,7 @@ static int text_width(lv_obj_t *parent, const char *text,
     lv_obj_t *probe = lv_label_create(lv_screen_active());
     lv_obj_remove_style_all(probe);
     lv_obj_set_style_text_font(probe, font, 0);
-    lv_label_set_text(probe, text);
+    lv_label_set_text(probe, text ? tr(text) : "");
     lv_obj_update_layout(probe);
     int w = lv_obj_get_width(probe);
     lv_obj_delete(probe);
@@ -1499,6 +1500,15 @@ static lv_obj_t *hspacer(lv_obj_t *parent, int w)
     return o;
 }
 
+static void on_status_clicked(lv_event_t *e);
+
+static void status_bind_tap(lv_obj_t *o, App *app)
+{
+    if (!o || !app) return;
+    lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(o, on_status_clicked, LV_EVENT_CLICKED, app);
+}
+
 static void status_add(App *app, lv_obj_t *o, int kind)
 {
     if (!app || !o) return;
@@ -1506,6 +1516,39 @@ static void status_add(App *app, lv_obj_t *o, int kind)
     app->ui.status_items[app->ui.status_item_count] = o;
     app->ui.status_kinds[app->ui.status_item_count] = kind;
     app->ui.status_item_count++;
+    status_bind_tap(o, app);
+}
+
+static void on_status_clicked(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    if (!app) return;
+    lv_obj_t *target = lv_event_get_target(e);
+    int kind = STATUS_WIFI;
+    for (int i = 0; i < app->ui.status_item_count; i++) {
+        if (app->ui.status_items[i] == target) {
+            kind = app->ui.status_kinds[i];
+            break;
+        }
+    }
+    app->status_on_bar = false;
+    if (kind == STATUS_BATTERY || kind == STATUS_VOLUME)
+        app_open_control_center_view(app, kind);
+    else
+        app_open_control_center(app);
+    audio_play(SND_NAV_STRONG);
+}
+
+static void on_search_tap(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    if (!app) return;
+    app->modal = MODAL_SEARCH;
+    app->search_buf[0] = '\0';
+    app->search_focus = 0;
+    ui_set_input_active(true);
+    ui_build_modal(app);
+    audio_play(SND_NAV_STRONG);
 }
 
 static lv_obj_t *status_text(lv_obj_t *parent, const char *text,
@@ -1639,8 +1682,8 @@ static void build_title(Rect r)
     if (r.hidden || r.w < 24) return;
     const ThemeStyle *ts = theme_style();
     int title_ls = px(ts->type.title_tracking * FS);
-    const char *title = (g_frame_title && *g_frame_title) ? g_frame_title
-                                                          : "TAIJI GAME DESKTOP";
+    const char *title = (g_frame_title && *g_frame_title)
+                            ? tr(g_frame_title) : "TAIJI GAME DESKTOP";
     bool compact = (H < 800);
     const lv_font_t *font = compact ? F_MD : F_LG;
     int tw = text_width_ls(title, font, title_ls);
@@ -1670,6 +1713,8 @@ static void build_search(Rect r)
     adaptive_label(search, "搜索游戏", F_MD, inset + mag + px(12.0f), 0,
                    r.w - inset - mag - px(20.0f), ph,
                    LV_TEXT_ALIGN_LEFT, 0, sl, 255);
+    lv_obj_add_flag(search, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(search, on_search_tap, LV_EVENT_CLICKED, g_app);
 }
 
 void ui_glass_status_reset(void)
@@ -1824,6 +1869,7 @@ static void build_status(Rect r)
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(st, 0, 0);
     lv_obj_remove_flag(st, LV_OBJ_FLAG_SCROLLABLE);
+    status_bind_tap(st, g_app);
 
     int stl = backdrop_luma_at(r.x, r.y, r.w, r.h, true);
     g_st_luma = stl;
@@ -1881,6 +1927,7 @@ static void build_status(Rect r)
         if (show_batt_pct) {
             hspacer(st, gi);
             lv_obj_t *bw = status_text(st, batt_s, sf, stl);
+            status_bind_tap(bw, g_app);
             g_st_batt = lv_obj_get_child(bw, -1);
         }
     }
@@ -2192,6 +2239,16 @@ static void build_chips(void)
 
 /* ───────────────────────── action bar ───────────────────────── */
 
+static void on_bar_primary_clicked(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    if (!app) return;
+    Game *game = visible_game(app, app->home_focus);
+    if (!game) return;
+    app_launch_game(app, game);
+    audio_play(SND_ENTER);
+}
+
 static void build_action_bar(void)
 {
     Game *game = visible_game(g_app, g_app->home_focus);
@@ -2211,6 +2268,8 @@ static void build_action_bar(void)
         .primary_key = backend_button_confirm_label(&g_app->backend),
         .primary_text = "启动",
         .count = 0,
+        .on_primary = on_bar_primary_clicked,
+        .primary_user_data = g_app,
     };
     ui_comp_bar_content(bar, &bc, NULL, NULL);
 }
@@ -2528,7 +2587,7 @@ void ui_build_gallery_legacy(App *app)
     if (!panel) return;
     lv_obj_t *t = lv_label_create(panel);
     lv_obj_remove_style_all(t);
-    lv_label_set_text(t, "还没有截图");
+    lv_label_set_text(t, tr("还没有截图"));
     lv_obj_set_style_text_font(t, F_XL, 0);
     lv_obj_set_style_text_color(t, lv_color_hex(PAL.text), 0);
     lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
@@ -2537,7 +2596,7 @@ void ui_build_gallery_legacy(App *app)
 
     lv_obj_t *sub = lv_label_create(panel);
     lv_obj_remove_style_all(sub);
-    lv_label_set_text(sub, "截取的画面会出现在这里");
+    lv_label_set_text(sub, tr("截取的画面会出现在这里"));
     lv_obj_set_style_text_font(sub, F_MD, 0);
     lv_obj_set_style_text_color(sub, lv_color_hex(PAL.text2), 0);
     lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_CENTER, 0);

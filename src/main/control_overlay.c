@@ -40,6 +40,7 @@
 #include "config.h"
 #include "theme.h"
 #include "theme_auto.h"
+#include "i18n.h"
 
 #define CTRL_W 960
 #define CTRL_H 740
@@ -94,6 +95,7 @@ static lv_obj_t *g_scr;
 static lv_obj_t *g_panel;
 static lv_obj_t *g_detail;
 static int g_theme_preset = -1;
+static int g_ui_lang = -1;
 static char g_last_state_sig[8192];
 static void build_ui(void);
 static lv_obj_t *g_list_obj;
@@ -659,7 +661,7 @@ static const struct wl_seat_listener seat_listener = {
 static lv_obj_t *pane_label(lv_obj_t *parent, const char *text, lv_font_t *font,
                             uint32_t color, int x, int y, int w, int h)
 {
-    return uik_label(parent, text, font, color, SC(x), SC(y), SC(w), SC(h));
+    return uik_label(parent, tr(text), font, color, SC(x), SC(y), SC(w), SC(h));
 }
 
 static lv_obj_t *pane_box(lv_obj_t *parent, int x, int y, int w, int h,
@@ -938,18 +940,18 @@ static void update_ui(void)
     bool wifi = g_wifi_conn;
     bool bt = g_bt_conn;
     snprintf(g_state[0], sizeof(g_state[0]), "%s",
-             wifi ? (g_wifi_ssid[0] ? g_wifi_ssid : "已连接") : "未连接");
+             wifi ? (g_wifi_ssid[0] ? g_wifi_ssid : tr("已连接")) : tr("未连接"));
     snprintf(g_state[1], sizeof(g_state[1]), "%s",
-             bt ? (g_bt_name[0] ? g_bt_name : "已连接") : "未连接");
+             bt ? (g_bt_name[0] ? g_bt_name : tr("已连接")) : tr("未连接"));
     if (g_batt >= 0)
         snprintf(g_state[2], sizeof(g_state[2]), "%d%%  %s", g_batt,
-                 g_charging ? "充电中" : "使用电池");
+                 tr(g_charging ? "充电中" : "使用电池"));
     else
-        snprintf(g_state[2], sizeof(g_state[2]), "未检测到电池");
+        snprintf(g_state[2], sizeof(g_state[2]), "%s", tr("未检测到电池"));
     if (!g_vol_avail)
-        snprintf(g_state[3], sizeof(g_state[3]), "不可用");
+        snprintf(g_state[3], sizeof(g_state[3]), "%s", tr("不可用"));
     else if (g_vol_muted)
-        snprintf(g_state[3], sizeof(g_state[3]), "静音");
+        snprintf(g_state[3], sizeof(g_state[3]), "%s", tr("静音"));
     else
         snprintf(g_state[3], sizeof(g_state[3]), "%d%%", g_vol);
 
@@ -998,7 +1000,7 @@ static void build_device_pane(void)
     bool is_bt = g_focus == 1;
     char title[64];
     snprintf(title, sizeof(title), "%s  %d",
-             is_bt ? "蓝牙设备" : "可用网络", g_dev_count);
+             tr(is_bt ? "蓝牙设备" : "可用网络"), g_dev_count);
     pane_label(g_detail, title, g_font_name, uik.text, 0, 2,
                CTRL_PANE_W - 24, 42);
 
@@ -1009,7 +1011,7 @@ static void build_device_pane(void)
     lv_obj_set_style_pad_all(list, 0, 0);
     lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
+    uik_scrollbar_style(list);
     lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
 
     if (g_dev_count == 0) {
@@ -1371,7 +1373,7 @@ static void build_volume_pane(void)
     lv_obj_set_style_pad_all(list, 0, 0);
     lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
+    uik_scrollbar_style(list);
     lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *focus_row = NULL;
@@ -1844,12 +1846,21 @@ static bool refresh_theme(void)
     config_init(&cfg);
     config_load(&cfg);
     int preset = overlay_theme_preset(&cfg);
+    int lang = cfg.language == 1 ? 1 : 0;
     config_free(&cfg);
-    if (preset == g_theme_preset) return false;
-    g_theme_preset = preset;
-    theme_set_preset(preset);
-    uik_apply_palette(&PAL);
-    return true;
+    bool changed = false;
+    if (preset != g_theme_preset) {
+        g_theme_preset = preset;
+        theme_set_preset(preset);
+        uik_apply_palette(&PAL);
+        changed = true;
+    }
+    if (lang != g_ui_lang) {
+        g_ui_lang = lang;
+        i18n_set_language(lang);
+        changed = true;
+    }
+    return changed;
 }
 
 static void parse_state(const char *s)
@@ -2230,7 +2241,7 @@ static void build_ui(void)
     g_panel = panel;
 
     g_title = lv_label_create(panel);
-    lv_label_set_text(g_title, "控制中心");
+    lv_label_set_text(g_title, tr("控制中心"));
     lv_obj_set_style_text_font(g_title, g_font_title, 0);
     lv_obj_set_style_text_color(g_title, lv_color_hex(uik.text), 0);
     lv_obj_set_pos(g_title, SC(32), SC(18));
@@ -2252,7 +2263,7 @@ static void build_ui(void)
         (void)uik_badge(c, SC(16), SC((CTRL_CARD_H - 64) / 2), SC(64),
                         colors[i], syms[i], sym_font(40));
 
-        lv_obj_t *name = uik_label(c, names[i], g_font_name, uik.text,
+        lv_obj_t *name = uik_label(c, tr(names[i]), g_font_name, uik.text,
                                    SC(88), SC(20), SC(CTRL_CARD_W - 120),
                                    SC(42));
         (void)name;

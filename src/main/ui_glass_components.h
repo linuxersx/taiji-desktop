@@ -92,6 +92,8 @@ typedef struct {
     const char *primary_key;  /* optional round key on the right, e.g. "A" */
     const char *primary_text; /* label next to that key, e.g. "启动" */
     int count;                /* right-aligned item count (0 = hidden) */
+    lv_event_cb_t on_primary; /* optional tap handler for the primary pill */
+    void *primary_user_data;
 } UiCompBarContent;
 
 /* Lay the bar contents out.  Returns the title and count labels (may be NULL)

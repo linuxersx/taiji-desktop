@@ -60,6 +60,9 @@ lv_obj_t *uik_glass_panel(lv_obj_t *parent, int x, int y, int w, int h,
                           int radius, int tint_opa);
 lv_obj_t *uik_glass_card(lv_obj_t *parent, int x, int y, int w, int h);
 void uik_style_glass_card(lv_obj_t *card);
+/* Reference-style glass scrollbar: thin white capsule near the right edge,
+ * visible whenever the list can scroll. */
+void uik_scrollbar_style(lv_obj_t *obj);
 
 /* List / rows / chips */
 lv_obj_t *uik_pane(lv_obj_t *parent, int x, int y, int w, int h, int radius,

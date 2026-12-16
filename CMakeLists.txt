@@ -300,6 +300,7 @@ add_executable(taiji-control
   src/common/theme.c
   src/common/theme_auto.c
   src/common/config.c
+  src/common/i18n.c
   src/common/util.c
   src/protocol/wlr-layer-shell-unstable-v1-protocol.c
   src/protocol/xdg-shell-protocol.c
@@ -324,6 +325,7 @@ add_executable(taiji-dialog
   src/common/theme.c
   src/common/theme_auto.c
   src/common/config.c
+  src/common/i18n.c
   src/common/util.c
   src/protocol/wlr-layer-shell-unstable-v1-protocol.c
   src/protocol/xdg-shell-protocol.c

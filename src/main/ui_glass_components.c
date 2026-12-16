@@ -12,6 +12,7 @@
 #include "theme.h"
 #include "ui.h"
 #include "util.h"
+#include "i18n.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -192,7 +193,7 @@ static lv_obj_t *phys_label(lv_obj_t *parent, const char *text, lv_font_t *font,
     lv_obj_t *l = lv_label_create(parent);
     lv_obj_remove_style_all(l);
     lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
-    lv_label_set_text(l, text ? text : "");
+    lv_label_set_text(l, text ? tr(text) : "");
     lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
     lv_obj_set_style_text_align(l, align, 0);
@@ -542,8 +543,8 @@ void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
         int ks = (int)((float)ph * 0.667f);
         int gap1 = (int)((float)ph * 0.14f);
         int gap2 = (int)((float)ph * 0.16f);
-        int pre_w = ui_text_width("按", 0, FONT_MD, 1);
-        int tw = ui_text_width(c->primary_text, 0, FONT_MD, 1);
+        int pre_w = ui_text_width(tr("按"), 0, FONT_MD, 1);
+        int tw = ui_text_width(tr(c->primary_text), 0, FONT_MD, 1);
         int group = pre_w + gap1 + ks + gap2 + tw;
         /* Shrink the pill to just wrap "按 A 启动", with even padding. */
         int padx = (int)((float)ph * 0.36f);
@@ -568,6 +569,16 @@ void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
             phys_label(pill, c->primary_text, FONT_MD, PAL.text,
                        gx + pre_w + gap1 + ks + gap2, 0, lw, ph,
                        LV_TEXT_ALIGN_LEFT);
+            if (c->on_primary) {
+                lv_obj_add_flag(pill, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_add_event_cb(pill, c->on_primary, LV_EVENT_CLICKED,
+                                    c->primary_user_data);
+                /* Labels/badges inside the pill must not swallow the tap. */
+                uint32_t cc = lv_obj_get_child_count(pill);
+                for (uint32_t ci = 0; ci < cc; ci++)
+                    lv_obj_remove_flag(lv_obj_get_child(pill, (int32_t)ci),
+                                       LV_OBJ_FLAG_CLICKABLE);
+            }
         }
     } else if (c->count > 0) {
         char cb[32];

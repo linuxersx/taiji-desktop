@@ -46,6 +46,7 @@
 #include "config.h"
 #include "theme.h"
 #include "theme_auto.h"
+#include "i18n.h"
 
 #define DLG_MAX_W 3000
 #define DLG_MAX_H 2400
@@ -85,6 +86,7 @@ static int g_h = 640;
 static float g_ui_scale = 1.0f;
 static float g_built_scale;
 static int g_theme_preset = -1;
+static int g_ui_lang = -1;
 static inline int SC(int v) { return (int)lround((double)v * (double)g_ui_scale); }
 static size_t g_buf_cap;
 static int g_out_w = 0, g_out_h = 0;  /* compositor output */
@@ -662,12 +664,21 @@ static bool refresh_theme(void)
     config_init(&cfg);
     config_load(&cfg);
     int preset = overlay_theme_preset(&cfg);
+    int lang = cfg.language == 1 ? 1 : 0;
     config_free(&cfg);
-    if (preset == g_theme_preset) return false;
-    g_theme_preset = preset;
-    theme_set_preset(preset);
-    uik_apply_palette(&PAL);
-    return true;
+    bool changed = false;
+    if (preset != g_theme_preset) {
+        g_theme_preset = preset;
+        theme_set_preset(preset);
+        uik_apply_palette(&PAL);
+        changed = true;
+    }
+    if (lang != g_ui_lang) {
+        g_ui_lang = lang;
+        i18n_set_language(lang);
+        changed = true;
+    }
+    return changed;
 }
 
 static void build_ui(void)
@@ -693,19 +704,19 @@ static void build_ui(void)
     if (g_panel) lv_obj_add_flag(g_panel, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
     if (!g_panel) return;
 
-    g_title = uik_label(g_panel, "应用设置", g_font_title, uik.white,
+    g_title = uik_label(g_panel, tr("应用设置"), g_font_title, uik.white,
                         SC(22), SC(12), g_w - SC(44),
                         lv_font_get_line_height(g_font_title));
-    g_hint = uik_label(g_panel, "A 编辑 / B 取消", g_font_small,
+    g_hint = uik_label(g_panel, tr("A 编辑 / B 取消"), g_font_small,
                        uik.white, SC(22), 0, g_w - SC(44),
                        lv_font_get_line_height(g_font_small));
-    g_foot = uik_label(g_panel, "A 编辑 / B 保存", g_font_small,
+    g_foot = uik_label(g_panel, tr("A 编辑 / B 保存"), g_font_small,
                        uik.white, SC(22), 0, g_w - SC(44),
                        lv_font_get_line_height(g_font_small));
 
     g_list = uik_list(g_panel, SC(22), 0, g_w - SC(44), 100);
     if (!g_list) return;
-    lv_obj_set_scrollbar_mode(g_list, LV_SCROLLBAR_MODE_OFF);
+    uik_scrollbar_style(g_list);
 
     g_input_box = uik_glass_card(g_panel, 0, 0, 10, 10);
     g_input_label = uik_label(g_input_box, "", g_font_row, uik.white,
@@ -753,7 +764,8 @@ static void restyle_rows(void)
         uint32_t col = uik.white;
         const char *t = g_row_labels[i] ? lv_label_get_text(g_row_labels[i])
                                         : NULL;
-        if (t && strcmp(t, "删除应用") == 0) col = uik.danger;
+        if (t && (strcmp(t, "删除应用") == 0 ||
+                  strcmp(t, tr("删除应用")) == 0)) col = uik.danger;
         if (g_row_labels[i])
             lv_obj_set_style_text_color(g_row_labels[i],
                                         lv_color_hex(col), 0);
@@ -896,7 +908,7 @@ static void apply_state(char *msg)
             char *val = strtok_r(NULL, DLG_FIELD, &fsave);
             /* Optional metadata rows, not list entries. */
             if (lab && strcmp(lab, "@body") == 0) {
-                if (val) { lv_label_set_text(g_hint, val); hint_set = true; }
+                if (val) { lv_label_set_text(g_hint, tr(val)); hint_set = true; }
                 break;
             }
             if (lab && strcmp(lab, "@hint") == 0) {
@@ -907,12 +919,12 @@ static void apply_state(char *msg)
             }
             if (lab && strcmp(lab, "@input") == 0) {
                 g_has_input = true;
-                if (val) lv_label_set_text(g_input_label, val);
+                if (val) lv_label_set_text(g_input_label, tr(val));
                 break;
             }
             if (lab && strcmp(lab, "@progress") == 0) {
                 g_has_progress = true;
-                if (val) lv_label_set_text(g_prog_label, val);
+                if (val) lv_label_set_text(g_prog_label, tr(val));
                 break;
             }
             if (lab && strcmp(lab, "@image") == 0) {
@@ -922,7 +934,7 @@ static void apply_state(char *msg)
             }
             if (lab && strcmp(lab, "@block") == 0) {
                 g_has_block = true;
-                if (val) lv_label_set_text(g_block, val);
+                if (val) lv_label_set_text(g_block, tr(val));
                 break;
             }
             if (lab && strcmp(lab, "@offset") == 0) {
@@ -931,9 +943,9 @@ static void apply_state(char *msg)
             }
             if (g_row_count >= DLG_ROWS) break;
             if (g_row_labels[g_row_count] && lab)
-                lv_label_set_text(g_row_labels[g_row_count], lab);
+                lv_label_set_text(g_row_labels[g_row_count], tr(lab));
             if (g_row_values[g_row_count] && val)
-                lv_label_set_text(g_row_values[g_row_count], val);
+                lv_label_set_text(g_row_values[g_row_count], tr(val));
             lv_obj_remove_flag(g_rows[g_row_count], LV_OBJ_FLAG_HIDDEN);
             g_row_count++;
             break;
@@ -946,8 +958,9 @@ static void apply_state(char *msg)
     layout_rows();
     restyle_rows();
     if (title) {
-        lv_label_set_text(g_title, title);
-        bool power = strcmp(title, "电源菜单") == 0;
+        lv_label_set_text(g_title, tr(title));
+        bool power = strcmp(title, "电源菜单") == 0 ||
+                     strcmp(title, tr("电源菜单")) == 0;
         g_power = power;
         if (g_title) {
             if (power) lv_obj_add_flag(g_title, LV_OBJ_FLAG_HIDDEN);

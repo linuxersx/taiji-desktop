@@ -177,7 +177,7 @@ lv_obj_t *uik_detail_pane(lv_obj_t *parent, int x, int y, int w, int h)
     lv_obj_set_style_pad_right(p, 10, 0);
     lv_obj_set_style_pad_top(p, 14, 0);
     lv_obj_set_scroll_dir(p, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(p, LV_SCROLLBAR_MODE_AUTO);
+    uik_scrollbar_style(p);
     lv_obj_add_flag(p, LV_OBJ_FLAG_SCROLLABLE);
     return p;
 }
@@ -207,6 +207,28 @@ lv_obj_t *uik_chevron(lv_obj_t *parent, int x, int y, const lv_font_t *font)
     return l;
 }
 
+void uik_scrollbar_style(lv_obj_t *obj)
+{
+    if (!obj) return;
+    lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_width(obj, 6, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(uik.accent), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(obj, 200, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, LV_PART_SCROLLBAR);
+    lv_obj_set_style_border_width(obj, 1, LV_PART_SCROLLBAR);
+    lv_obj_set_style_border_color(obj, lv_color_hex(uik.accent), LV_PART_SCROLLBAR);
+    lv_obj_set_style_border_opa(obj, 120, LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_width(obj, 6, LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_color(obj,
+        lv_color_hex(uik.light ? 0x334155u : uik.accent), LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_opa(obj, uik.light ? 70 : 90, LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_offset_x(obj, 0, LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_offset_y(obj, 1, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(obj, 6, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_top(obj, 8, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_bottom(obj, 8, LV_PART_SCROLLBAR);
+}
+
 lv_obj_t *uik_list(lv_obj_t *parent, int x, int y, int w, int h)
 {
     lv_obj_t *list = lv_obj_create(parent);
@@ -216,7 +238,7 @@ lv_obj_t *uik_list(lv_obj_t *parent, int x, int y, int w, int h)
     lv_obj_set_style_pad_all(list, 0, 0);
     lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
+    uik_scrollbar_style(list);
     lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
     return list;
 }

@@ -353,7 +353,9 @@ void ui_build_settings(App *app)
          * the focus; on the rail itself the rainbow frame is the indicator. */
         bool bar = selected && !app->settings_on_rail && !app->menu_bar_focus;
         int rh = rail_rh;
-        int rw = L->rail_w - 12;
+        int rail_gutter = ui_clamp((int)((float)L->rail_w * 0.04f), 8, 14);
+        int rw = L->rail_w - 12 - rail_gutter;
+        if (rw < 60) rw = L->rail_w - 12;
         /* Secondary menu options are plain text on the rail's single glass
          * panel; they must not draw their own glass boxes. */
         lv_obj_t *row = ui_rect(rail_sc, 6, rail_top + i * (rh + rail_gap),
@@ -419,6 +421,7 @@ void ui_build_settings(App *app)
     if (app->settings_license) subtitle = "GPL-3.0-or-later 与第三方组件";
     else if (app->settings_about) subtitle = "版本与系统信息";
     int inner = ui_clamp(L->settings_panel_w * 3 / 100, 14, 28);
+    int panel_gutter = ui_clamp((int)((float)L->settings_panel_w * 0.018f), 14, 28);
     lv_font_t *title_font = L->w < 600 ? FONT_LG : FONT_XL;
     int title_line = ui_unscale_y(lv_font_get_line_height(title_font));
     int sub_line = ui_unscale_y(lv_font_get_line_height(FONT_XS));
@@ -467,7 +470,8 @@ void ui_build_settings(App *app)
         lv_obj_t *text = ui_label(body, settings_license_text(),
                                   L->settings_panel_w < 480 ? FONT_XS : FONT_SM,
                                   PAL.text2, 0, 0,
-                                  L->settings_panel_w - inner * 2, 1600);
+                                  L->settings_panel_w - inner * 2 - panel_gutter,
+                                  1600);
         lv_label_set_long_mode(text, LV_LABEL_LONG_WRAP);
         lv_obj_set_style_text_line_space(text,
                                          L->settings_panel_w < 480 ? 1 : 3, 0);
@@ -493,7 +497,8 @@ void ui_build_settings(App *app)
         lv_obj_t *label = ui_label(body, text,
                                    L->settings_panel_w < 480 ? FONT_XS : FONT_SM,
                                    PAL.text2, 0, 0,
-                                   L->settings_panel_w - inner * 2, 2400);
+                                   L->settings_panel_w - inner * 2 - panel_gutter,
+                                   2400);
         lv_obj_set_style_text_line_space(label,
                                          L->settings_panel_w < 480 ? 1 : 3, 0);
         lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
@@ -530,7 +535,9 @@ void ui_build_settings(App *app)
         lv_obj_add_event_cb(list, scroll_settled, LV_EVENT_SCROLL, NULL);
         lv_obj_add_event_cb(list, scroll_settled, LV_EVENT_SCROLL_END, NULL);
 
-        int rw = L->settings_panel_w - inner * 2;
+        int list_w_full = L->settings_panel_w - inner * 2;
+        int rw = list_w_full - panel_gutter;
+        if (rw < 120) rw = list_w_full;
         for (int row = 0; row < total; row++) {
             char title[256] = {0}, value[512] = {0};
             int kind = 0;

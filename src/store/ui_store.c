@@ -1235,14 +1235,17 @@ void ui_build_store(App *app)
         fprintf(stderr, "[rail] store h=%d row_h=%d gap=4 visible=%d rows=%d\n",
                 side_h, rh, (side_h - 16 + 4) / (rh + 4),
                 STORE_SIDE_COUNT);
+    int side_gutter = ui_clamp((int)((float)side_w * 0.025f), 10, 18);
+    int side_row_w = side_w - 8 - side_gutter;
+    if (side_row_w < 64) side_row_w = side_w - 8;
     lv_obj_t *side_focus_row = NULL;
     for (int i = 0; i < STORE_SIDE_VIEWS; i++, sy += rh + 4) {
-        lv_obj_t *row = side_row(app, side_sc, 4, sy, side_w - 8, rh, i,
+        lv_obj_t *row = side_row(app, side_sc, 4, sy, side_row_w, rh, i,
                                  side_views[i]);
         if (app->store_on_sidebar && app->store_side_focus == i)
             side_focus_row = row;
     }
-    lv_obj_t *settings_row = side_row(app, side_sc, 4, sy, side_w - 8, rh,
+    lv_obj_t *settings_row = side_row(app, side_sc, 4, sy, side_row_w, rh,
                                       STORE_SIDE_SETTINGS, -1);
     if (app->store_on_sidebar &&
         app->store_side_focus == STORE_SIDE_SETTINGS)
@@ -1450,10 +1453,13 @@ void ui_build_store(App *app)
                      ? ui_clamp(bottom - top - 100, 64, 132) : 0;
         int first = hero_h > 0 ? 1 : 0;
         app->store_first = first;
-        int cols = w >= 680 ? 3 : (w >= 430 ? 2 : 1);
+        int sb_gutter = ui_clamp((int)((float)L->w * 0.020f), 16, 30);
+        int content_w = w - sb_gutter;
+        if (content_w < 90) content_w = w;
+        int cols = content_w >= 680 ? 3 : (content_w >= 430 ? 2 : 1);
         app->store_cols = cols;
         int gap = ui_clamp(L->h * 17 / 1000, 6, 12);
-        int card_w = (w - gap * (cols - 1)) / cols;
+        int card_w = (content_w - gap * (cols - 1)) / cols;
         int card_h = ui_clamp(L->h * 20 / 100, 70, 120);
         int row_step = card_h + gap;
         int viewport_y = top + head_h;
@@ -1489,9 +1495,7 @@ void ui_build_store(App *app)
             lv_obj_set_scroll_dir(viewport, LV_DIR_VER);
             ui_scrollbar_style(viewport);
             lv_obj_add_flag(viewport, LV_OBJ_FLAG_SCROLLABLE);
-            ui_bottom_fade(app->ui.root, x, viewport_y + viewport_h - 24,
-                           w, 24);
-            lv_obj_t *content = ui_rect(viewport, 0, 0, w,
+            lv_obj_t *content = ui_rect(viewport, 0, 0, content_w,
                                         content_h > viewport_h ? content_h
                                                                : viewport_h,
                                         0, PAL.surface);
@@ -1501,7 +1505,7 @@ void ui_build_store(App *app)
             if (hero_h > 0) {
                 StorePackage *p = &app->store_all.items[app->store_filter[0]];
                 resolve_icon(app, p);
-                lv_obj_t *hero = ui_rect(content, 0, 0, w, hero_h,
+                lv_obj_t *hero = ui_rect(content, 0, 0, content_w, hero_h,
                                          14, PAL.surface);
                 lv_obj_set_style_bg_opa(hero, 115, 0);
                 lv_obj_set_style_border_width(hero, 1, 0);
@@ -1540,12 +1544,12 @@ void ui_build_store(App *app)
                 int name_y = 6;
                 if (tag) {
                     ui_label(hero, "精选应用", FONT_XS, PAL.accent2,
-                             hx, 4, w - hx - 14, tag_h);
+                             hx, 4, content_w - hx - 14, tag_h);
                     name_y = 4 + tag_h;
                 }
                 int name_h = ui_text_height(FONT_LG);
                 lv_obj_t *ht = ui_label(hero, p->name, FONT_LG, PAL.text,
-                                        hx, name_y, w - hx - 14, name_h);
+                                        hx, name_y, content_w - hx - 14, name_h);
                 lv_label_set_long_mode(ht, LV_LABEL_LONG_DOT);
                 int foot_y = hero_h - ui_text_height(FONT_XS) - 6;
                 int desc_y = name_y + name_h;
@@ -1558,19 +1562,19 @@ void ui_build_store(App *app)
                 if (desc_h >= ui_text_height(FONT_XS)) {
                     lv_obj_t *hd = ui_label(hero, p->description, FONT_XS,
                                             PAL.text2, hx, desc_y,
-                                            w - hx - 14, desc_h);
+                                            content_w - hx - 14, desc_h);
                     lv_label_set_long_mode(hd, LV_LABEL_LONG_DOT);
                 }
                 char hero_hint[48];
                 ui_button_hint(app, hero_hint, sizeof(hero_hint), "{A} 查看安装");
                 ui_label(hero, p->installed ? "已安装" : hero_hint,
                          FONT_XS, p->installed ? PAL.success : PAL.text3,
-                         hx, foot_y, w - hx - 14, ui_text_height(FONT_XS));
+                         hx, foot_y, content_w - hx - 14, ui_text_height(FONT_XS));
             }
 
             lv_obj_t *rows_layer = NULL;
             if (rows_height > 0) {
-                rows_layer = ui_rect(content, 0, hero_block, w, rows_height,
+                rows_layer = ui_rect(content, 0, hero_block, content_w, rows_height,
                                      0, PAL.surface);
                 lv_obj_set_style_bg_opa(rows_layer, 0, 0);
                 lv_obj_clear_flag(rows_layer, LV_OBJ_FLAG_SCROLLABLE);

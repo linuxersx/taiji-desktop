@@ -313,9 +313,6 @@ void ui_scrollbar_style(lv_obj_t *obj);
  * hint.  Returns a height <= h; h is returned unchanged if it is below one
  * full pitch. */
 int ui_clip_viewport(int h, int pitch);
-/* 24 px fade drawn over the bottom of a vertical scroll viewport.  It is a
- * sibling overlay (not a scroll child), so it stays put while the list moves. */
-void ui_bottom_fade(lv_obj_t *parent, int x, int y, int w, int h);
 char *ui_img_src(const char *path);
 void ui_screen_background(struct App *app, const char *cover_path, uint32_t accent);
 void ui_topbar(struct App *app);

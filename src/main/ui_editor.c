@@ -14,6 +14,35 @@ static void ed_save_cb(lv_event_t *e) { App *a = lv_event_get_user_data(e); edit
 static void ed_back_cb(lv_event_t *e) { App *a = lv_event_get_user_data(e); editor_close(a); app_goto_screen(a, SCREEN_HOME); }
 static void ed_kbd_cb(lv_event_t *e) { App *a = lv_event_get_user_data(e); editor_begin_edit(a); app_rebuild(a); }
 
+typedef struct {
+    App *app;
+    int line;
+} EdRowCtx;
+
+static void ed_row_clicked(lv_event_t *e)
+{
+    EdRowCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx || !ctx->app) return;
+    App *app = ctx->app;
+    EditorState *ed = &app->editor;
+    if (ctx->line < 0 || ctx->line >= ed->count) return;
+    if (ed->focus == ctx->line) {
+        editor_begin_edit(app);
+        return;
+    }
+    ed->focus = ctx->line;
+    int len = ed->lines[ctx->line] ? (int)strlen(ed->lines[ctx->line]) : 0;
+    ed->col = len;
+    ed->want_col = len;
+    app_rebuild(app);
+    audio_play(SND_NAV);
+}
+
+static void ed_row_ctx_free(lv_event_t *e)
+{
+    free(lv_event_get_user_data(e));
+}
+
 void ui_build_editor(App *app)
 {
     UiLayout *L = &app->layout;
@@ -100,6 +129,14 @@ void ui_build_editor(App *app)
         lv_obj_t *r = ui_rect(panel, 8, 6 + (i - top) * row_h, w - 16, row_h - 2,
                               6, PAL.card);
         lv_obj_set_style_bg_opa(r, 40, 0);
+        lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+        EdRowCtx *rctx = malloc(sizeof(*rctx));
+        if (rctx) {
+            rctx->app = app;
+            rctx->line = i;
+            lv_obj_add_event_cb(r, ed_row_clicked, LV_EVENT_CLICKED, rctx);
+            lv_obj_add_event_cb(r, ed_row_ctx_free, LV_EVENT_DELETE, rctx);
+        }
 
         char num[16];
         snprintf(num, sizeof(num), "%d", i + 1);

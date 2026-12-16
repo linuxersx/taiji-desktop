@@ -71,6 +71,7 @@ typedef struct {
     bool is_pad;
     bool is_touchpad;
     bool has_hat;
+    bool has_dpad;
 } Device;
 
 static volatile sig_atomic_t g_stop = 0;
@@ -84,9 +85,9 @@ static bool g_guide_long_fired = false;
 static bool g_select_down = false;
 static bool g_share_held = false;
 static int64_t g_shot_at;
-static bool g_share_source_grabbed = false;
 static int g_share_source_fd = -1;
-static int g_share_grab_fd = -1;
+static int g_share_grabs[MAX_DEVICES];
+static int g_share_grab_count = 0;
 static int64_t g_share_down_at = 0;
 static bool g_share_fn_used = false;
 
@@ -137,7 +138,7 @@ static bool bit_is_set(const unsigned long *bits, int code)
 }
 
 static bool device_roles(int fd, const char *name, bool *is_pad,
-                         bool *is_touchpad, bool *has_hat)
+                         bool *is_touchpad, bool *has_hat, bool *has_dpad)
 {
     unsigned long evbit[(EV_MAX + LONG_BITS - 1) / LONG_BITS] = {0};
     unsigned long keybit[(KEY_MAX + LONG_BITS - 1) / LONG_BITS] = {0};
@@ -166,6 +167,8 @@ static bool device_roles(int fd, const char *name, bool *is_pad,
     *is_pad = pad;
     *is_touchpad = touchpad;
     *has_hat = bit_is_set(absbit, ABS_HAT0Y);
+    *has_dpad = bit_is_set(keybit, BTN_DPAD_UP) ||
+                bit_is_set(absbit, ABS_HAT0Y);
     return pad || touchpad;
 }
 
@@ -226,23 +229,40 @@ static bool is_share_code(const Device *d, int code)
 
 static void release_share(void)
 {
-    if (!g_share_held) return;
-    if (g_share_source_grabbed && g_share_source_fd >= 0 &&
-        g_share_source_fd != g_share_grab_fd)
-        ioctl(g_share_source_fd, EVIOCGRAB, 0);
-    if (g_share_grab_fd >= 0) ioctl(g_share_grab_fd, EVIOCGRAB, 0);
-    fprintf(stderr, "[taiji-hotkeyd] share release (grab fd %d)\n",
-            g_share_grab_fd);
+    if (!g_share_held && g_share_grab_count == 0) return;
+    for (int i = 0; i < g_share_grab_count; i++) {
+        if (g_share_grabs[i] >= 0) ioctl(g_share_grabs[i], EVIOCGRAB, 0);
+    }
+    fprintf(stderr, "[taiji-hotkeyd] share release (%d pads)\n",
+            g_share_grab_count);
     g_share_held = false;
-    g_share_source_grabbed = false;
     g_share_source_fd = -1;
-    g_share_grab_fd = -1;
+    g_share_grab_count = 0;
+}
+
+/* Grab every d-pad capable pad for the duration of the share/capture hold so
+ * the foreground game does not also see the brightness d-pad presses. */
+static int grab_share_pads(void)
+{
+    g_share_grab_count = 0;
+    for (int i = 0; i < g_count && g_share_grab_count < MAX_DEVICES; i++) {
+        Device *p = &g_devices[i];
+        if (p->fd < 0 || !p->is_pad || p->is_touchpad || !p->has_dpad)
+            continue;
+        if (ioctl(p->fd, EVIOCGRAB, 1) == 0)
+            g_share_grabs[g_share_grab_count++] = p->fd;
+    }
+    return g_share_grab_count;
 }
 
 static void close_device(Device *d)
 {
-    if (d->fd >= 0 && (d->fd == g_share_source_fd || d->fd == g_share_grab_fd))
-        release_share();
+    if (d->fd >= 0) {
+        bool watched = d->fd == g_share_source_fd;
+        for (int i = 0; i < g_share_grab_count && !watched; i++)
+            if (g_share_grabs[i] == d->fd) watched = true;
+        if (watched) release_share();
+    }
     if (d->fd >= 0) close(d->fd);
     d->fd = -1;
 }
@@ -272,7 +292,9 @@ static void scan_devices(void)
         ioctl(fd, EVIOCGPHYS(sizeof(phys) - 1), phys);
         phys[sizeof(phys) - 1] = '\0';
         bool is_pad = false, is_touchpad = false, has_hat = false;
-        if (!device_roles(fd, name, &is_pad, &is_touchpad, &has_hat)) {
+        bool has_dpad = false;
+        if (!device_roles(fd, name, &is_pad, &is_touchpad, &has_hat,
+                          &has_dpad)) {
             close(fd);
             continue;
         }
@@ -290,6 +312,7 @@ static void scan_devices(void)
         dev->is_pad = is_pad;
         dev->is_touchpad = is_touchpad;
         dev->has_hat = has_hat;
+        dev->has_dpad = has_dpad;
         g_count++;
     }
 }
@@ -504,7 +527,7 @@ static void handle_event(const struct input_event *ev, const Device *d)
 {
     if (ev->type == EV_ABS) {
         if (ev->code == ABS_HAT0Y && g_share_held &&
-            d->fd == g_share_grab_fd) {
+            (d->is_pad || d->has_dpad)) {
             if (ev->value < 0) {
                 g_share_fn_used = true;
                 trigger_brightness_request(BRIGHTNESS_STEP);
@@ -522,42 +545,23 @@ static void handle_event(const struct input_event *ev, const Device *d)
     if (is_share_code(d, ev->code)) {
         if (ev->value == 1) {
             if (!g_share_held) {
-                int pad_fd = find_pad_for(d);
-                bool source_grabbed = false;
-                if (pad_fd >= 0 && pad_fd != d->fd)
-                    source_grabbed = ioctl(d->fd, EVIOCGRAB, 1) == 0;
-                if (pad_fd >= 0 && ioctl(pad_fd, EVIOCGRAB, 1) == 0) {
-                    g_share_held = true;
-                    g_share_down_at = now_ms();
-                    g_share_fn_used = false;
-                    g_share_source_fd = d->fd;
-                    g_share_source_grabbed = source_grabbed;
-                    g_share_grab_fd = pad_fd;
+                g_share_held = true;
+                g_share_down_at = now_ms();
+                g_share_fn_used = false;
+                g_share_source_fd = d->fd;
+                int grabbed = grab_share_pads();
+                if (grabbed > 0) {
                     fprintf(stderr,
-                            "[taiji-hotkeyd] share grab %s via %s\n",
-                            g_share_grab_fd == d->fd ? d->path : "paired pad",
-                            d->path);
+                            "[taiji-hotkeyd] share grab via %s (%d pads)\n",
+                            d->path, grabbed);
                 } else {
-                    if (source_grabbed)
-                        ioctl(d->fd, EVIOCGRAB, 0);
                     /* Capture key on a standalone device (e.g. SYSRQ on a
-                     * keyboard): keep the held state so any pad's d-pad can
-                     * still drive brightness. */
-                    if (pad_fd < 0) {
-                        g_share_held = true;
-                        g_share_down_at = now_ms();
-                        g_share_fn_used = false;
-                        g_share_source_fd = d->fd;
-                        g_share_source_grabbed = false;
-                        g_share_grab_fd = -1;
-                        fprintf(stderr,
-                                "[taiji-hotkeyd] capture held via %s (no pad grab)\n",
-                                d->path);
-                    } else {
-                        fprintf(stderr,
-                                "[taiji-hotkeyd] share grab failed %s: %s\n",
-                                d->path, strerror(errno));
-                    }
+                     * keyboard) or a pad without a separate d-pad node: keep
+                     * the held state so any pad's d-pad can still drive
+                     * brightness. */
+                    fprintf(stderr,
+                            "[taiji-hotkeyd] capture held via %s (no pad grab)\n",
+                            d->path);
                 }
             }
         } else if (ev->value == 0 && g_share_held &&
@@ -589,7 +593,7 @@ static void handle_event(const struct input_event *ev, const Device *d)
 
     /* While the share key is held the paired pad is grabbed so the foreground
      * game does not also receive the d-pad presses. */
-    if (g_share_held && (d->fd == g_share_grab_fd || d->is_pad)) {
+    if (g_share_held && (d->is_pad || d->has_dpad)) {
         if (ev->code == BTN_DPAD_UP && ev->value == 1) {
             g_share_fn_used = true;
             trigger_brightness_request(BRIGHTNESS_STEP);

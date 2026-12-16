@@ -2249,8 +2249,14 @@ void input_files(App *app, InputAction action)
         return;
     }
     if (action == IN_CANCEL || action == IN_B) {
-        /* Third level -> location rail. */
         audio_play(SND_BACK);
+        /* Third level -> parent folder first; only at the filesystem root
+         * fall back to the location rail (second level). */
+        char parent[PATH_MAX];
+        if (fs_parent(app->files_cwd, parent, sizeof(parent))) {
+            files_up(app);
+            return;
+        }
         if (app->files_loc_count > 0) {
             app->files_on_sidebar = true;
             app->files_sidebar_open = true;
@@ -2560,6 +2566,9 @@ static void files_build_sidebar(App *app, int x, int y, int w, int h, bool overl
         files_tool_button(app, panel, w - 28, 4, LV_SYMBOL_CLOSE, NULL, files_tool_side_cb);
 
     int row_h = ui_clamp(app->layout.rail_row_h + 6, 40, 62);
+    int side_gutter = ui_clamp((int)((float)w * 0.020f), 12, 24);
+    int side_row_w = w - 16 - side_gutter;
+    if (side_row_w < 80) side_row_w = w - 16;
     /* The rail keeps the full content height so it lines up with the list on
      * both edges; rows scroll inside it instead of shrinking the panel. */
     lv_font_t *row_font = row_h < 22 ? FONT_XS :
@@ -2594,7 +2603,7 @@ static void files_build_sidebar(App *app, int x, int y, int w, int h, bool overl
             }
             loc_group = group;
         }
-        lv_obj_t *row = ui_rect(rail_sc, 8, cy, w - 16, row_h, 10, PAL.card);
+        lv_obj_t *row = ui_rect(rail_sc, 8, cy, side_row_w, row_h, 10, PAL.card);
         lv_obj_set_style_bg_opa(row, 0, 0);
         lv_obj_set_style_border_width(row, 0, 0);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
@@ -2629,7 +2638,7 @@ static void files_build_sidebar(App *app, int x, int y, int w, int h, bool overl
                         icon_x, (row_h - row_line) / 2, icon_w, row_line + 2);
         lv_obj_t *label = ui_label(row, e->label, row_font, color,
                                    label_x, (row_h - row_line) / 2,
-                                   w - label_x - 10, row_line + 2);
+                                   side_row_w - label_x - 10, row_line + 2);
         lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
         if (!e->mounted && e->kind == FILE_LOC_DEVICE)
             lv_obj_set_style_text_color(label, lv_color_hex(PAL.text3), 0);
@@ -3459,7 +3468,10 @@ void ui_build_files(App *app)
     int row_h = ui_clamp(L->h * 11 / 100, 40, 76);
     int gap_row = 3;
     int row_w = content_w;
-    FileCols cols = files_columns(row_w, row_h);
+    int list_gutter = ui_clamp((int)((float)L->w * 0.018f), 16, 28);
+    int row_content_w = row_w - list_gutter;
+    if (row_content_w < 160) row_content_w = row_w;
+    FileCols cols = files_columns(row_content_w, row_h);
 
     if (row_w >= 360) {
         ui_label(app->ui.root, "名称", FONT_XS, PAL.text3,
@@ -3495,7 +3507,7 @@ void ui_build_files(App *app)
     for (int i = 0; i < files_nav_count(app); i++) {
         FsEntry *it = &app->files_list.items[i];
         lv_obj_t *r = ui_rect(list, 0, i * (row_h + gap_row),
-                              row_w, row_h, 10, PAL.surface);
+                              row_content_w, row_h, 10, PAL.surface);
         /* Third-level file entries are flat on the list's glass panel. */
         lv_obj_set_style_bg_opa(r, 0, 0);
         lv_obj_set_style_border_width(r, 0, 0);
@@ -3567,8 +3579,6 @@ void ui_build_files(App *app)
                                        row_w, empty_h);
         lv_label_set_long_mode(el, LV_LABEL_LONG_DOT);
     }
-    ui_bottom_fade(app->ui.root, content_x, list_y + list_h - 24,
-                   row_w, 24);
 
     if (show_side) {
         int side_x = 0;
