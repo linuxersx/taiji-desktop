@@ -1101,7 +1101,20 @@ void ui_glass_bar_rect(int *x, int *y, int *w, int *h)
 
 lv_obj_t *ui_glass_side_focus_obj(void)
 {
+    if (g_side_focus_obj && !lv_obj_is_valid(g_side_focus_obj))
+        g_side_focus_obj = NULL;
     return g_side_focus_obj;
+}
+
+/* Re-point the cached main-menu focus frame after a page is restored from the
+ * page cache or rebuilt; the old page's rail widgets may already be deleted. */
+void ui_glass_home_side_sync(App *app)
+{
+    if (!app) return;
+    g_side_focus_obj = NULL;
+    if (app->desk_side < 0 || app->desk_side >= app->ui.desk_side_count) return;
+    lv_obj_t *it = app->ui.desk_side[app->desk_side];
+    if (it && lv_obj_is_valid(it)) g_side_focus_obj = it;
 }
 
 int ui_glass_home_side_count(void)
@@ -1380,7 +1393,7 @@ void ui_glass_home_side_focus(int index)
 {
     if (!g_app || index < 0 || index >= g_app->ui.desk_side_count) return;
     lv_obj_t *it = g_app->ui.desk_side[index];
-    if (!it || !lv_obj_is_valid(it)) return;
+    if (!it || !lv_obj_is_valid(it)) { g_side_focus_obj = NULL; return; }
     g_side_focus_obj = it;
     ui_focus_rainbow_animate(it);
     lv_obj_invalidate(it);
@@ -2569,11 +2582,7 @@ void ui_glass_home_resume(App *app)
     compute_layout();
     resolve_components();
     compute_cards();
-    g_side_focus_obj = NULL;
-    if (app->desk_side >= 0 && app->desk_side < app->ui.desk_side_count)
-        g_side_focus_obj = app->ui.desk_side[app->desk_side];
-    if (g_side_focus_obj && !lv_obj_is_valid(g_side_focus_obj))
-        g_side_focus_obj = NULL;
+    ui_glass_home_side_sync(app);
     g_preview_overlay = NULL;
 }
 

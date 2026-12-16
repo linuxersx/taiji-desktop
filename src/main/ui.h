@@ -342,6 +342,7 @@ void ui_glass_bar_rect(int *x, int *y, int *w, int *h);
 int ui_glass_home_side_count(void);
 void ui_glass_home_activate_side(struct App *app, int index);
 void ui_glass_home_side_focus(int index);
+void ui_glass_home_side_sync(struct App *app);
 void ui_glass_home_preview_hide(void);
 void ui_glass_home_preview_capture(struct App *app);
 void ui_glass_home_note_activity(void);

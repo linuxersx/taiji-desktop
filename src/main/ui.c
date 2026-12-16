@@ -2027,6 +2027,26 @@ static lv_obj_t *g_oobe_root;
  * (e.g. saving an app setting) must not take the dialog's ring away. */
 static lv_obj_t *g_dialog_ring_obj;
 
+static bool obj_under_root(lv_obj_t *obj, lv_obj_t *root)
+{
+    while (obj) {
+        if (obj == root) return true;
+        obj = lv_obj_get_parent(obj);
+    }
+    return false;
+}
+
+/* Toast widgets live inside the current page root; never keep their pointer
+ * in the page cache or across a page swap (it would dangle after the root or
+ * toast is deleted).  The active toast is recreated from app->toast_text on
+ * the new page. */
+static void ui_clear_toast_obj(void)
+{
+    if (g_toast_obj && lv_obj_is_valid(g_toast_obj))
+        lv_obj_del(g_toast_obj);
+    g_toast_obj = NULL;
+}
+
 static void page_cache_save(App *app)
 {
     int s = (int)app->screen;
@@ -2045,7 +2065,7 @@ static void page_cache_save(App *app)
     p->battpct = g_battery_percent;
     p->vol = g_volume_label;
     p->volpct = g_volume_percent;
-    p->toast = g_toast_obj;
+    p->toast = NULL;
     p->focus = g_focus_obj;
     ui_glass_status_get(&p->glass_status);
     p->ui.modal = NULL;
@@ -2081,13 +2101,14 @@ static void page_cache_restore(App *app, PageCache *p)
     g_battery_percent = p->battpct;
     g_volume_label = p->vol;
     g_volume_percent = p->volpct;
-    g_toast_obj = p->toast;
+    g_toast_obj = NULL;
     g_focus_obj = p->focus;
     ui_glass_status_set(&p->glass_status);
     lv_obj_clear_flag(p->root, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(p->root);
     g_cur_root = p->root;
     if (app->screen == SCREEN_HOME) ui_glass_home_resume(app);
+    else ui_glass_home_side_sync(app);
 }
 
 bool ui_page_cached(int screen)
@@ -2107,6 +2128,10 @@ static void page_cache_drop_screen(int s)
     if (s < 0 || s >= PAGE_CACHE_SLOTS) return;
     PageCache *p = &g_page_cache[s];
     if (p->valid && p->root && lv_obj_is_valid(p->root)) {
+        if (g_toast_obj && obj_under_root(g_toast_obj, p->root))
+            g_toast_obj = NULL;
+        if (g_focus_obj && obj_under_root(g_focus_obj, p->root))
+            g_focus_obj = NULL;
         if (g_cur_root == p->root) {
             g_focus_obj = NULL;
             g_cur_root = NULL;
@@ -2124,6 +2149,7 @@ void ui_invalidate_all(void)
 static void page_cache_drop_all(void)
 {
     g_focus_obj = NULL;
+    g_toast_obj = NULL;
     for (int i = 0; i < PAGE_CACHE_SLOTS; i++) {
         PageCache *p = &g_page_cache[i];
         if (p->valid && p->root && lv_obj_is_valid(p->root))
@@ -2164,6 +2190,7 @@ static void ui_finish_build(App *app)
     }
     g_ui_building = false;
     if (!app) return;
+    ui_glass_home_side_sync(app);
     if (app->screen != g_last_built_screen) {
         g_last_built_screen = app->screen;
         if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
@@ -2200,6 +2227,7 @@ void ui_build(App *app)
         int s = (int)app->screen;
         if (s >= 0 && s < PAGE_CACHE_SLOTS && g_page_cache[s].valid &&
             g_page_cache[s].picker == picker_files) {
+            ui_clear_toast_obj();
             /* Exactly one page root may be visible.  Tracking a single
              * g_cur_root was not enough: a preview/build path could leave a
              * second root visible and its text then bled over the new page. */
@@ -2233,6 +2261,7 @@ void ui_build(App *app)
     }
 
     g_ui_building = true;
+    ui_clear_toast_obj();
     int64_t p0 = lv_tick_get();
     if (app->ui.modal) {
         app->modal = MODAL_NONE;
@@ -2418,11 +2447,13 @@ void ui_build(App *app)
                 (long long)(p1-p0), (long long)(p1-p0), (long long)(p2-p1),
                 (long long)(p3-p2), (long long)(p4-p3));
     if (app->modal != MODAL_NONE) ui_build_modal(app);
+    g_cur_root = app->ui.root;
+    /* Save before creating the transient toast widget so cached pages never
+     * contain a toast child whose lifetime is shorter than the cache. */
+    if (app->modal == MODAL_NONE) page_cache_save(app);
     if (app->toast_text[0] && app->toast_until > lv_tick_get()) {
         ui_toast(app, app->toast_text);
     }
-    g_cur_root = app->ui.root;
-    if (app->modal == MODAL_NONE) page_cache_save(app);
     ui_finish_build(app);
 }
 
@@ -2473,7 +2504,8 @@ void ui_toast(App *app, const char *text)
     snprintf(app->toast_text, sizeof(app->toast_text), "%s", tmp);
     if (!same) app->toast_until = lv_tick_get() + 3200;
     if (g_toast_obj) {
-        lv_obj_del(g_toast_obj);
+        if (lv_obj_is_valid(g_toast_obj))
+            lv_obj_del(g_toast_obj);
         g_toast_obj = NULL;
     }
     UiLayout *L = &app->layout;
@@ -3093,7 +3125,7 @@ void ui_tick(App *app)
             status_pad_icon_apply(g_controller_icon, connected);
     }
     if (g_toast_obj && app->toast_until && now > app->toast_until) {
-        lv_obj_del(g_toast_obj);
+        if (lv_obj_is_valid(g_toast_obj)) lv_obj_del(g_toast_obj);
         g_toast_obj = NULL;
         app->toast_text[0] = '\0';
         app->toast_until = 0;
