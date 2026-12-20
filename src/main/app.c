@@ -157,11 +157,17 @@ static void app_capture_self_preview_async(void)
 
 static uint32_t g_last_input_ms;
 static int64_t g_modal_cancel_guard_ms;
+static bool g_input_fresh;
+static bool input_recent(uint32_t ms)
+{
+    return g_last_input_ms && (uint32_t)(lv_tick_get() - g_last_input_ms) < ms;
+}
 
 static void on_backend_input(void *userdata, InputAction action, const char *text)
 {
     if (action != IN_NONE) {
         g_last_input_ms = lv_tick_get();
+        g_input_fresh = true;
         ui_glass_home_note_activity();
     }
     app_input((App *)userdata, action, text);
@@ -205,6 +211,7 @@ void app_save_settings(App *app)
     app_apply_gamepad_config(app);
     audio_set_enabled(app->config.sound);
     audio_set_volume(app->config.volume);
+    present_set_reduce_motion(app->config.reduce_motion);
 }
 
 static const char *const COMMON_TIMEZONES[] = {
@@ -387,6 +394,8 @@ void app_init(App *app)
     app->sys.wifi = -1;
     app->sys.battery = -1;
     app->sys.charging = false;
+    app->sys.plugged = false;
+    app->sys.full = false;
     app->sys.battery_health = -1;
     app->sys.battery_health_label[0] = '\0';
     perf_init(&app->perf);
@@ -1249,6 +1258,22 @@ void app_toggle_favorite(App *app, Game *game)
     else ui_update(app);
 }
 
+void app_toggle_fixed(App *app, Game *game)
+{
+    if (!game) game = app_selected_game(app);
+    if (!game) return;
+    game->fixed = !game->fixed;
+    library_save_game(game);
+    ui_toast(app, game->fixed ? "已固定到首页" : "已取消固定");
+    audio_play(SND_NAV_STRONG);
+    if (app->screen == SCREEN_HOME && app->modal == MODAL_NONE)
+        app_rebuild(app);
+    else {
+        if (app->screen == SCREEN_HOME) app->home_refresh_pending = true;
+        ui_update(app);
+    }
+}
+
 /* ── External app launch / foreground state ─────────────────────────────── */
 
 static bool session_mode(void)
@@ -1570,13 +1595,8 @@ static void app_open_control_center_view_impl(App *app, int view)
     bool main_view = view == STATUS_WIFI || view == STATUS_BATTERY ||
                      view == STATUS_VOLUME;
     if (main_view) {
-        /* Detect both radio switches first, then scan asynchronously so the
-         * panel opens immediately even when Bluetooth/Wi-Fi scans are slow. */
-        bool w_enabled = app->wifi.enabled;
-        bool w_available = app->wifi.available;
-        network_wifi_radio(&w_enabled, &w_available);
-        app->wifi.enabled = w_enabled;
-        app->wifi.available = w_available;
+        /* Use the cached radio state updated by the periodic status poll so
+         * opening the control centre never waits on nmcli/bluetoothctl. */
         if (!app->bt.available) bluetooth_radio(&app->bt);
         if (app->wifi.count == 0) {
             snprintf(app->wifi.message, sizeof(app->wifi.message), "正在扫描 Wi-Fi...");
@@ -1596,7 +1616,8 @@ static void app_open_control_center_view_impl(App *app, int view)
         app->control_focus = 0;
         app->control_expanded = true;
         app->control_subview = false;
-        if (view == STATUS_VOLUME) system_volume_poll(&app->sysvol);
+        if (view == STATUS_VOLUME && !app->sysvol.available)
+            system_volume_poll(&app->sysvol);
     } else {
         app->control_view = view;
         app->control_focus = 0;
@@ -2111,7 +2132,7 @@ void app_control_overlay_update(App *app)
         "\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d"
         "\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%s\x1f%s"
         "\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d"
-        "\x1f%d\x1f%d\x1f%s\x1f%s\n",
+        "\x1f%d\x1f%d\x1f%s\x1f%s\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\n",
         app->control_row, app->control_col, app->control_focus,
         control_overlay_connected_wifi(app),
         control_overlay_connected_bt(app),
@@ -2132,7 +2153,11 @@ void app_control_overlay_update(App *app)
         app->scx.saved_sched, app->scx.saved_mode,
         app->scx.actual_sched, app->scx.actual_mode,
         scx_phase_code, app->scx.running ? 1 : 0, app->scx.pane_sched,
-        scx_status, scx_warn);
+        scx_status, scx_warn,
+        network_wifi_scanning() ? 1 : 0,
+        bluetooth_scanning() ? 1 : 0,
+        app->wifi.available ? 1 : 0, app->wifi.enabled ? 1 : 0,
+        app->bt.available ? 1 : 0, app->bt.enabled ? 1 : 0);
 
     int sent = 0;
     for (int i = 0; i < count; i++) {
@@ -2467,9 +2492,18 @@ static bool app_control_point_inside_panel(const App *app, int px, int py)
         double v = atof(env);
         if (v > 0.3 && v < 3.0) sc = v;
     } else {
-        double sx = (double)ow * 0.60 / 960.0;
-        double sy = (double)oh * 0.68 / 740.0;
-        sc = sx < sy ? sx : sy;
+        double old_sx = (double)ow * 0.60 / 960.0;
+        double old_sy = (double)oh * 0.68 / 740.0;
+        double old_sc = old_sx < old_sy ? old_sx : old_sy;
+        double fs = (oh <= 360) ? 0.85 : (oh <= 520) ? 1.0 :
+                    (oh <= 800) ? 1.2 : (oh <= 1100) ? 1.5 :
+                    (oh <= 1600) ? 2.0 : 2.6;
+        double target = 0.6616 * fs;
+        double max_w = (double)ow / (double)(960 + 24 + 8);
+        double max_h = (double)oh / (double)(740 + 76 + 8);
+        if (target > max_w) target = max_w;
+        if (target > max_h) target = max_h;
+        sc = (old_sc + target) * 0.5;
     }
     if (sc < 0.10) sc = 0.10;
     int gw = (int)(960.0 * sc + 0.5);
@@ -2738,9 +2772,10 @@ bool app_task_state(App *app, const char *id, char *out, size_t out_size)
     return found;
 }
 
-/* The UI scale setting also drives third-party app scaling.  We intentionally
- * do not change the compositor output scale: that would scale Taiji's own
- * window on top of the internal LVGL scale and double the effect. */
+/* Third-party app scaling follows the UI scale by default, or uses the
+ * independent app_scale setting.  We intentionally do not change the output
+ * scale of Taiji itself: that would scale its window on top of the internal
+ * LVGL scale and double the effect. */
 static void app_apply_system_scale(App *app)
 {
     double factor = app_output_scale_factor(app);
@@ -2868,6 +2903,79 @@ static bool app_compositor_cmd(const char *cmd, char *reply, size_t reply_size)
     }
     close(fd);
     return true;
+}
+
+/* Panel refresh-rate options, queried from the compositor's output modes. */
+#define APP_REFRESH_MODES_MAX 16
+static int g_refresh_modes[APP_REFRESH_MODES_MAX];
+static int g_refresh_modes_n;
+static int g_refresh_current_hz;
+
+static void app_refresh_modes_add(int hz)
+{
+    if (hz < 1 || hz > 500) return;
+    for (int i = 0; i < g_refresh_modes_n; i++)
+        if (g_refresh_modes[i] == hz) return;
+    if (g_refresh_modes_n < APP_REFRESH_MODES_MAX)
+        g_refresh_modes[g_refresh_modes_n++] = hz;
+}
+
+static void app_refresh_modes_load(App *app)
+{
+    g_refresh_modes_n = 0;
+    g_refresh_current_hz = 0;
+    char reply[256] = {0};
+    if (app_compositor_cmd("output-modes", reply, sizeof(reply))) {
+        char *cur = strstr(reply, "current=");
+        if (cur) g_refresh_current_hz = atoi(cur + 8);
+        char *p = strstr(reply, "modes=");
+        if (p) {
+            p += 6;
+            while (p && *p && *p != '\n' && *p != '\r') {
+                char *end = NULL;
+                long v = strtol(p, &end, 10);
+                if (end == p) break;
+                app_refresh_modes_add((int)v);
+                p = end;
+                while (*p == ',' || *p == ' ' || *p == '\t') p++;
+            }
+        }
+    }
+    if (g_refresh_modes_n == 0) {
+        int det = backend_display_refresh_hz(app ? &app->backend : NULL);
+        if (det <= 0) det = 60;
+        app_refresh_modes_add(det);
+    }
+    for (int i = 1; i < g_refresh_modes_n; i++) {
+        int v = g_refresh_modes[i], j = i - 1;
+        while (j >= 0 && g_refresh_modes[j] > v) {
+            g_refresh_modes[j + 1] = g_refresh_modes[j];
+            j--;
+        }
+        g_refresh_modes[j + 1] = v;
+    }
+}
+
+static bool app_refresh_mode_supported(int hz)
+{
+    for (int i = 0; i < g_refresh_modes_n; i++)
+        if (g_refresh_modes[i] == hz) return true;
+    return false;
+}
+
+static int app_refresh_options(int *out, int max)
+{
+    int n = 0;
+    out[n++] = 0;   /* auto */
+    for (int i = 0; i < g_refresh_modes_n && n < max; i++)
+        out[n++] = g_refresh_modes[i];
+    return n;
+}
+
+static int app_refresh_current_hz(App *app)
+{
+    if (g_refresh_current_hz > 0) return g_refresh_current_hz;
+    return backend_display_refresh_hz(app ? &app->backend : NULL);
 }
 
 static void app_shot_preview_write_ready(void)
@@ -3461,6 +3569,7 @@ void app_control_rescan_wifi(App *app)
         bluetooth_scan_async(true);
         ui_toast(app, "正在扫描蓝牙...");
     } else {
+        snprintf(app->wifi.message, sizeof(app->wifi.message), "正在扫描 Wi-Fi...");
         network_wifi_scan_async(true);
         app->modal = MODAL_CONTROL;
         ui_refresh_control_modal(app);
@@ -3582,6 +3691,8 @@ void app_control_open_section(App *app, int row)
             snprintf(app->bt.message, sizeof(app->bt.message), "正在扫描蓝牙...");
             bluetooth_scan_async(true);
             ui_toast(app, "正在扫描蓝牙...");
+        } else if (app->wifi.enabled) {
+            network_wifi_scan_async(false);
         }
     } else if (row == 2) {
         /* Power is rendered in the right-hand pane of the same control
@@ -3605,7 +3716,7 @@ void app_control_open_section(App *app, int row)
         app->control_col = 1;
         app->control_focus = 0;
         audio_graph_poll(&app->audio);
-        system_volume_poll(&app->sysvol);
+        if (!app->sysvol.available) system_volume_poll(&app->sysvol);
     }
     app->modal = MODAL_CONTROL;
     ui_refresh_control_modal(app);
@@ -3754,11 +3865,22 @@ int app_ui_scale_setting(App *app)
     return pct;
 }
 
-/* Output scale used by the compositor for Taiji and every app. */
+/* Effective scale for third-party apps: explicit app_scale if configured,
+ * otherwise follow the UI scale setting. */
+int app_third_party_scale_setting(App *app)
+{
+    int pct = app->config.app_scale;
+    if (pct < 100 || pct > 200) pct = app_ui_scale_setting(app);
+    if (pct < 100) pct = 100;
+    if (pct > 200) pct = 200;
+    return pct;
+}
+
+/* Output scale used by the compositor for third-party apps. */
 double app_output_scale_factor(App *app)
 {
-    double base = (double)app_ui_scale_base(app) / 100.0; /* 1.50 */
-    int pct = app_ui_scale_setting(app);
+    double base = (double)app_ui_scale_base(app) / 100.0;
+    int pct = app_third_party_scale_setting(app);
     double f = base * (double)pct / 100.0;
     if (f < 1.0) f = 1.0;
     if (f > 3.0) f = 3.0;
@@ -3869,6 +3991,26 @@ void app_open_rom_dir_picker(App *app)
     app_files_pick_start(app);
 }
 
+void app_open_media_dir_picker(App *app)
+{
+    if (!app) return;
+    app->menu_bar_focus = false;
+    app->side_nav = false;
+    app->status_on_bar = false;
+    app->nav_on_bar = false;
+    app->text_purpose = TEXT_MEDIA_PICK;
+    snprintf(app->input_buf, sizeof(app->input_buf), "%s",
+             app->config.media_dir ? app->config.media_dir : "");
+    app->input_cursor = (int)strlen(app->input_buf);
+    if (!app_files_pick_supported(app)) {
+        app_open_text(app, TEXT_MEDIA_DIR, 0, "导入媒体库",
+                      app->config.media_dir ? app->config.media_dir : "",
+                      "输入媒体库目录，例如 ~/ROMs 或 ~/Downloads；支持 media/<游戏名>/boxFront 封面目录。");
+        return;
+    }
+    app_files_pick_start(app);
+}
+
 void app_open_text(App *app, TextPurpose purpose, int arg, const char *title,
                    const char *value, const char *hint)
 {
@@ -3899,6 +4041,13 @@ void app_open_confirm(App *app, ConfirmPurpose purpose, int arg,
     ui_build_modal(app);
 }
 
+static AppEntry *app_edit_entry(App *app)
+{
+    if (!app || app->app_edit_index < 0 || app->app_edit_index >= app->apps.count)
+        return NULL;
+    return &app->apps.apps[app->app_edit_index];
+}
+
 void app_open_choice(App *app, ChoicePurpose purpose, const char *title)
 {
     app->modal = MODAL_CHOICE;
@@ -3924,7 +4073,7 @@ void app_open_choice(App *app, ChoicePurpose purpose, const char *title)
     else if (purpose == CHOICE_LANGUAGE)
         app->choice_focus = app->config.language == 1 ? 1 : 0;
     else if (purpose == CHOICE_TIMEZONE) {
-        app->choice_focus = 0;
+        app->choice_focus = app_timezone_current_option(app);
     }
     else if (purpose == CHOICE_RENDERER) {
         const char *cfg = app->config.renderer;
@@ -3944,6 +4093,25 @@ void app_open_choice(App *app, ChoicePurpose purpose, const char *title)
         for (int i = 0; i < n; i++)
             if (vals[i] == app->config.ui_scale) app->choice_focus = i;
         if (app->config.ui_scale > max) app->choice_focus = n > 0 ? n - 1 : 0;
+    }
+    else if (purpose == CHOICE_APP_SCALE) {
+        int vals[16];
+        int n = app_ui_scale_values(vals, 16, 200);
+        app->choice_focus = 0;
+        if (app->config.app_scale >= 100) {
+            for (int i = 0; i < n; i++)
+                if (vals[i] == app->config.app_scale) app->choice_focus = i + 1;
+        }
+    }
+    else if (purpose == CHOICE_APP_SCALE_ITEM) {
+        int vals[16];
+        int n = app_ui_scale_values(vals, 16, 200);
+        app->choice_focus = 0;
+        AppEntry *ae = app_edit_entry(app);
+        if (ae && ae->scale >= 100) {
+            for (int i = 0; i < n; i++)
+                if (vals[i] == ae->scale) app->choice_focus = i + 1;
+        }
     }
     snprintf(app->modal_title, sizeof(app->modal_title), "%s", title ? title : "");
     app->choice_top = 0;
@@ -4041,6 +4209,7 @@ void app_close_modal(App *app)
                     (int)app->modal, app->modal_closing,
                     (void *)app->ui.modal);
     if (app->modal == MODAL_NONE || app->modal_closing) return;
+    app->menu_game_id[0] = '\0';
     /* A physical B can be delivered as more than one logical cancel (pad and
      * key paths).  Swallow the duplicate so the page underneath does not
      * interpret it as its own Back and jump from the app library to Home. */
@@ -4233,6 +4402,22 @@ void app_do_choice(App *app, int index, int value)
         app_close_modal(app);
         app_rebuild(app);
         ui_toast(app, "界面缩放已更新");
+    } else if (app->choice_purpose == CHOICE_APP_SCALE) {
+        app->config.app_scale = (value >= 100 && value <= 200) ? value : 0;
+        app_save_settings(app);
+        app_apply_system_scale(app);
+        app_close_modal(app);
+        app_rebuild(app);
+        ui_toast(app, "第三方应用缩放已更新");
+    } else if (app->choice_purpose == CHOICE_APP_SCALE_ITEM) {
+        AppEntry *ae = app_edit_entry(app);
+        if (ae) {
+            ae->scale = (value >= 100 && value <= 200) ? value : 0;
+            apps_save(&app->apps);
+        }
+        app_close_modal(app);
+        app_rebuild(app);
+        ui_toast(app, "应用缩放已更新");
     } else if (app->choice_purpose == CHOICE_RENDERER) {
         if (value == 1) snprintf(app->config.renderer, sizeof(app->config.renderer), "opengles2");
         else if (value == 2) snprintf(app->config.renderer, sizeof(app->config.renderer), "vulkan");
@@ -4294,7 +4479,8 @@ int app_settings_rail_count(void) { return 6; }
 
 int app_settings_rail_cat(int index)
 {
-    static const int order[] = { 5, 2, 0, 1, 3, 4 };
+    /* Rail order: 系统 / 显示 / 应用 / 游戏目录 / 模拟器 / 手柄. */
+    static const int order[] = { 5, 2, 4, 0, 1, 3 };
     if (index < 0 || index >= 6) return 5;
     return order[index];
 }
@@ -4321,19 +4507,19 @@ const char *app_settings_category_name(int cat, const char **subtitle)
 
 int app_settings_page_size(int cat)
 {
-    if (cat == 0) return 8;
+    if (cat == 0) return 11;
     if (cat == 1) return 7;
-    if (cat == 2) return 14;
+    if (cat == 2) return 16;
     if (cat == 3) return 6;
-    if (cat == 4) return 8;
+    if (cat == 4) return 9;
     return 0;
 }
 
 void app_settings_rows(App *app, int *count)
 {
-    if (app->settings_cat == 0) *count = 8;
+    if (app->settings_cat == 0) *count = 11;
     else if (app->settings_cat == 1) *count = app->library.platform_count + 1;
-    else if (app->settings_cat == 2) *count = 14;
+    else if (app->settings_cat == 2) *count = 16;
     else if (app->settings_cat == 3) *count = 6;
     else if (app->settings_cat == 4) *count = 9;
     else if (app->settings_cat == 5) *count = 9;
@@ -4434,20 +4620,42 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
     *kind = 0;
     if (app->settings_cat == 0) {
         switch (row) {
-            case 0: snprintf(title, title_size, "游戏总数"); snprintf(value, value_size, "%d", app->library.game_count); break;
-            case 1: snprintf(title, title_size, "平台数量"); snprintf(value, value_size, "%d", app->library.platform_count); break;
-            case 2: snprintf(title, title_size, "收藏游戏"); snprintf(value, value_size, "%d", library_favorites_count(&app->library)); break;
-            case 3: {
+            case 0: snprintf(title, title_size, "添加游戏目录"); value[0] = '\0'; *kind = 1; break;
+            case 1: snprintf(title, title_size, "管理游戏目录"); snprintf(value, value_size, "%d 个目录", app->config.root_count); *kind = 1; break;
+            case 2: {
+                snprintf(title, title_size, "导入媒体库");
+                if (app->config.media_dir && app->config.media_dir[0]) {
+                    int covers = 0;
+                    for (int gi = 0; gi < app->library.game_count; gi++) {
+                        const char *cp = app->library.games[gi].cover_path;
+                        if (cp && cp[0]) covers++;
+                    }
+                    snprintf(value, value_size, "%d 个封面", covers);
+                } else {
+                    snprintf(value, value_size, "未导入");
+                }
+                *kind = 1;
+                break;
+            }
+            case 3: snprintf(title, title_size, "清空媒体库");
+                snprintf(value, value_size, "%s",
+                         (app->config.media_dir && app->config.media_dir[0]) ?
+                         "已导入" : "未导入");
+                *kind = 1; break;
+            case 4: snprintf(title, title_size, "清空游戏库数据"); value[0] = '\0'; *kind = 1; break;
+            case 5: snprintf(title, title_size, "立即扫描游戏库"); value[0] = '\0'; *kind = 1; break;
+            case 6: snprintf(title, title_size, "启动时自动扫描"); snprintf(value, value_size, "%s", app->config.scan_on_start ? "开启" : "关闭"); *kind = 2; break;
+            case 7: snprintf(title, title_size, "游戏总数"); snprintf(value, value_size, "%d", app->library.game_count); *kind = 1; break;
+            case 8: snprintf(title, title_size, "平台数量"); snprintf(value, value_size, "%d", app->library.platform_count); *kind = 1; break;
+            case 9: snprintf(title, title_size, "收藏游戏"); snprintf(value, value_size, "%d", library_favorites_count(&app->library)); *kind = 1; break;
+            case 10: {
                 char *s = format_playtime(library_total_play_seconds(&app->library));
                 snprintf(title, title_size, "累计游玩");
                 snprintf(value, value_size, "%s", s);
                 free(s);
+                *kind = 1;
                 break;
             }
-            case 4: snprintf(title, title_size, "添加游戏目录"); value[0] = '\0'; *kind = 1; break;
-            case 5: snprintf(title, title_size, "管理游戏目录"); snprintf(value, value_size, "%d 个目录", app->config.root_count); *kind = 1; break;
-            case 6: snprintf(title, title_size, "立即扫描游戏库"); value[0] = '\0'; *kind = 1; break;
-            case 7: snprintf(title, title_size, "启动时自动扫描"); snprintf(value, value_size, "%s", app->config.scan_on_start ? "开启" : "关闭"); *kind = 2; break;
             default: return false;
         }
         return true;
@@ -4468,35 +4676,15 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
         return true;
     }
     if (app->settings_cat == 2) {
-        if (row == 0) {
-            int det = backend_display_refresh_hz(&app->backend);
-            snprintf(title, title_size, "刷新率");
-            if (app->config.refresh_hz == 0)
-                snprintf(value, value_size, "自动 (%d Hz)", det);
-            else
-                snprintf(value, value_size, "%d Hz", app->config.refresh_hz);
-            *kind = 3;
-            return true;
-        }
-        if (row == 1) {
-            int pct = app->config.render_scale;
-            if (pct < 50 || pct > 100) pct = 100;
-            snprintf(title, title_size, "渲染分辨率");
-            snprintf(value, value_size, "%d%% (%dx%d)", pct,
-                     app->backend.render_width, app->backend.render_height);
-            *kind = 3;
-            return true;
-        }
-        if (row == 2) {
-            snprintf(title, title_size, "渲染后端");
-            const char *label = renderer_display_name(app->config.renderer);
-            snprintf(value, value_size, "%s（重启后生效）", label);
-            *kind = 1;
-            return true;
-        }
-        row -= 3;
         switch (row) {
-            case 0: {
+            case 0:
+                snprintf(title, title_size, "主题预设");
+                snprintf(value, value_size, "%s",
+                         app->config.theme_auto ? "自动（深色/浅色）" :
+                         theme_preset_name(app_theme_preset(app)));
+                *kind = 3;
+                break;
+            case 1: {
                 int max = app_ui_scale_max(app);
                 int eff = app_ui_scale_setting(app);
                 if (app->config.ui_scale_auto)
@@ -4510,21 +4698,36 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 *kind = 3;
                 break;
             }
-            case 1:
-                snprintf(title, title_size, "主题预设");
-                snprintf(value, value_size, "%s",
-                         app->config.theme_auto ? "自动（深色/浅色）" :
-                         theme_preset_name(app_theme_preset(app)));
+            case 2: {
+                int eff = app_third_party_scale_setting(app);
+                snprintf(title, title_size, "第三方应用缩放");
+                if (app->config.app_scale == 0)
+                    snprintf(value, value_size, "跟随界面 (%d%%)", eff);
+                else
+                    snprintf(value, value_size, "%d%%", eff);
                 *kind = 3;
                 break;
-            case 2:
+            }
+            case 3:
                 snprintf(title, title_size, "布局预设");
                 snprintf(value, value_size, "%s",
                          app->config.layout_name[0] ? app->config.layout_name
                                                     : "默认（跟随主题）");
                 *kind = 3;
                 break;
-            case 3: {
+            case 4: {
+                if (g_refresh_modes_n == 0) app_refresh_modes_load(app);
+                int det = app_refresh_current_hz(app);
+                snprintf(title, title_size, "刷新率");
+                if (app->config.refresh_hz == 0 ||
+                    !app_refresh_mode_supported(app->config.refresh_hz))
+                    snprintf(value, value_size, "自动 (%d Hz)", det);
+                else
+                    snprintf(value, value_size, "%d Hz", app->config.refresh_hz);
+                *kind = 3;
+                break;
+            }
+            case 5: {
                 char colbuf[32];
                 if (app->grid_columns) snprintf(colbuf, sizeof(colbuf), "%d 列", app->grid_columns);
                 else snprintf(colbuf, sizeof(colbuf), "自动");
@@ -4533,14 +4736,21 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 *kind = 3;
                 break;
             }
-            case 4: snprintf(title, title_size, "显示封面侧栏"); snprintf(value, value_size, "%s", app->config.show_cover_panel ? "开启" : "关闭"); *kind = 2; break;
-            case 5: snprintf(title, title_size, "减少动效"); snprintf(value, value_size, "%s", app->config.reduce_motion ? "开启" : "关闭"); *kind = 2; break;
-            case 6: snprintf(title, title_size, "界面音效"); snprintf(value, value_size, "%s", app->config.sound ? "开启" : "关闭"); *kind = 2; break;
-            case 7: snprintf(title, title_size, "界面音效音量"); snprintf(value, value_size, "%d%%", app->config.volume); *kind = 3; break;
-            case 8: snprintf(title, title_size, "全屏显示"); snprintf(value, value_size, "%s", app->backend.fullscreen ? "开启" : "关闭"); *kind = 2; break;
-            case 9: snprintf(title, title_size, "低内存模式"); snprintf(value, value_size, "%s",
-                             app->config.low_power ? "开启" : "关闭"); *kind = 2; break;
-            case 10: {
+            case 6: snprintf(title, title_size, "显示封面侧栏"); snprintf(value, value_size, "%s", app->config.show_cover_panel ? "开启" : "关闭"); *kind = 2; break;
+            case 7: snprintf(title, title_size, "界面音效"); snprintf(value, value_size, "%s", app->config.sound ? "开启" : "关闭"); *kind = 2; break;
+            case 8: snprintf(title, title_size, "界面音效音量"); snprintf(value, value_size, "%d%%", app->config.volume); *kind = 3; break;
+            case 9: snprintf(title, title_size, "减少动效"); snprintf(value, value_size, "%s", app->config.reduce_motion ? "开启" : "关闭"); *kind = 2; break;
+            case 10: snprintf(title, title_size, "全屏显示"); snprintf(value, value_size, "%s", app->backend.fullscreen ? "开启" : "关闭"); *kind = 2; break;
+            case 11: {
+                int pct = app->config.render_scale;
+                if (pct < 50 || pct > 100) pct = 100;
+                snprintf(title, title_size, "渲染分辨率");
+                snprintf(value, value_size, "%d%% (%dx%d)", pct,
+                         app->backend.render_width, app->backend.render_height);
+                *kind = 3;
+                break;
+            }
+            case 12: {
                 snprintf(title, title_size, "自动深色时间");
                 if (app->config.auto_dark_min < 0) {
                     snprintf(value, value_size, "19:00（自动）");
@@ -4551,7 +4761,7 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 *kind = 1;
                 break;
             }
-            case 11: {
+            case 13: {
                 snprintf(title, title_size, "自动浅色时间");
                 if (app->config.auto_light_min < 0) {
                     snprintf(value, value_size, "07:00（自动）");
@@ -4559,6 +4769,15 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                     int m = app->config.auto_light_min;
                     snprintf(value, value_size, "%02d:%02d", m / 60, m % 60);
                 }
+                *kind = 1;
+                break;
+            }
+            case 14: snprintf(title, title_size, "低内存模式"); snprintf(value, value_size, "%s",
+                             app->config.low_power ? "开启" : "关闭"); *kind = 2; break;
+            case 15: {
+                snprintf(title, title_size, "渲染后端");
+                const char *label = renderer_display_name(app->config.renderer);
+                snprintf(value, value_size, "%s（重启后生效）", label);
                 *kind = 1;
                 break;
             }
@@ -4570,31 +4789,32 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
         static const char *modes[] = {"自动", "太极留在后台", "太极退出"};
         const char *session = getenv("TAIJI_SESSION_MODE");
         switch (row) {
-            case 0: snprintf(title, title_size, "默认启动方式");
+            case 0: snprintf(title, title_size, "管理应用");
+                snprintf(value, value_size, "打开应用库"); *kind = 1; break;
+            case 1: snprintf(title, title_size, "扫描桌面应用");
+                snprintf(value, value_size, "导入 .desktop 与图标"); *kind = 1; break;
+            case 2: snprintf(title, title_size, "默认启动方式");
                 snprintf(value, value_size, "%s", modes[app->config.app_mode % 3]); *kind = 3; break;
-            case 1: snprintf(title, title_size, "最大暂停应用");
+            case 3: snprintf(title, title_size, "最大暂停应用");
                 snprintf(value, value_size, "%d 个", app->config.max_paused_apps); *kind = 3; break;
-            case 2: snprintf(title, title_size, "低内存自动接管");
+            case 4: snprintf(title, title_size, "低内存自动接管");
                 snprintf(value, value_size, "%s", app->config.low_power ? "开启" : "关闭"); *kind = 2; break;
-            case 3: snprintf(title, title_size, "应用数量");
+            case 5: snprintf(title, title_size, "返回键");
+                snprintf(value, value_size, "%s",
+                         app->backend.controller ?
+                         backend_guide_label(&app->backend) : "Guide / Home");
+                *kind = 1;
+                break;
+            case 6: snprintf(title, title_size, "应用数量");
                 snprintf(value, value_size, "%d 个", app->apps.count); break;
-            case 4: snprintf(title, title_size, "当前会话");
+            case 7: snprintf(title, title_size, "当前会话");
                 snprintf(value, value_size, "%s", session && *session ? session : "桌面"); break;
-            case 5: {
+            case 8: {
                 const char *display = getenv("DISPLAY");
                 snprintf(title, title_size, "XWayland");
                 snprintf(value, value_size, "%s",
                          display && *display ? "可用" : "不可用");
             } break;
-            case 6: snprintf(title, title_size, "返回键");
-                snprintf(value, value_size, "%s",
-                         app->backend.controller ?
-                         backend_guide_label(&app->backend) : "Guide / Home");
-                break;
-            case 7: snprintf(title, title_size, "管理应用");
-                snprintf(value, value_size, "打开应用库"); *kind = 1; break;
-            case 8: snprintf(title, title_size, "扫描桌面应用");
-                snprintf(value, value_size, "导入 .desktop 与图标"); *kind = 1; break;
             default: return false;
         }
         return true;
@@ -4602,14 +4822,10 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
     if (app->settings_cat == 5) {
         switch (row) {
             case 0:
-                snprintf(title, title_size, "更新太极");
-                if (app->update_checking)
-                    snprintf(value, value_size, "正在检查...");
-                else if (app->update_installing)
-                    snprintf(value, value_size, "正在安装...");
-                else
-                    snprintf(value, value_size, "检查更新");
-                *kind = 1;
+                snprintf(title, title_size, "语言");
+                snprintf(value, value_size, "%s",
+                         app->config.language == 1 ? "English" : "中文");
+                *kind = 3;
                 break;
             case 1: {
                 char tz[128] = "";
@@ -4641,10 +4857,14 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 break;
             }
             case 4:
-                snprintf(title, title_size, "语言");
-                snprintf(value, value_size, "%s",
-                         app->config.language == 1 ? "English" : "中文");
-                *kind = 3;
+                snprintf(title, title_size, "更新太极");
+                if (app->update_checking)
+                    snprintf(value, value_size, "正在检查...");
+                else if (app->update_installing)
+                    snprintf(value, value_size, "正在安装...");
+                else
+                    snprintf(value, value_size, "检查更新");
+                *kind = 1;
                 break;
             case 5:
                 snprintf(title, title_size, "关于本机");
@@ -4672,25 +4892,26 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
     }
     if (app->settings_cat == 3) {
         switch (row) {
-            case 0: snprintf(title, title_size, "已连接手柄"); {
-                const char *name = backend_controller_name(&app->backend);
-                snprintf(value, value_size, "%s", name && *name ? name : "未连接");
-            } break;
-            case 1:
+            case 0:
                 snprintf(title, title_size, "%s / %s 互换",
                          backend_button_confirm_label(&app->backend),
                          backend_button_cancel_label(&app->backend));
                 snprintf(value, value_size, "%s", app->config.swap_ab ? "任天堂式" : "标准");
                 *kind = 2; break;
-            case 2:
+            case 1:
                 snprintf(title, title_size, "%s / %s 互换",
                          backend_button_west_label(&app->backend),
                          backend_button_north_label(&app->backend));
                 snprintf(value, value_size, "%s", app->config.swap_xy ? "已互换" : "标准");
                 *kind = 2; break;
-            case 3: snprintf(title, title_size, "PS × / ○ 互换"); snprintf(value, value_size, "%s", app->config.swap_ps ? "已互换" : "标准"); *kind = 2; break;
-            case 4: snprintf(title, title_size, "恢复默认按键"); value[0] = '\0'; *kind = 1; break;
-            case 5: snprintf(title, title_size, "手柄按键检测"); value[0] = '\0'; *kind = 1; break;
+            case 2: snprintf(title, title_size, "PS × / ○ 互换"); snprintf(value, value_size, "%s", app->config.swap_ps ? "已互换" : "标准"); *kind = 2; break;
+            case 3: snprintf(title, title_size, "手柄按键检测"); value[0] = '\0'; *kind = 1; break;
+            case 4: snprintf(title, title_size, "已连接手柄"); {
+                const char *name = backend_controller_name(&app->backend);
+                snprintf(value, value_size, "%s", name && *name ? name : "未连接");
+                *kind = 1;
+            } break;
+            case 5: snprintf(title, title_size, "恢复默认按键"); value[0] = '\0'; *kind = 1; break;
             default: return false;
         }
         return true;
@@ -4708,7 +4929,8 @@ static void app_cycle_render_scale(App *app, int dir)
     app->config.render_scale = vals[idx];
     app_save_settings(app);
     backend_set_render_scale(&app->backend, app->config.render_scale);
-    app_rebuild(app);
+    if (app->screen == SCREEN_SETTINGS) ui_update_settings(app);
+    else app_rebuild(app);
 }
 
 /* ── OOBE setters ─────────────────────────────────────────────────────────── */
@@ -4758,11 +4980,13 @@ void app_oobe_cycle_ui_scale(App *app, int dir)
 
 void app_oobe_cycle_refresh(App *app, int dir)
 {
-    static const int vals[] = {0, 60, 120};
+    if (g_refresh_modes_n == 0) app_refresh_modes_load(app);
+    int vals[APP_REFRESH_MODES_MAX + 1];
+    int n = app_refresh_options(vals, APP_REFRESH_MODES_MAX + 1);
     int idx = 0;
-    for (int i = 0; i < 3; i++)
+    for (int i = 1; i < n; i++)
         if (vals[i] == app->config.refresh_hz) idx = i;
-    idx = (idx + dir + 3) % 3;
+    idx = (idx + dir + n) % n;
     app->config.refresh_hz = vals[idx];
     backend_set_refresh_limit(&app->backend, app->config.refresh_hz);
     app_rebuild(app);
@@ -4826,6 +5050,7 @@ void app_oobe_date_apply(App *app)
         return;
     }
     app_close_modal(app);
+    if (app->screen == SCREEN_SETTINGS) ui_update_settings(app);
     ui_toast(app, tr("日期与时间已设置"));
 }
 
@@ -4915,6 +5140,8 @@ void app_reset_settings(App *app)
     unlink(path);
     snprintf(path, sizeof(path), "%s/library.tsv", taiji_config_dir());
     unlink(path);
+    snprintf(path, sizeof(path), "%s/library.db", taiji_config_dir());
+    unlink(path);
     snprintf(path, sizeof(path), "%s/apps.tsv", taiji_config_dir());
     unlink(path);
     snprintf(path, sizeof(path), "%s/shares.tsv", taiji_config_dir());
@@ -4960,6 +5187,7 @@ void app_reset_settings(App *app)
     app_apply_gamepad_config(app);
     audio_set_enabled(app->config.sound);
     audio_set_volume(app->config.volume);
+    present_set_reduce_motion(app->config.reduce_motion);
     app_apply_system_scale(app);
     backend_set_refresh_limit(&app->backend, app->config.refresh_hz);
     backend_set_render_scale(&app->backend, app->config.render_scale);
@@ -4992,15 +5220,34 @@ void app_reset_settings(App *app)
 
 static void app_cycle_refresh(App *app, int dir)
 {
-    static const int vals[] = {0, 60, 120};
+    if (g_refresh_modes_n == 0) app_refresh_modes_load(app);
+    int vals[APP_REFRESH_MODES_MAX + 1];
+    int n = app_refresh_options(vals, APP_REFRESH_MODES_MAX + 1);
     int idx = 0;
-    for (int i = 0; i < 3; i++)
+    for (int i = 1; i < n; i++)
         if (vals[i] == app->config.refresh_hz) idx = i;
-    idx = (idx + dir + 3) % 3;
+    idx = (idx + dir + n) % n;
     app->config.refresh_hz = vals[idx];
     app_save_settings(app);
     backend_set_refresh_limit(&app->backend, app->config.refresh_hz);
-    app_rebuild(app);
+    if (app->screen == SCREEN_SETTINGS) ui_update_settings(app);
+    else app_rebuild(app);
+}
+
+static void app_toggle_ntp(App *app)
+{
+    bool ntp = false;
+    char err[160] = "";
+    if (!system_ntp_get(&ntp)) {
+        ui_toast(app, "系统不支持时间同步");
+        return;
+    }
+    if (system_ntp_set(!ntp, err, sizeof(err))) {
+        ui_toast(app, !ntp ? "自动时间同步已开启" : "自动时间同步已关闭");
+        if (app->screen == SCREEN_SETTINGS) ui_update_settings(app);
+    } else {
+        ui_toast(app, err[0] ? err : "修改自动时间同步失败");
+    }
 }
 
 void app_settings_activate(App *app, int row)
@@ -5009,21 +5256,38 @@ void app_settings_activate(App *app, int row)
     char t[256], v[512];
     if (!app_settings_row_info(app, row, t, sizeof(t), v, sizeof(v), &kind)) return;
     if (app->settings_cat == 0) {
-        if (row == 4) app_open_rom_dir_picker(app);
-        else if (row == 5) {
+        if (row == 0) app_open_rom_dir_picker(app);
+        else if (row == 1) {
             app->modal = MODAL_ROOTS;
             app->roots_focus = 0;
             ui_build_modal(app);
-        } else if (row == 6) app_rescan(app);
-        else if (row == 7) {
+        } else if (row == 2) app_open_media_dir_picker(app);
+        else if (row == 3) {
+            if (!app->config.media_dir || !app->config.media_dir[0])
+                ui_toast(app, "媒体库为空");
+            else
+                app_open_confirm(app, CONFIRM_CLEAR_MEDIA, 0, "清空媒体库？",
+                                 "仅清理数据库中的媒体目录记录与封面关联，不会修改或删除任何游戏、封面等实际文件。");
+        }
+        else if (row == 4) {
+            app_open_confirm(app, CONFIRM_PRUNE_LIBRARY, 0, "清空游戏库数据？",
+                             "将清空已导入的游戏库数据库内容并回到未导入状态。仅清理数据库记录，不会修改或删除任何游戏、封面等实际文件。");
+        }
+        else if (row == 5) app_rescan(app);
+        else if (row == 6) {
             app->config.scan_on_start = !app->config.scan_on_start;
             app_save_settings(app);
-            app_rebuild(app);
-        } else if (row == 0 || row == 2 || row == 3) {
-            /* Statistics rows jump to the library they describe. */
+            ui_update_settings(app);
+        } else if (row == 7) {
             if (app->library.game_count > 0) app_goto_screen(app, SCREEN_GAMES);
             else ui_toast(app, "游戏库还是空的");
-        } else if (row == 1) {
+        } else if (row == 9) {
+            if (app->library.game_count > 0) app_goto_screen(app, SCREEN_FAVORITES);
+            else ui_toast(app, "游戏库还是空的");
+        } else if (row == 10) {
+            if (app->library.game_count > 0) app_goto_screen(app, SCREEN_RECENT);
+            else ui_toast(app, "游戏库还是空的");
+        } else if (row == 8) {
             app->settings_cat = 1;
             app->settings_row = 0;
             app->settings_page = 0;
@@ -5064,25 +5328,27 @@ void app_settings_activate(App *app, int row)
         return;
     }
     if (app->settings_cat == 2) {
-        if (row == 0) { app_cycle_refresh(app, 1); return; }
-        if (row == 1) { app_cycle_render_scale(app, 1); return; }
-        if (row == 2) {
-            app_open_choice(app, CHOICE_RENDERER, "GPU 渲染后端（重启后生效）");
-            return;
+        if (row == 0) app_open_choice(app, CHOICE_THEME, "选择主题");
+        else if (row == 1) app_open_choice(app, CHOICE_UI_SCALE, "界面缩放");
+        else if (row == 2) app_open_choice(app, CHOICE_APP_SCALE, "第三方应用缩放");
+        else if (row == 3) app_open_choice(app, CHOICE_LAYOUT, "选择布局");
+        else if (row == 4) app_cycle_refresh(app, 1);
+        else if (row == 5) app_open_choice(app, CHOICE_COLUMNS, "游戏网格列数");
+        else if (row == 6) { app->config.show_cover_panel = !app->config.show_cover_panel; app_save_settings(app); ui_update_settings(app); }
+        else if (row == 7) { app->config.sound = !app->config.sound; app_save_settings(app); ui_update_settings(app); }
+        else if (row == 8) {
+            int v = app->config.volume + 10;
+            if (v > 100) v = 0;
+            app->config.volume = v;
+            audio_set_volume(v);
+            app_save_settings(app);
+            ui_update_settings(app);
         }
-        row -= 3;
-        if (row == 0) app_open_choice(app, CHOICE_UI_SCALE, "界面缩放");
-        else if (row == 1) app_open_choice(app, CHOICE_THEME, "选择主题");
-        else if (row == 2) app_open_choice(app, CHOICE_LAYOUT, "选择布局");
-        else if (row == 3) app_open_choice(app, CHOICE_COLUMNS, "游戏网格列数");
-        else if (row == 4) { app->config.show_cover_panel = !app->config.show_cover_panel; app_save_settings(app); app_rebuild(app); }
-        else if (row == 5) { app->config.reduce_motion = !app->config.reduce_motion; app_save_settings(app); app_rebuild(app); }
-        else if (row == 6) { app->config.sound = !app->config.sound; app_save_settings(app); app_rebuild(app); }
-        else if (row == 7) { app->config.volume = (app->config.volume + 10) % 110; audio_set_volume(app->config.volume); app_save_settings(app); app_rebuild(app); }
-        else if (row == 8) { backend_toggle_fullscreen(&app->backend); app_rebuild(app); }
-        else if (row == 9) { app->config.low_power = !app->config.low_power; app_save_settings(app); app_rebuild(app); }
-        else if (row == 10 || row == 11) {
-            bool dark = row == 10;
+        else if (row == 9) { app->config.reduce_motion = !app->config.reduce_motion; app_save_settings(app); ui_update_settings(app); }
+        else if (row == 10) { backend_toggle_fullscreen(&app->backend); ui_update_settings(app); }
+        else if (row == 11) app_cycle_render_scale(app, 1);
+        else if (row == 12 || row == 13) {
+            bool dark = row == 12;
             int minutes = dark ? app->config.auto_dark_min : app->config.auto_light_min;
             char cur[16] = "";
             if (minutes >= 0)
@@ -5091,28 +5357,21 @@ void app_settings_activate(App *app, int row)
                           dark ? "自动深色时间" : "自动浅色时间", cur,
                           "输入 HH:MM，例如 20:00；留空恢复默认 19:00 / 07:00。");
         }
+        else if (row == 14) { app->config.low_power = !app->config.low_power; app_save_settings(app); ui_update_settings(app); }
+        else if (row == 15) app_open_choice(app, CHOICE_RENDERER, "GPU 渲染后端（重启后生效）");
         return;
     }
     if (app->settings_cat == 5) {
         if (row == 0) {
-            app_update_check_start(app);
+            app_open_choice(app, CHOICE_LANGUAGE, "选择语言");
         } else if (row == 1) {
             app_open_choice(app, CHOICE_TIMEZONE, "时区");
         } else if (row == 2) {
             app_oobe_date_open(app);
         } else if (row == 3) {
-            bool ntp = false;
-            char err[160] = "";
-            if (!system_ntp_get(&ntp)) {
-                ui_toast(app, "系统不支持时间同步");
-            } else if (system_ntp_set(!ntp, err, sizeof(err))) {
-                ui_toast(app, !ntp ? "自动时间同步已开启" : "自动时间同步已关闭");
-                app_rebuild(app);
-            } else {
-                ui_toast(app, err[0] ? err : "修改自动时间同步失败");
-            }
+            app_toggle_ntp(app);
         } else if (row == 4) {
-            app_open_choice(app, CHOICE_LANGUAGE, "选择语言");
+            app_update_check_start(app);
         } else if (row == 5) {
             app->settings_about = true;
             app->settings_license = false;
@@ -5135,21 +5394,20 @@ void app_settings_activate(App *app, int row)
         return;
     }
     if (app->settings_cat == 4) {
-        if (row == 0) app->config.app_mode = (app->config.app_mode + 1) % 3;
-        else if (row == 1) app->config.max_paused_apps = app->config.max_paused_apps % 6 + 1;
-        else if (row == 2) app->config.low_power = !app->config.low_power;
-        else if (row == 3) { app_goto_screen(app, SCREEN_APPS); return; }
-        else if (row == 6) { app->modal = MODAL_GAMEPAD; ui_build_modal(app); return; }
-        else if (row == 4 || row == 5) {
+        if (row == 0) { app_goto_screen(app, SCREEN_APPS); return; }
+        else if (row == 1) {
+            app_desktop_scan_start(app, true);
+            ui_toast(app, "正在扫描桌面应用...");
+            return;
+        }
+        else if (row == 2) { app->config.app_mode = (app->config.app_mode + 1) % 3; app_save_settings(app); ui_update_settings(app); return; }
+        else if (row == 3) { app->config.max_paused_apps = app->config.max_paused_apps % 6 + 1; app_save_settings(app); ui_update_settings(app); return; }
+        else if (row == 4) { app->config.low_power = !app->config.low_power; app_save_settings(app); ui_update_settings(app); return; }
+        else if (row == 5) { app->modal = MODAL_GAMEPAD; ui_build_modal(app); return; }
+        else if (row == 6 || row == 7 || row == 8) {
             char line[300];
             snprintf(line, sizeof(line), "%s：%s", t, v);
             ui_toast(app, line);
-            return;
-        }
-        else if (row == 7) { app_goto_screen(app, SCREEN_APPS); return; }
-        else if (row == 8) {
-            app_desktop_scan_start(app, true);
-            ui_toast(app, "正在扫描桌面应用...");
             return;
         }
         app_save_settings(app);
@@ -5157,27 +5415,63 @@ void app_settings_activate(App *app, int row)
         return;
     }
     if (app->settings_cat == 3) {
-        if (row == 0) {
+        if (row == 0) { app->config.swap_ab = !app->config.swap_ab; app_save_settings(app); ui_update_settings(app); }
+        else if (row == 1) { app->config.swap_xy = !app->config.swap_xy; app_save_settings(app); ui_update_settings(app); }
+        else if (row == 2) { app->config.swap_ps = !app->config.swap_ps; app_save_settings(app); ui_update_settings(app); }
+        else if (row == 3 || row == 4) {
             app->modal = MODAL_GAMEPAD;
             ui_build_modal(app);
-        } else if (row == 1) { app->config.swap_ab = !app->config.swap_ab; app_save_settings(app); app_rebuild(app); }
-        else if (row == 2) { app->config.swap_xy = !app->config.swap_xy; app_save_settings(app); app_rebuild(app); }
-        else if (row == 3) { app->config.swap_ps = !app->config.swap_ps; app_save_settings(app); app_rebuild(app); }
-        else if (row == 4) {
+        } else if (row == 5) {
             app->config.custom_mapping = false;
             app->config.map_confirm = app->config.map_cancel = -1;
             app->config.map_menu1 = app->config.map_menu2 = -1;
             app->config.swap_ab = app->config.swap_xy = false;
             app->config.swap_ps = false;
             app_save_settings(app);
-            app_rebuild(app);
+            ui_update_settings(app);
             ui_toast(app, "已恢复默认按键");
-        } else if (row == 5) {
-            app->modal = MODAL_GAMEPAD;
-            ui_build_modal(app);
         }
         return;
     }
+}
+
+static void app_cycle_entry_scale(AppEntry *a, int dir)
+{
+    if (!a) return;
+    int steps[16];
+    int sn = app_ui_scale_values(steps, 16, 200);
+    int avail[17];
+    int n = 0;
+    avail[n++] = 0;
+    for (int i = sn - 1; i >= 0; i--) avail[n++] = steps[i];
+    int idx = 0;
+    if (a->scale >= 100) {
+        for (int i = 1; i < n; i++) {
+            if (avail[i] == a->scale) { idx = i; break; }
+        }
+    }
+    idx = (idx + dir + n) % n;
+    a->scale = avail[idx];
+}
+
+static void app_cycle_app_scale(App *app, int dir)
+{
+    int steps[16];
+    int sn = app_ui_scale_values(steps, 16, 200);
+    int avail[17];
+    int n = 0;
+    avail[n++] = 0;
+    for (int i = sn - 1; i >= 0; i--) avail[n++] = steps[i];
+    int idx = 0;
+    if (app->config.app_scale >= 100) {
+        for (int i = 1; i < n; i++) {
+            if (avail[i] == app->config.app_scale) { idx = i; break; }
+        }
+    }
+    idx = (idx + dir + n) % n;
+    app->config.app_scale = avail[idx];
+    app_save_settings(app);
+    app_apply_system_scale(app);
 }
 
 void app_settings_adjust(App *app, int row, int dir)
@@ -5185,29 +5479,56 @@ void app_settings_adjust(App *app, int row, int dir)
     int kind = 0;
     char t[256], v[512];
     if (!app_settings_row_info(app, row, t, sizeof(t), v, sizeof(v), &kind)) return;
-    if (app->settings_cat == 2) {
-        if (row == 0) { app_cycle_refresh(app, dir); return; }
-        if (row == 1) { app_cycle_render_scale(app, dir); return; }
-        row -= 3;
-    }
-    if (app->settings_cat == 5 && row == 4) {
+    if (app->settings_cat == 5 && row == 0) {
         app_set_language(app, app->config.language == 1 ? 0 : 1);
         return;
     }
+    if (app->settings_cat == 5 && row == 3) {
+        app_toggle_ntp(app);
+        return;
+    }
+    if (app->settings_cat == 2) {
+        if (row == 4) { app_cycle_refresh(app, dir); return; }
+        if (row == 11) { app_cycle_render_scale(app, dir); return; }
+        if (row == 2) {
+            app_cycle_app_scale(app, dir);
+            app_rebuild(app);
+            return;
+        }
+    }
     if (kind == 2) {
-        if (app->settings_cat == 2 && row == 4) app->config.show_cover_panel = !app->config.show_cover_panel;
-        else if (app->settings_cat == 2 && row == 5) app->config.reduce_motion = !app->config.reduce_motion;
-        else if (app->settings_cat == 2 && row == 6) app->config.sound = !app->config.sound;
-        else if (app->settings_cat == 2 && row == 8) { backend_toggle_fullscreen(&app->backend); app_rebuild(app); return; }
-        else if (app->settings_cat == 2 && row == 9) { app->config.low_power = !app->config.low_power; app_save_settings(app); app_rebuild(app); return; }
-        else if (app->settings_cat == 3 && row == 1) app->config.swap_ab = !app->config.swap_ab;
-        else if (app->settings_cat == 3 && row == 2) app->config.swap_xy = !app->config.swap_xy;
-        else if (app->settings_cat == 3 && row == 3) app->config.swap_ps = !app->config.swap_ps;
+        if (app->settings_cat == 0 && row == 6)
+            app->config.scan_on_start = !app->config.scan_on_start;
+        else if (app->settings_cat == 2 && row == 6)
+            app->config.show_cover_panel = !app->config.show_cover_panel;
+        else if (app->settings_cat == 2 && row == 7)
+            app->config.sound = !app->config.sound;
+        else if (app->settings_cat == 2 && row == 9)
+            app->config.reduce_motion = !app->config.reduce_motion;
+        else if (app->settings_cat == 2 && row == 10) {
+            backend_toggle_fullscreen(&app->backend);
+            app_rebuild(app);
+            return;
+        }
+        else if (app->settings_cat == 2 && row == 14) {
+            app->config.low_power = !app->config.low_power;
+            app_save_settings(app);
+            app_rebuild(app);
+            return;
+        }
+        else if (app->settings_cat == 3 && row == 0)
+            app->config.swap_ab = !app->config.swap_ab;
+        else if (app->settings_cat == 3 && row == 1)
+            app->config.swap_xy = !app->config.swap_xy;
+        else if (app->settings_cat == 3 && row == 2)
+            app->config.swap_ps = !app->config.swap_ps;
+        else if (app->settings_cat == 4 && row == 4)
+            app->config.low_power = !app->config.low_power;
         app_save_settings(app);
         app_rebuild(app);
         return;
     }
-    if (app->settings_cat == 2 && row == 7) {
+    if (app->settings_cat == 2 && row == 8) {
         app->config.volume += dir * 5;
         if (app->config.volume < 0) app->config.volume = 0;
         if (app->config.volume > 100) app->config.volume = 100;
@@ -5216,7 +5537,7 @@ void app_settings_adjust(App *app, int row, int dir)
         app_rebuild(app);
         return;
     }
-    if (app->settings_cat == 2 && row == 0) {
+    if (app->settings_cat == 2 && row == 1) {
         /* Auto first, then descending so Right from Auto increases (or keeps)
          * the effective size instead of jumping to the smallest value. */
         int steps[16];
@@ -5244,7 +5565,7 @@ void app_settings_adjust(App *app, int row, int dir)
         app_rebuild(app);
         return;
     }
-    if (app->settings_cat == 2 && row == 2) {
+    if (app->settings_cat == 2 && row == 3) {
         int n = theme_layout_count() + 1;
         int idx = 0;
         if (app->config.layout_name[0]) {
@@ -5264,7 +5585,7 @@ void app_settings_adjust(App *app, int row, int dir)
         app_rebuild(app);
         return;
     }
-    if (app->settings_cat == 2 && row == 3) {
+    if (app->settings_cat == 2 && row == 5) {
         int vals[] = {0, 4, 5, 6, 7, 8};
         int idx = 0;
         for (int i = 0; i < 6; i++) if (vals[i] == app->grid_columns) idx = i;
@@ -5275,18 +5596,18 @@ void app_settings_adjust(App *app, int row, int dir)
         app_rebuild(app);
         return;
     }
-    if (app->settings_cat == 4 && (row == 0 || row == 1 || row == 2)) {
-        if (row == 0) app->config.app_mode = (app->config.app_mode + dir + 3) % 3;
-        else if (row == 1) {
+    if (app->settings_cat == 4 && (row == 2 || row == 3)) {
+        if (row == 2) app->config.app_mode = (app->config.app_mode + dir + 3) % 3;
+        else {
             app->config.max_paused_apps += dir;
             if (app->config.max_paused_apps < 1) app->config.max_paused_apps = 6;
             if (app->config.max_paused_apps > 6) app->config.max_paused_apps = 1;
-        } else app->config.low_power = !app->config.low_power;
+        }
         app_save_settings(app);
         app_rebuild(app);
         return;
     }
-    if (app->settings_cat == 2 && row == 1) {
+    if (app->settings_cat == 2 && row == 0) {
         int n = theme_builtin_count() + 1;
         int idx = app->config.theme_auto ? 0 : app->config.theme + 1;
         idx = (idx + dir + n) % n;
@@ -5303,9 +5624,57 @@ void app_settings_adjust(App *app, int row, int dir)
 
 /* ── Menu ─────────────────────────────────────────────────────────────────── */
 
+static Game *menu_game_selected(App *app)
+{
+    if (!app || !app->menu_game_id[0]) return NULL;
+    return library_find_game(&app->library, app->menu_game_id);
+}
+
+static void app_open_game_menu(App *app, Game *game)
+{
+    if (!app) return;
+    if (!game) { ui_toast(app, "没有可操作的游戏"); return; }
+    snprintf(app->menu_game_id, sizeof(app->menu_game_id), "%s", game->id);
+    app->modal = MODAL_MENU;
+    app->menu_focus = 0;
+    ui_build_modal(app);
+}
+
+static void app_open_tool_menu(App *app)
+{
+    if (!app) return;
+    app->menu_game_id[0] = '\0';
+    app->modal = MODAL_MENU;
+    app->menu_focus = 0;
+    ui_build_modal(app);
+}
+
+static Game *app_home_game_at_focus(App *app)
+{
+    if (!app) return NULL;
+    if (app->desk_home)
+        return ui_glass_home_section_game(app, app->home_section, app->home_focus);
+    return ui_glass_home_visible_game(app, app->home_focus);
+}
+
 void app_menu_labels(App *app, const char **labels, MenuAction *actions, int *count)
 {
     int n = 0;
+    if (app->menu_game_id[0]) {
+        Game *g = menu_game_selected(app);
+        if (g) {
+            labels[n] = "开始游戏"; actions[n++] = MENU_GAME_LAUNCH;
+            labels[n] = "调整模拟器核心…"; actions[n++] = MENU_GAME_CORE;
+            labels[n] = g->fixed ? "取消固定到首页" : "固定到首页";
+            actions[n++] = MENU_FIX;
+            labels[n] = g->favorite ? "取消收藏" : "收藏";
+            actions[n++] = MENU_GAME_FAVORITE;
+            labels[n] = "编辑启动命令…"; actions[n++] = MENU_GAME_COMMAND;
+            *count = n;
+            return;
+        }
+        app->menu_game_id[0] = '\0';
+    }
     if (app->screen == SCREEN_HOME) {
         labels[n] = "搜索游戏"; actions[n++] = MENU_SEARCH;
         labels[n] = "立即扫描游戏库"; actions[n++] = MENU_SCAN;
@@ -5317,8 +5686,11 @@ void app_menu_labels(App *app, const char **labels, MenuAction *actions, int *co
         labels[n] = "操作帮助"; actions[n++] = MENU_HELP;
         labels[n] = "退出应用"; actions[n++] = MENU_QUIT;
     } else if (app->screen == SCREEN_GAMES || app->screen == SCREEN_FAVORITES || app->screen == SCREEN_RECENT) {
+        Game *sel = app_selected_game(app);
         labels[n] = "搜索游戏"; actions[n++] = MENU_SEARCH;
         labels[n] = "立即扫描游戏库"; actions[n++] = MENU_SCAN;
+        labels[n] = sel && sel->fixed ? "取消固定到首页" : "固定到首页";
+        actions[n++] = MENU_FIX;
         labels[n] = "排序"; actions[n++] = MENU_SORT;
         labels[n] = "筛选"; actions[n++] = MENU_FILTER;
         labels[n] = "切换主题"; actions[n++] = MENU_THEME;
@@ -5329,6 +5701,7 @@ void app_menu_labels(App *app, const char **labels, MenuAction *actions, int *co
     } else if (app->screen == SCREEN_APPS) {
         labels[n] = "添加应用"; actions[n++] = MENU_ADD_APP;
         labels[n] = "扫描桌面应用"; actions[n++] = MENU_IMPORT_DESKTOP;
+        labels[n] = "第三方应用缩放（全局）"; actions[n++] = MENU_APP_SCALE;
         labels[n] = "切换主题"; actions[n++] = MENU_THEME;
         labels[n] = "文件管理器"; actions[n++] = MENU_FILES;
         labels[n] = "操作帮助"; actions[n++] = MENU_HELP;
@@ -5385,9 +5758,36 @@ void app_menu_labels(App *app, const char **labels, MenuAction *actions, int *co
 
 void app_run_menu_action(App *app, MenuAction action)
 {
+    Game *game = menu_game_selected(app);
     app_close_modal(app);
     if (action >= MENU_FILE_NEW && action <= MENU_FILE_PROPERTIES) {
         app_files_menu_action(app, action);
+        return;
+    }
+    if (action == MENU_GAME_LAUNCH) {
+        if (game) app_launch_game(app, game);
+        return;
+    }
+    if (action == MENU_GAME_CORE) {
+        if (game) app_open_core_picker(app, game->platform_id, false, NULL);
+        return;
+    }
+    if (action == MENU_GAME_FAVORITE) {
+        if (game) app_toggle_favorite(app, game);
+        return;
+    }
+    if (action == MENU_GAME_COMMAND) {
+        if (game) app_open_text(app, TEXT_GAME_COMMAND, 0, "游戏启动命令",
+                                game->command,
+                                "留空则使用平台默认命令。%ROM% 表示游戏路径。");
+        return;
+    }
+    if (action == MENU_GAME_DETAIL) {
+        if (game) {
+            snprintf(app->selected_game_id, sizeof(app->selected_game_id), "%s", game->id);
+            app->modal = MODAL_DETAIL;
+            ui_build_modal(app);
+        }
         return;
     }
     if (action == MENU_SEARCH) {
@@ -5398,9 +5798,14 @@ void app_run_menu_action(App *app, MenuAction action)
         ui_build_modal(app);
     } else if (action == MENU_SCAN) app_rescan(app);
     else if (action == MENU_ADD_ROOT) app_open_rom_dir_picker(app);
+    else if (action == MENU_FIX) {
+        Game *g = game ? game : app_selected_game(app);
+        if (g) app_toggle_fixed(app, g);
+    }
     else if (action == MENU_SORT) app_open_choice(app, CHOICE_SORT, "排序方式");
     else if (action == MENU_FILTER) app_open_choice(app, CHOICE_FILTER, "筛选游戏");
     else if (action == MENU_THEME) app_open_choice(app, CHOICE_THEME, "选择主题");
+    else if (action == MENU_APP_SCALE) app_open_choice(app, CHOICE_APP_SCALE, "第三方应用缩放（全局）");
     else if (action == MENU_SETTINGS) {
         if (app->screen == SCREEN_SETTINGS) app_goto_screen(app, SCREEN_HOME);
         else app_goto_screen(app, SCREEN_SETTINGS);
@@ -5527,6 +5932,8 @@ static void app_desktop_scan_poll(App *app)
     int updated = app->desktop_updated;
     int removed = app->desktop_removed;
     if (!added && !updated && !removed) {
+        if (app->desktop_scan_notify)
+            ui_toast(app, "没有发现新的桌面应用");
         app->desktop_recheck_at = lv_tick_get() + 3000;
         return;
     }
@@ -5563,12 +5970,42 @@ static void app_scan_poll(App *app)
     app->scan_done = false;
     bool background = app->scan_background;
     app->scan_background = false;
+    /* The scan runs into a fresh library, so merge user state from the
+     * currently visible library before replacing it.  Without this every
+     * rescan (including importing a media library) wiped favourites,
+     * play counts and per-game launch overrides. */
+    for (int i = 0; i < app->scan_result.game_count; i++) {
+        Game *ng = &app->scan_result.games[i];
+        for (int j = 0; j < app->library.game_count; j++) {
+            Game *og = &app->library.games[j];
+            if (!og->rom_path || !ng->rom_path ||
+                strcmp(og->rom_path, ng->rom_path) != 0) continue;
+            ng->favorite = og->favorite;
+            ng->fixed = og->fixed;
+            if (ng->cover_aspect <= 0.0f && og->cover_aspect > 0.0f &&
+                ng->cover_path && og->cover_path &&
+                strcmp(ng->cover_path, og->cover_path) == 0)
+                ng->cover_aspect = og->cover_aspect;
+            ng->hidden = og->hidden;
+            ng->last_played = og->last_played;
+            ng->play_count = og->play_count;
+            ng->play_seconds = og->play_seconds;
+            free(ng->command);
+            ng->command = xstrdup(og->command ? og->command : "");
+            break;
+        }
+    }
     library_free(&app->library);
     app->library = app->scan_result;
     memset(&app->scan_result, 0, sizeof(app->scan_result));
+    library_save_cache(&app->library);
+    ui_glass_home_invalidate();
     if (app->modal == MODAL_SCAN) {
         app->modal = MODAL_NONE;
         ui_close_modal_visual(app);
+        /* The scan sheet is drawn by the taiji-dialog layer; closing the
+         * in-app model alone left the compositor dialog up forever. */
+        dialog_overlay_send("hide");
     }
     clamp_after_scan(app);
     ui_invalidate_all();
@@ -5639,6 +6076,19 @@ static void finish_text(App *app)
         app_save_settings(app);
         app_close_modal(app);
         ui_toast(app, "目录已添加，正在扫描...");
+        app_rescan(app);
+    } else if (app->text_purpose == TEXT_MEDIA_DIR) {
+        char *abs = path_absolute(app->input_buf);
+        if (!dir_exists(abs)) {
+            ui_toast(app, "目录不存在，请检查路径");
+            free(abs);
+            return;
+        }
+        free(app->config.media_dir);
+        app->config.media_dir = abs;
+        app_save_settings(app);
+        app_close_modal(app);
+        ui_toast(app, "媒体库已导入，正在刷新封面...");
         app_rescan(app);
     } else if (app->text_purpose == TEXT_FILE_NAME) {
         app_files_text_done(app);
@@ -5799,15 +6249,46 @@ static void run_confirm(App *app)
         app_rescan(app);
         return;
     }
+    if (app->confirm_purpose == CONFIRM_CLEAR_MEDIA) {
+        app_close_modal(app);
+        char *old_dir = app->config.media_dir ? xstrdup(app->config.media_dir) : NULL;
+        if (app->config.media_dir) {
+            free(app->config.media_dir);
+            app->config.media_dir = xstrdup("");
+        }
+        app_save_settings(app);
+        library_clear_media(&app->library, old_dir ? old_dir : "");
+        free(old_dir);
+        ui_glass_home_invalidate();
+        if (app->screen == SCREEN_SETTINGS) app_rebuild(app);
+        else app_rebuild(app);
+        ui_toast(app, "媒体库已清空（仅清理数据库记录）");
+        return;
+    }
+    if (app->confirm_purpose == CONFIRM_PRUNE_LIBRARY) {
+        app_close_modal(app);
+        library_clear_data(&app->library);
+        app->home_focus = 0;
+        app->game_focus = 0;
+        app->game_page = 0;
+        app->selected_game_id[0] = '\0';
+        ui_glass_home_invalidate();
+        clamp_after_scan(app);
+        app_rebuild(app);
+        ui_toast(app, "游戏库数据已清空（仅清理数据库记录）");
+        return;
+    }
     if (app->confirm_purpose == CONFIRM_EDITOR_DISCARD) {
         editor_leave(app);
         return;
     }
     if (app->confirm_purpose == CONFIRM_RERUN_OOBE) {
+        app_close_modal(app);
         oobe_start(app, true);
         return;
     }
     if (app->confirm_purpose == CONFIRM_RESET_TAIJI) {
+        app_close_modal(app);
         app_reset_settings(app);
         return;
     }
@@ -5845,6 +6326,7 @@ static void run_confirm(App *app)
             ? apps_find(&app->apps, app->pending_app_id) : NULL;
         app->pending_app_id[0] = '\0';
         app->pending_evict_id[0] = '\0';
+        dialog_overlay_send("hide");
         app->modal = MODAL_NONE;
         app->modal_closing = false;
         app->control_closing = false;
@@ -6144,58 +6626,6 @@ static void control_volume_pane_input(App *app, InputAction action)
     }
 }
 
-static lv_timer_t *g_control_refresh_timer;
-static App *g_control_refresh_app;
-
-static void control_refresh_timer_cb(lv_timer_t *t)
-{
-    g_control_refresh_timer = NULL;
-    lv_timer_delete(t);
-    App *app = g_control_refresh_app;
-    g_control_refresh_app = NULL;
-    if (app && app->modal == MODAL_CONTROL) ui_refresh_control_modal(app);
-}
-
-/* Coalesce a burst of row moves into one panel rebuild.  Holding UP/DOWN no
- * longer queues one full control-centre rebuild per repeat tick. */
-static void control_refresh_soon(App *app)
-{
-    g_control_refresh_app = app;
-    if (!g_control_refresh_timer)
-        g_control_refresh_timer =
-            lv_timer_create(control_refresh_timer_cb, 80, NULL);
-    else
-        lv_timer_reset(g_control_refresh_timer);
-    if (g_control_refresh_timer)
-        lv_timer_set_repeat_count(g_control_refresh_timer, 1);
-}
-
-static lv_timer_t *g_modal_refresh_timer;
-static App *g_modal_refresh_app;
-
-static void modal_refresh_timer_cb(lv_timer_t *t)
-{
-    g_modal_refresh_timer = NULL;
-    lv_timer_delete(t);
-    App *app = g_modal_refresh_app;
-    g_modal_refresh_app = NULL;
-    if (app && app->modal != MODAL_NONE) ui_refresh_modal(app);
-}
-
-/* A choice list rebuilds its whole panel; coalesce a held direction burst
- * into one rebuild when it stops instead of one per key repeat. */
-static void modal_refresh_soon(App *app)
-{
-    g_modal_refresh_app = app;
-    if (!g_modal_refresh_timer)
-        g_modal_refresh_timer =
-            lv_timer_create(modal_refresh_timer_cb, 90, NULL);
-    else
-        lv_timer_reset(g_modal_refresh_timer);
-    if (g_modal_refresh_timer)
-        lv_timer_set_repeat_count(g_modal_refresh_timer, 1);
-}
-
 static void modal_input(App *app, InputAction action, const char *text)
 {
     if (action == IN_FULLSCREEN) { backend_toggle_fullscreen(&app->backend); return; }
@@ -6288,6 +6718,7 @@ static void modal_input(App *app, InputAction action, const char *text)
             if (app->control_row == 2 && app->control_col == 1) {
                 bool has_cpu = app->perf.available;
                 bool has_gpu = app->gpu.available;
+                bool has_bright = system_brightness_available();
                 int ncpu = 0;
                 for (int i = 0; i < perf_cluster_count(&app->perf); i++) {
                     const PerfCluster *c = perf_cluster_at(&app->perf, i);
@@ -6299,12 +6730,14 @@ static void modal_input(App *app, InputAction action, const char *text)
                     if (app->power_row == 0 || app->power_row == 1)
                         at_left = app->control_focus <= 0;
                     else if (app->power_row == 2)
-                        at_left = app->fan.percent <= 5;
+                        at_left = system_brightness_get() <= 1;
                     else if (app->power_row == 3)
+                        at_left = app->fan.percent <= 5;
+                    else if (app->power_row == 4)
                         at_left = true;
-                    else if (app->power_row == 5)
+                    else if (app->power_row == 6)
                         at_left = true;
-                    else if (app->power_row == 4) {
+                    else if (app->power_row == 5) {
                         if (!app->power_adv_open || app->adv_focus < 0)
                             at_left = true;
                         else {
@@ -6337,10 +6770,10 @@ static void modal_input(App *app, InputAction action, const char *text)
                 }
                 if (action == IN_UP || action == IN_DOWN) {
                     int step = action == IN_DOWN ? 1 : -1;
-                    if (app->power_row == 4 && app->power_adv_open && adv_count > 0) {
+                    if (app->power_row == 5 && app->power_adv_open && adv_count > 0) {
                         if (app->adv_focus < 0) {
                             if (step > 0) app->adv_focus = 0;
-                            else app->power_row = 3;
+                            else app->power_row = 4;
                         } else {
                             app->adv_focus += step;
                             if (app->adv_focus < 0) app->adv_focus = -1;
@@ -6349,13 +6782,18 @@ static void modal_input(App *app, InputAction action, const char *text)
                     } else {
                         int next = app->power_row + step;
                         if (next < 0) next = 0;
-                        if (next > 5) next = 5;
-                        if (next == 1 && !has_gpu)
-                            next = step > 0 ? 2 : 0;
+                        if (next > 6) next = 6;
+                        if (step > 0) {
+                            if (next == 1 && !has_gpu) next = 2;
+                            if (next == 2 && !has_bright) next = 3;
+                        } else {
+                            if (next == 2 && !has_bright) next = has_gpu ? 1 : 0;
+                            if (next == 1 && !has_gpu) next = 0;
+                        }
                         app->power_row = next;
                         if (app->power_row == 0) app->power_module = 0;
                         if (app->power_row == 1) app->power_module = 1;
-                        if (app->power_row == 4 && app->power_adv_open)
+                        if (app->power_row == 5 && app->power_adv_open)
                             app->adv_focus = -1;
                     }
                     if (app->power_row == 0)
@@ -6391,6 +6829,13 @@ static void modal_input(App *app, InputAction action, const char *text)
                 }
                 if (app->power_row == 2) {
                     if (action == IN_LEFT || action == IN_RIGHT) {
+                        app_brightness_step(app, action == IN_RIGHT ? 5 : -5);
+                        ui_refresh_control_modal(app);
+                    }
+                    return;
+                }
+                if (app->power_row == 3) {
+                    if (action == IN_LEFT || action == IN_RIGHT) {
                         int pct = app->fan.percent + (action == IN_RIGHT ? 5 : -5);
                         if (pct < 5) pct = 5;
                         if (pct > 100) pct = 100;
@@ -6421,7 +6866,7 @@ static void modal_input(App *app, InputAction action, const char *text)
                     }
                     return;
                 }
-                if (app->power_row == 3) {
+                if (app->power_row == 4) {
                     if (action == IN_CONFIRM || action == IN_A) {
                         app->config.fan_persist = !app->config.fan_persist;
                         if (app->config.fan_persist) {
@@ -6433,7 +6878,7 @@ static void modal_input(App *app, InputAction action, const char *text)
                     }
                     return;
                 }
-                if (app->power_row == 4) {
+                if (app->power_row == 5) {
                     if (!app->power_adv_open) {
                         if (action == IN_CONFIRM || action == IN_A || action == IN_RIGHT) {
                             app->power_adv_open = true;
@@ -6515,7 +6960,7 @@ static void modal_input(App *app, InputAction action, const char *text)
                     }
                     return;
                 }
-                if (app->power_row == 5) {
+                if (app->power_row == 6) {
                     if (action == IN_CONFIRM || action == IN_A ||
                         action == IN_RIGHT) {
                         scx_control_open(app);
@@ -6566,8 +7011,7 @@ static void modal_input(App *app, InputAction action, const char *text)
                         app->control_focus++;
                     }
                 }
-                if (app->control_col == 0) control_refresh_soon(app);
-                else ui_refresh_control_modal(app);
+                ui_refresh_control_modal(app);
             }
             else if (action == IN_CONFIRM || action == IN_A) app_control_activate(app);
             else if (action == IN_X) {
@@ -6652,6 +7096,13 @@ static void modal_input(App *app, InputAction action, const char *text)
         } else if (app->choice_purpose == CHOICE_UI_SCALE) {
             int max = app_ui_scale_max(app);
             n = app_ui_scale_values(values, 16, max);
+        } else if (app->choice_purpose == CHOICE_APP_SCALE ||
+                   app->choice_purpose == CHOICE_APP_SCALE_ITEM) {
+            int steps[16];
+            int sn = app_ui_scale_values(steps, 16, 200);
+            values[0] = 0;
+            for (int i = 0; i < sn; i++) values[i + 1] = steps[i];
+            n = sn + 1;
         } else if (app->choice_purpose == CHOICE_CORE) {
             n = app->core_item_count;
             if (n < 1) n = 1;
@@ -6695,7 +7146,9 @@ static void modal_input(App *app, InputAction action, const char *text)
         if (action == IN_UP) { app->menu_focus = (app->menu_focus - 1 + n) % n; ui_refresh_modal(app); }
         else if (action == IN_DOWN) { app->menu_focus = (app->menu_focus + 1) % n; ui_refresh_modal(app); }
         else if (action == IN_CONFIRM) { if (app->menu_focus >= 0 && app->menu_focus < n) app_run_menu_action(app, acts[app->menu_focus]); }
-        else if (action == IN_CANCEL) app_close_modal(app);
+        else if (action == IN_CANCEL || action == IN_B ||
+                 action == IN_X || action == IN_START)
+            app_close_modal(app);
         return;
     }
     if (app->modal == MODAL_ROOTS) {
@@ -6723,6 +7176,7 @@ static void modal_input(App *app, InputAction action, const char *text)
         if (action == IN_CONFIRM) { if (g) app_launch_game(app, g); }
         else if (action == IN_CANCEL) app_close_modal(app);
         else if (action == IN_Y && g) app_toggle_favorite(app, g);
+        else if (action == IN_RT && g) { app_toggle_fixed(app, g); ui_build_modal(app); }
         else if (action == IN_X && g) {
             app_close_modal(app);
             app_open_text(app, TEXT_GAME_COMMAND, 0, "游戏启动命令", g->command,
@@ -6835,7 +7289,18 @@ static void dialog_cmd_open(void)
 
 static void dialog_cmd_dispatch(App *app, char *cmd)
 {
-    if (!app || !cmd || strncmp(cmd, "tap ", 4) != 0) return;
+    if (!app || !cmd) return;
+    if (strncmp(cmd, "cancel", 6) == 0) {
+        if (app->modal == MODAL_NONE || app->modal_closing) return;
+        app_input(app, IN_CANCEL, NULL);
+        return;
+    }
+    if (strncmp(cmd, "confirm", 7) == 0) {
+        if (app->modal == MODAL_NONE || app->modal_closing) return;
+        app_input(app, IN_CONFIRM, NULL);
+        return;
+    }
+    if (strncmp(cmd, "tap ", 4) != 0) return;
     if (app->modal == MODAL_NONE || app->modal_closing) return;
     int row = atoi(cmd + 4);
     if (row < 0) return;
@@ -7105,36 +7570,9 @@ static void preview_side_page(App *app, int index)
     g_last_input_ms = lv_tick_get();
 }
 
-/* Warm the page cache while the desktop is idle, one page per tick.  The
- * temporary build and the return to Home both run inside this callback, so no
- * frame shows the intermediate page and the first hover is instant. */
-static void prebuild_cb(lv_timer_t *t)
-{
-    App *app = lv_timer_get_user_data(t);
-    if (!app || app->oobe || app->modal != MODAL_NONE) return;
-    if (app->screen != SCREEN_HOME || app->desk_on_side || app->menu_bar_focus)
-        return;
-    if (lv_tick_get() - g_last_input_ms < 1600) return;
-    int sides = ui_glass_home_side_count();
-    for (int i = 1; i < sides; i++) {
-        int target = ui_glass_home_side_screen(i);
-        if (target < 0 || ui_page_cached(target)) continue;
-        int saved_side = app->desk_side;
-        int saved_focus = app->home_focus;
-        bool saved_home = app->desk_home;
-        g_side_preview_active = true;
-        app_goto_screen(app, (Screen)target);
-        app_goto_screen(app, SCREEN_HOME);
-        g_side_preview_active = false;
-        app->desk_side = saved_side;
-        app->home_focus = saved_focus;
-        app->desk_home = saved_home;
-        app->desk_on_side = false;
-        app->menu_bar_focus = false;
-        g_last_input_ms = lv_tick_get();
-        return;
-    }
-}
+/* Page prebuilding used to populate every side page while idle.  That kept
+ * several full widget trees and their icon/image caches resident; pages now
+ * build on demand and the page cache keeps only a few recent screens. */
 
 static void input_home(App *app, InputAction action)
 {
@@ -7202,7 +7640,7 @@ static void input_home(App *app, InputAction action)
             desk_refresh(app);
             return;
         }
-        if (action == IN_X) {
+        if (action == IN_Y) {
             app->modal = MODAL_SEARCH;
             app->search_buf[0] = '\0';
             app->search_focus = 0;
@@ -7210,49 +7648,80 @@ static void input_home(App *app, InputAction action)
             ui_build_modal(app);
             return;
         }
+        if (action == IN_X) {
+            Game *g = app_home_game_at_focus(app);
+            if (g) app_open_game_menu(app, g);
+            return;
+        }
+        if (action == IN_START) {
+            app_open_tool_menu(app);
+            return;
+        }
         return;
     }
 
     if (app->desk_home) {
-        int count = ui_glass_home_section_count(app, app->home_section);
+        int sec = app->home_section;
+        int count = ui_glass_home_section_count(app, sec);
+        int fixed_count = ui_glass_home_section_count(app, 0);
+        int all_count = ui_glass_home_section_count(app, 1);
+        int cols = ui_glass_home_section_cols(app, sec);
+        if (cols < 1) cols = 1;
         int f = app->home_focus;
         if (action == IN_LEFT) {
-            if (f > 0) {
-                app->home_focus = f - 1;
-                audio_play(SND_NAV);
-                desk_refresh(app);
-            } else {
+            if (cols > 0 && (f % cols) == 0) {
+                /* Leftmost column on any row returns to the sidebar, not only
+                 * row 1 (row 2+ used to wrap to the previous row's last card). */
                 app->desk_on_side = true;
                 app->desk_side = 0;
                 audio_play(SND_BACK);
                 desk_refresh(app);
+            } else if (f > 0) {
+                app->home_focus = f - 1;
+                audio_play(SND_NAV);
+                if (!ui_glass_home_focus_refresh(app)) desk_refresh(app);
             }
         } else if (action == IN_RIGHT) {
             if (f + 1 < count) {
                 app->home_focus = f + 1;
                 audio_play(SND_NAV);
-                desk_refresh(app);
-            } else if (count == 0 && total <= 0) {
+                if (!ui_glass_home_focus_refresh(app)) desk_refresh(app);
+            } else if (count == 0 && all_count <= 0) {
                 app->desk_on_side = true;
                 app->desk_side = 0;
                 audio_play(SND_NAV);
                 desk_refresh(app);
             }
-        } else if (action == IN_UP || action == IN_DOWN) {
-            int other = app->home_section ? 0 : 1;
-            int other_count = ui_glass_home_section_count(app, other);
-            if (other_count > 0) {
-                app->home_section = other;
-                app->home_focus = 0;
+        } else if (action == IN_UP) {
+            if (sec == 1) {
+                if (f >= cols) {
+                    app->home_focus = f - cols;
+                    audio_play(SND_NAV);
+                    if (!ui_glass_home_focus_refresh(app)) desk_refresh(app);
+                } else if (fixed_count > 0) {
+                    app->home_section = 0;
+                    int nf = f < fixed_count ? f : fixed_count - 1;
+                    app->home_focus = nf;
+                    audio_play(SND_NAV);
+                    if (!ui_glass_home_focus_refresh(app)) desk_refresh(app);
+                }
+            } else if (fixed_count > 0 && sec == 0) {
+                /* Already on the top row. */
+            }
+        } else if (action == IN_DOWN) {
+            if (sec == 0) {
+                if (all_count > 0) {
+                    app->home_section = 1;
+                    int nf = f % cols;
+                    if (nf >= all_count) nf = all_count - 1;
+                    app->home_focus = nf;
+                    audio_play(SND_NAV);
+                    if (!ui_glass_home_focus_refresh(app)) desk_refresh(app);
+                }
+            } else if (f + cols < count) {
+                app->home_focus = f + cols;
                 audio_play(SND_NAV);
-                desk_refresh(app);
-            } else if (count == 0 && other_count == 0) {
-                /* Empty library: directions must still move the focus frame
-                 * into the main menu instead of feeling dead. */
-                app->desk_on_side = true;
-                app->desk_side = 0;
-                audio_play(SND_NAV);
-                desk_refresh(app);
+                if (!ui_glass_home_focus_refresh(app)) desk_refresh(app);
             }
         } else if (action == IN_CONFIRM || action == IN_A) {
             Game *g = ui_glass_home_section_game(app, app->home_section,
@@ -7263,16 +7732,17 @@ static void input_home(App *app, InputAction action)
             app->desk_side = 0;
             audio_play(SND_BACK);
             desk_refresh(app);
-        } else if (action == IN_X) {
+        } else if (action == IN_Y) {
             app->modal = MODAL_SEARCH;
             app->search_buf[0] = '\0';
             app->search_focus = 0;
             ui_set_input_active(true);
             ui_build_modal(app);
-        } else if (action == IN_START || action == IN_Y) {
-            app->modal = MODAL_MENU;
-            app->menu_focus = 0;
-            ui_build_modal(app);
+        } else if (action == IN_X) {
+            Game *g = app_home_game_at_focus(app);
+            if (g) app_open_game_menu(app, g);
+        } else if (action == IN_START) {
+            app_open_tool_menu(app);
         } else if (action == IN_SELECT) {
             app->modal = MODAL_HELP;
             ui_build_modal(app);
@@ -7290,16 +7760,17 @@ static void input_home(App *app, InputAction action)
             app->desk_side = 0;
             audio_play(SND_NAV);
             desk_refresh(app);
-        } else if (action == IN_X) {
+        } else if (action == IN_Y) {
             app->modal = MODAL_SEARCH;
             app->search_buf[0] = '\0';
             app->search_focus = 0;
             ui_set_input_active(true);
             ui_build_modal(app);
-        } else if (action == IN_START || action == IN_Y) {
-            app->modal = MODAL_MENU;
-            app->menu_focus = 0;
-            ui_build_modal(app);
+        } else if (action == IN_X) {
+            Game *g = app_home_game_at_focus(app);
+            if (g) app_open_game_menu(app, g);
+        } else if (action == IN_START) {
+            app_open_tool_menu(app);
         } else if (action == IN_SELECT) {
             app->modal = MODAL_HELP;
             ui_build_modal(app);
@@ -7334,17 +7805,19 @@ static void input_home(App *app, InputAction action)
         audio_play(SND_BACK);
         desk_refresh(app);
         return;
-    } else if (action == IN_X) {
+    } else if (action == IN_Y) {
         app->modal = MODAL_SEARCH;
         app->search_buf[0] = '\0';
         app->search_focus = 0;
         ui_set_input_active(true);
         ui_build_modal(app);
         return;
-    } else if (action == IN_START || action == IN_Y) {
-        app->modal = MODAL_MENU;
-        app->menu_focus = 0;
-        ui_build_modal(app);
+    } else if (action == IN_X) {
+        Game *g = ui_glass_home_visible_game(app, f);
+        if (g) app_open_game_menu(app, g);
+        return;
+    } else if (action == IN_START) {
+        app_open_tool_menu(app);
         return;
     } else if (action == IN_SELECT) {
         app->modal = MODAL_HELP;
@@ -7426,10 +7899,11 @@ static void input_games(App *app, InputAction action)
     } else if (action == IN_Y) {
         Game *g = app_selected_game(app);
         if (g) app_toggle_favorite(app, g);
+    } else if (action == IN_RT) {
+        Game *g = app_selected_game(app);
+        if (g) app_toggle_fixed(app, g);
     } else if (action == IN_START) {
-        app->modal = MODAL_MENU;
-        app->menu_focus = 0;
-        ui_build_modal(app);
+        app_open_tool_menu(app);
     } else if (action == IN_SELECT) {
         app->modal = MODAL_HELP;
         ui_build_modal(app);
@@ -7602,9 +8076,7 @@ static void input_apps(App *app, InputAction action)
         app_goto_screen(app, SCREEN_HOME);
         return;
     } else if (action == IN_START) {
-        app->modal = MODAL_MENU;
-        app->menu_focus = 0;
-        ui_build_modal(app);
+        app_open_tool_menu(app);
         return;
     } else if (action == IN_SELECT) {
         app->modal = MODAL_HELP;
@@ -7640,7 +8112,7 @@ static void modal_app_input(App *app, InputAction action)
         return;
     }
     if (action == IN_DOWN) {
-        if (app->app_edit_row < 10) app->app_edit_row++;
+        if (app->app_edit_row < 11) app->app_edit_row++;
         audio_play(SND_NAV);
         ui_update_modal_app(app);
         return;
@@ -7683,7 +8155,10 @@ static void modal_app_input(App *app, InputAction action)
                 apps_save(&app->apps);
                 ui_update_modal_app(app);
                 break;
-            case 10: app_open_confirm(app, CONFIRM_DELETE_APP, app->app_edit_index,
+            case 10:
+                app_open_choice(app, CHOICE_APP_SCALE_ITEM, "第三方应用缩放");
+                break;
+            case 11: app_open_confirm(app, CONFIRM_DELETE_APP, app->app_edit_index,
                                       "删除这个应用？", a->name); break;
         }
         return;
@@ -7709,6 +8184,13 @@ static void modal_app_input(App *app, InputAction action)
         else if (app->app_edit_row == 9) {
             a->terminal = (a->terminal + d + 3) % 3;
             a->terminal_custom = true;
+        }
+        else if (app->app_edit_row == 10) {
+            app_cycle_entry_scale(a, d);
+            apps_save(&app->apps);
+            audio_play(SND_NAV);
+            ui_update_modal_app(app);
+            return;
         }
         apps_save(&app->apps);
         audio_play(SND_NAV);
@@ -7783,9 +8265,7 @@ static void input_settings(App *app, InputAction action)
             app->desk_side = ui_screen_side_index(SCREEN_SETTINGS);
             audio_play(SND_BACK);
         } else if (action == IN_Y || action == IN_START) {
-            app->modal = MODAL_MENU;
-            app->menu_focus = 0;
-            ui_build_modal(app);
+            app_open_tool_menu(app);
         } else if (action == IN_LB) switch_tab(app, -1);
         else if (action == IN_RB) switch_tab(app, 1);
         return;
@@ -7817,9 +8297,7 @@ static void input_settings(App *app, InputAction action)
         ui_update_settings(app);
         audio_play(SND_BACK);
     } else if (action == IN_START || action == IN_Y) {
-        app->modal = MODAL_MENU;
-        app->menu_focus = 0;
-        ui_build_modal(app);
+        app_open_tool_menu(app);
     } else if (action == IN_LB) switch_tab(app, -1);
     else if (action == IN_RB) switch_tab(app, 1);
 }
@@ -8197,6 +8675,14 @@ void app_input(App *app, InputAction action, const char *text)
             return;
         }
     }
+    /* The Files page keeps R2/ZR as its refresh shortcut (matching the
+     * toolbar hint); the global control-centre shortcut applies elsewhere. */
+    if (action == IN_RT && app->screen == SCREEN_FILES &&
+        app->modal == MODAL_NONE && !app->oobe &&
+        !app->files_mtp_panel && app->files_panel == FILES_PANEL_LIST) {
+        input_files(app, action);
+        return;
+    }
     /* R2 opens the control centre from every page.  If the control modal is
      * stuck while its overlay is gone (a close path missed it), R2 recovers
      * the app first so the shortcut never becomes dead. */
@@ -8549,6 +9035,10 @@ void app_run(App *app)
         }
     }
     backend_set_pre_present(&app->backend, app_pre_present, app);
+    app_refresh_modes_load(app);
+    if (app->config.refresh_hz > 0 &&
+        !app_refresh_mode_supported(app->config.refresh_hz))
+        app->config.refresh_hz = 0;
 
     system_status_poll(&app->sys);
     system_volume_poll(&app->sysvol);
@@ -8608,6 +9098,7 @@ void app_run(App *app)
     audio_init();
     audio_set_enabled(app->config.sound);
     audio_set_volume(app->config.volume);
+    present_set_reduce_motion(app->config.reduce_motion);
     app_apply_system_scale(app);
     app_apply_gamepad_config(app);
     app_update_pad_labels(app);
@@ -8694,7 +9185,7 @@ void app_run(App *app)
     if (getenv("TGD_TEST_CYCLE"))
         lv_timer_create(tgd_cycle_cb, 3000, app);
     if (!getenv("TAIJI_NO_PREBUILD"))
-        lv_timer_create(prebuild_cb, 700, app);
+        (void)0; /* prebuild disabled for memory */
     if (app->exit_code == 0) app->backend.running = true;
     const char *shot_path = getenv("TAIJI_SCREENSHOT");
     uint32_t shot_start = lv_tick_get();
@@ -8744,6 +9235,30 @@ void app_run(App *app)
             app->backend.mouse_down = false;
             if (!app_control_point_inside_panel(app, px, py))
                 app_close_modal(app);
+        }
+        /* Prioritize key input: finish the frame for the just-handled input
+         * before background scans/polls and before the regular frame path. */
+        bool early_presented = false;
+        if (g_input_fresh) {
+            g_input_fresh = false;
+            bool ov_active_now = g_control_overlay_active &&
+                                 app->modal == MODAL_CONTROL &&
+                                 !app->modal_closing;
+            bool power_layer_now = app->modal == MODAL_POWER &&
+                                   !app->modal_closing;
+            if (!app->ui_suspended && !ov_active_now && !power_layer_now) {
+                ui_modal_render_tick(app);
+                lv_timer_handler();
+                if (!app->ui_suspended) {
+                    lv_refr_now(NULL);
+                    ui_tick(app);
+                    if (!app->ui_suspended) {
+                        lv_refr_now(NULL);
+                        backend_present(&app->backend);
+                        early_presented = true;
+                    }
+                }
+            }
         }
         {
             static long cmd_off;
@@ -8900,6 +9415,20 @@ void app_run(App *app)
                         app_control_overlay_update(app);
                     ui_update_status(app);
                 }
+                static bool last_wifi_scanning, last_bt_scanning;
+                bool wifi_scanning = network_wifi_scanning();
+                bool bt_scanning = bluetooth_scanning();
+                if (app->modal == MODAL_CONTROL && !app->modal_closing &&
+                    app->control_view == STATUS_WIFI &&
+                    (wifi_scanning != last_wifi_scanning ||
+                     bt_scanning != last_bt_scanning)) {
+                    if (g_control_overlay_active)
+                        app_control_overlay_update(app);
+                    else
+                        ui_refresh_control_modal(app);
+                }
+                last_wifi_scanning = wifi_scanning;
+                last_bt_scanning = bt_scanning;
                 if (app->modal == MODAL_CONTROL && !app->modal_closing &&
                     app->control_view == STATUS_WIFI &&
                     app->control_radio == 1) {
@@ -9066,7 +9595,8 @@ void app_run(App *app)
                 }
             }
         }
-        if (lv_tick_get() - last_volume_poll > 2000) {
+        if (lv_tick_get() - last_volume_poll > 2000 &&
+            !input_recent(250)) {
             last_volume_poll = lv_tick_get();
             system_volume_poll(&app->sysvol);
             ui_update_status(app);
@@ -9117,7 +9647,8 @@ void app_run(App *app)
                 }
             }
         }
-        if (lv_tick_get() - last_status_poll > 10000) {
+        if (lv_tick_get() - last_status_poll > 10000 &&
+            !input_recent(250)) {
             last_status_poll = lv_tick_get();
             system_status_poll(&app->sys);
             network_wifi_radio(&app->wifi.enabled, &app->wifi.available);
@@ -9396,7 +9927,17 @@ void app_run(App *app)
              * out.  Input is still handled above and the overlay keeps its
              * own 60 fps layer. */
             usleep(8000);
-        } else if (!app->ui_suspended) {
+        } else if (!app->ui_suspended && !early_presented) {
+            bool power_layer_up = app->modal == MODAL_POWER &&
+                                  !app->modal_closing;
+            if (power_layer_up) {
+                /* The power menu is a full-screen compositor glass layer.
+                 * Re-presenting the hidden page every frame made the
+                 * compositor recapture and re-render the whole backdrop on
+                 * every tick, which delayed D-pad feedback.  Keep the page
+                 * idle; the layer renders its own immediate frames. */
+                usleep(8000);
+            } else {
             ui_modal_render_tick(app);
             lv_timer_handler();
             /* Selecting a task completes the zoom animation during the timer
@@ -9444,6 +9985,7 @@ void app_run(App *app)
                 overview_write_ack("overview_home_ready");
             }
                 }
+            }
             }
         }
         const char *delay_env = getenv("TAIJI_SCREENSHOT_DELAY");

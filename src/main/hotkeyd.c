@@ -6,6 +6,7 @@
  * Home as BTN_MODE or KEY_HOME. Both are handled.
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
@@ -50,11 +51,23 @@
 #ifndef KEY_RECORD
 #define KEY_RECORD 0x1a7
 #endif
+#ifndef BTN_SOUTH
+#define BTN_SOUTH 0x130
+#endif
 #ifndef BTN_EAST
 #define BTN_EAST 0x131
 #endif
 #ifndef BTN_TR2
 #define BTN_TR2 0x139
+#endif
+#ifndef KEY_VOLUMEDOWN
+#define KEY_VOLUMEDOWN 114
+#endif
+#ifndef KEY_VOLUMEUP
+#define KEY_VOLUMEUP 115
+#endif
+#ifndef KEY_VOLUMEMUTE
+#define KEY_VOLUMEMUTE 113
 #endif
 #define BRIGHTNESS_STEP 10
 #define SHOT_LONG_MS 600
@@ -153,6 +166,9 @@ static bool device_roles(int fd, const char *name, bool *is_pad,
     if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybit)), keybit) < 0) return false;
     (void)ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absbit)), absbit);
 
+    bool volume_keys = bit_is_set(keybit, KEY_VOLUMEUP) ||
+                       bit_is_set(keybit, KEY_VOLUMEDOWN) ||
+                       bit_is_set(keybit, KEY_VOLUMEMUTE);
     bool pad = bit_is_set(keybit, BTN_MODE) ||
                bit_is_set(keybit, KEY_HOME) ||
                bit_is_set(keybit, KEY_POWER) ||
@@ -161,7 +177,8 @@ static bool device_roles(int fd, const char *name, bool *is_pad,
                bit_is_set(keybit, KEY_SYSRQ) ||
                bit_is_set(keybit, KEY_RECORD) ||
                bit_is_set(keybit, KEY_CAMERA) ||
-               bit_is_set(absbit, ABS_HAT0Y);
+               bit_is_set(absbit, ABS_HAT0Y) ||
+               volume_keys;
     bool touchpad = false;
     if (name && (strcasestr(name, "touchpad") || strcasestr(name, "trackpad")))
         touchpad = true;
@@ -570,6 +587,51 @@ static void share_watchdog(void)
     }
 }
 
+/* Volume keys are owned by the Taiji overlay: forward them to the main app
+ * so it adjusts system volume and shows the themed OSD even while another
+ * application (e.g. RetroArch) has focus.  SIGUSR1=volume up, SIGUSR2=down,
+ * SIGHUP=mute (handled by on_volume_signal in app.c). */
+static pid_t find_taiji_pid(void)
+{
+    DIR *dir = opendir("/proc");
+    if (!dir) return -1;
+    pid_t found = -1;
+    struct dirent *de;
+    while ((de = readdir(dir)) != NULL) {
+        if (de->d_name[0] < '1' || de->d_name[0] > '9') continue;
+        char path[64], comm[32] = {0};
+        snprintf(path, sizeof(path), "/proc/%s/comm", de->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        if (!fgets(comm, sizeof(comm), f)) { fclose(f); continue; }
+        fclose(f);
+        char *nl = strchr(comm, '\n');
+        if (nl) *nl = 0;
+        if (strcmp(comm, "taiji") == 0) {
+            pid_t pid = (pid_t)atoi(de->d_name);
+            if (pid > 1) { found = pid; break; }
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
+static void trigger_volume_key(int code)
+{
+    int sig = 0;
+    const char *name = "";
+    if (code == KEY_VOLUMEUP) { sig = SIGUSR1; name = "volume up"; }
+    else if (code == KEY_VOLUMEDOWN) { sig = SIGUSR2; name = "volume down"; }
+    else if (code == KEY_VOLUMEMUTE) { sig = SIGHUP; name = "volume mute"; }
+    else return;
+    pid_t pid = find_taiji_pid();
+    if (pid > 0 && kill(pid, sig) == 0) {
+        fprintf(stderr, "[taiji-hotkeyd] %s -> taiji pid=%d\n", name, (int)pid);
+    } else {
+        fprintf(stderr, "[taiji-hotkeyd] %s (taiji not running)\n", name);
+    }
+}
+
 static void handle_event(const struct input_event *ev, const Device *d)
 {
     if (g_share_held && (d->is_pad || d->has_dpad))
@@ -588,6 +650,14 @@ static void handle_event(const struct input_event *ev, const Device *d)
         return;
     }
     if (ev->type != EV_KEY) return;
+
+    /* Hardware volume keys are global hotkeys: route them to Taiji even when
+     * a fullscreen app owns keyboard focus. */
+    if (ev->code == KEY_VOLUMEUP || ev->code == KEY_VOLUMEDOWN ||
+        ev->code == KEY_VOLUMEMUTE) {
+        if (ev->value == 1) trigger_volume_key(ev->code);
+        return;
+    }
 
     /* Switch Pro Capture, Xbox Share, or PS touchpad click.  The latter may be
      * on a separate evdev node, so grab the paired gamepad device instead. */
@@ -662,9 +732,15 @@ static void handle_event(const struct input_event *ev, const Device *d)
         return;
     }
 
-    /* B closes the screenshot OSD.  The event is only observed (the pad is not
-     * grabbed), so the foreground application still receives it. */
-    if (ev->code == BTN_EAST && ev->value == 1) {
+    /* B / Circle closes the screenshot OSD.  The event is only observed (the
+     * pad is not grabbed), so the foreground application still receives it.
+     * On Nintendo pads evdev BTN_SOUTH is the printed B; on Xbox/PS it is
+     * BTN_EAST. */
+    bool switch_pad = d->name[0] &&
+        (strcasestr(d->name, "switch") || strcasestr(d->name, "nintendo") ||
+         strcasestr(d->name, "joy-con") || strcasestr(d->name, "joycon"));
+    int osd_back_code = switch_pad ? BTN_SOUTH : BTN_EAST;
+    if (ev->code == osd_back_code && ev->value == 1) {
         dismiss_osd();
         return;
     }

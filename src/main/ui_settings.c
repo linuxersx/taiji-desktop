@@ -18,11 +18,24 @@ typedef struct { App *app; int index; } SetClickCtx;
  * licence row is row 5.  Restore the correct row on the next normal build. */
 static bool s_license_was_open;
 
+/* Settings list scroll retention: selecting/toggling an option used to call
+ * app_rebuild(), which recreated the list at y=0 and then scrolled the active
+ * row into view — the page visibly jumped ("bounced") and lost the user's
+ * position.  Remember the rows viewport offset per category and restore it
+ * after every rebuild. */
+static lv_obj_t *g_set_rows_list;
+static int g_set_rows_scroll_y;
+static int g_set_rows_cat = -1;
+
 static void free_ctx(lv_event_t *e) { free(lv_event_get_user_data(e)); }
 
 static void scroll_settled(lv_event_t *e)
 {
     lv_obj_t *obj = lv_event_get_target(e);
+    if (obj == g_set_rows_list) {
+        int y = (int)lv_obj_get_scroll_y(obj);
+        if (y >= 0) g_set_rows_scroll_y = y;
+    }
     lv_obj_invalidate(obj);
     backdrop_live_invalidate();
     if (lv_event_get_code(e) == LV_EVENT_SCROLL_END) {
@@ -60,7 +73,7 @@ static void row_clicked(lv_event_t *e)
     /* The volume row must wrap 100 -> 0.  app_settings_activate used a
      * modulo of 110 there and could store 105 %, which is out of range and
      * made the next step jump to 5 %. */
-    if (app->settings_cat == 2 && ctx->index == 10) {
+    if (app->settings_cat == 2 && ctx->index == 8) {
         int v = app->config.volume + 10;
         if (v > 100) v = 0;
         app->config.volume = v;
@@ -534,6 +547,11 @@ void ui_build_settings(App *app)
         lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(list, scroll_settled, LV_EVENT_SCROLL, NULL);
         lv_obj_add_event_cb(list, scroll_settled, LV_EVENT_SCROLL_END, NULL);
+        g_set_rows_list = list;
+        if (app->settings_cat != g_set_rows_cat) {
+            g_set_rows_cat = app->settings_cat;
+            g_set_rows_scroll_y = 0;
+        }
 
         int list_w_full = L->settings_panel_w - inner * 2;
         int rw = list_w_full - panel_gutter;
@@ -570,12 +588,15 @@ void ui_build_settings(App *app)
         /* No bottom fade on the settings list: the dark strip read as a
          * black bar under the last row.  The list still scrolls. */
         lv_obj_update_layout(list);
+        if (g_set_rows_scroll_y > 0)
+            lv_obj_scroll_to_y(list, g_set_rows_scroll_y, LV_ANIM_OFF);
         if (total > 0 && app->settings_row >= 0 &&
             app->settings_row < app->ui.settings_row_count) {
-            ui_scroll_into_view(app->ui.settings_rows[app->settings_row], true);
+            ui_scroll_into_view(app->ui.settings_rows[app->settings_row], false);
             lv_obj_invalidate(list);
             lv_obj_invalidate(lv_screen_active());
         }
+        g_set_rows_scroll_y = (int)lv_obj_get_scroll_y(list);
     }
 
     if (!g_embedded_page) {
@@ -667,13 +688,45 @@ void ui_update_settings(App *app)
     for (int i = 0; i < app->ui.settings_row_count; i++) {
         bool sel = !app->settings_on_rail && app->settings_row == i;
         lv_obj_t *row = app->ui.settings_rows[i];
+        if (!row) continue;
         lv_obj_set_style_bg_opa(row, 0, 0);
-        lv_obj_set_style_border_width(row, sel ? 3 : 0, 0);
-        lv_obj_set_style_border_side(row, LV_BORDER_SIDE_LEFT, 0);
-        lv_obj_set_style_border_color(row, lv_color_hex(PAL.accent), 0);
-        lv_obj_set_style_border_opa(row, sel ? 255 : 0, 0);
+        /* Selection is shown by the rainbow focus ring only; the old 3 px
+         * accent bar on the left edge moved with the row and read as a
+         * stray blue vertical line. */
+        lv_obj_set_style_border_width(row, 0, 0);
+        lv_obj_set_style_border_opa(row, 0, 0);
+        /* Refresh title/value text in place so toggles and cycles show their
+         * new state without tearing down and re-creating the whole page. */
+        char title[256] = {0}, value[512] = {0};
+        int kind = 0;
+        if (app_settings_row_info(app, i, title, sizeof(title),
+                                  value, sizeof(value), &kind)) {
+            char right[600];
+            const char *tail = kind == 1 ? ">" : "";
+            if (value[0])
+                snprintf(right, sizeof(right), "%s  %s", tr(value), tail);
+            else
+                snprintf(right, sizeof(right), "%s", tail);
+            int seen = 0;
+            uint32_t nch = lv_obj_get_child_count(row);
+            for (uint32_t k = 0; k < nch; k++) {
+                lv_obj_t *ch = lv_obj_get_child(row, (int32_t)k);
+                if (!ch || !lv_obj_check_type(ch, &lv_label_class)) continue;
+                if (seen == 0) {
+                    lv_label_set_text(ch, tr(title));
+                } else if (seen == 1) {
+                    lv_label_set_text(ch, right);
+                    lv_obj_set_style_text_color(ch,
+                        lv_color_hex(kind == 3 ? PAL.accent2 : PAL.text2), 0);
+                    break;
+                }
+                seen++;
+            }
+        }
         ui_set_focus_ring(row, sel, ui_focus_accent(app->settings_cat * 100 + i));
-        if (sel) ui_scroll_into_view(row, true);
+        if (sel) ui_scroll_into_view(row, false);
     }
+    if (g_set_rows_list && lv_obj_is_valid(g_set_rows_list))
+        g_set_rows_scroll_y = (int)lv_obj_get_scroll_y(g_set_rows_list);
     lv_obj_invalidate(lv_screen_active());
 }

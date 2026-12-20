@@ -152,6 +152,35 @@ static void mask_poly(Mask *m, const float *pts, int n, float width, bool close)
                   width);
 }
 
+static void mask_fill_poly(Mask *m, const float *pts, int n)
+{
+    if (n < 3) return;
+    float minx = pts[0], maxx = pts[0], miny = pts[1], maxy = pts[1];
+    for (int i = 1; i < n; ++i) {
+        float x = pts[i * 2], y = pts[i * 2 + 1];
+        if (x < minx) minx = x;
+        if (x > maxx) maxx = x;
+        if (y < miny) miny = y;
+        if (y > maxy) maxy = y;
+    }
+    int bx0 = (int)floorf(minx) - 1, bx1 = (int)ceilf(maxx) + 1;
+    int by0 = (int)floorf(miny) - 1, by1 = (int)ceilf(maxy) + 1;
+    for (int py = by0; py <= by1; ++py) {
+        for (int px = bx0; px <= bx1; ++px) {
+            float x = (float)px + 0.5f, y = (float)py + 0.5f;
+            bool inside = false;
+            for (int i = 0, j = n - 1; i < n; j = i++) {
+                float xi = pts[i * 2], yi = pts[i * 2 + 1];
+                float xj = pts[j * 2], yj = pts[j * 2 + 1];
+                if (((yi > y) != (yj > y)) &&
+                    (x < (xj - xi) * (y - yi) / (yj - yi) + xi))
+                    inside = !inside;
+            }
+            if (inside) mask_put(m, px, py, 255);
+        }
+    }
+}
+
 static void mask_disc(Mask *m, float cx, float cy, float r)
 {
     int bx0 = (int)floorf(cx - r - 1.0f);
@@ -329,6 +358,16 @@ static void icon_draw(Mask *m, int id, float k)
             }
             break;
         }
+        case ICON_LOCK: {
+            mask_arc(m, K(12.0f), K(10.8f), K(4.2f), 3.14159f, 6.28318f,
+                     w * 1.15f);
+            mask_line(m, K(7.8f), K(10.8f), K(7.8f), K(13.0f), w * 1.15f);
+            mask_line(m, K(16.2f), K(10.8f), K(16.2f), K(13.0f), w * 1.15f);
+            mask_roundrect(m, K(5.2f), K(12.2f), K(13.6f), K(9.2f), K(2.2f),
+                           w * 1.05f);
+            mask_disc(m, K(12.0f), K(16.5f), K(1.5f));
+            break;
+        }
         case ICON_SEARCH: {
             mask_ring(m, K(10.6f), K(10.6f), K(5.4f), w * 1.05f);
             mask_line(m, K(14.8f), K(14.8f), K(20.2f), K(20.2f), w * 1.15f);
@@ -342,10 +381,11 @@ static void icon_draw(Mask *m, int id, float k)
             break;
         }
         case ICON_BATTERY: {
+            /* Outline + terminal only; the inner charge bar is drawn as a
+             * separate live widget so it reflects the current percentage. */
             mask_roundrect(m, K(2.4f), K(8.0f), K(16.0f), K(9.0f), K(2.4f),
                            w * 0.9f);
             mask_fill_roundrect(m, K(19.2f), K(10.6f), K(2.4f), K(3.8f), K(1.0f));
-            mask_fill_roundrect(m, K(4.8f), K(10.4f), K(7.4f), K(4.2f), K(1.0f));
             break;
         }
         case ICON_BLUETOOTH: {
@@ -370,6 +410,20 @@ static void icon_draw(Mask *m, int id, float k)
             mask_poly(m, body, 6, w, true);
             mask_arc(m, K(13.0f), K(12.0f), K(4.2f), -0.95f, 0.95f, w);
             mask_arc(m, K(13.0f), K(12.0f), K(7.6f), -0.95f, 0.95f, w);
+            break;
+        }
+        case ICON_BOLT: {
+            /* Charging bolt centred over the battery body in the same
+             * 24x24 design space as ICON_BATTERY. */
+            float bolt[] = {
+                K(12.9f), K(4.4f),
+                K(6.7f), K(13.1f),
+                K(10.1f), K(13.1f),
+                K(8.4f), K(20.6f),
+                K(15.0f), K(10.7f),
+                K(11.6f), K(10.7f),
+            };
+            mask_fill_poly(m, bolt, 6);
             break;
         }
         default: break;

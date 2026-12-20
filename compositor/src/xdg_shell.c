@@ -18,6 +18,16 @@ struct taiji_popup {
 	struct wl_listener destroy;
 };
 
+static bool keeps_client_chrome(const char *app_id) {
+	if (app_id == NULL) {
+		return false;
+	}
+	return strcmp(app_id, "chromium") == 0 ||
+		strcmp(app_id, "chromium-browser") == 0 ||
+		strcmp(app_id, "google-chrome") == 0 ||
+		strcmp(app_id, "chrome") == 0;
+}
+
 static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	struct taiji_view *view = wl_container_of(listener, view, map);
 	struct taiji_server *server = view->server;
@@ -52,8 +62,14 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 		/* The kernel is a kiosk: an app launched from the library owns the
 		 * whole panel.  Clients that never ask for fullscreen used to open as
 		 * a small floating window, which left the desktop visible around
-		 * them. */
-		taiji_view_set_fullscreen(view, true);
+		 * them.  Chromium drops its tab strip / address bar / menu button
+		 * when it receives the xdg fullscreen state, so fill the output
+		 * without marking the client fullscreen. */
+		if (keeps_client_chrome(app_id)) {
+			taiji_view_set_fill_output(view, true);
+		} else {
+			taiji_view_set_fullscreen(view, true);
+		}
 	}
 	if (view->workspace == server->active_workspace) {
 		taiji_focus_view(view);

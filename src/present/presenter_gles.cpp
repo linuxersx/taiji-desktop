@@ -521,7 +521,12 @@ public:
 
     const char* name() const override { return name_.c_str(); }
     BackendApi api() const override { return BackendApi::OpenGLES30; }
-    bool focus_animating() const override { return focus_anim_; }
+    bool focus_animating() const override { return focus_anim_ && !reduce_motion_; }
+    void set_reduce_motion(bool on) override
+    {
+        reduce_motion_ = on;
+        if (on) focus_anim_ = false;
+    }
     bool resize(int w, int h) override { w_ = w; h_ = h; return true; }
 
     void begin_frame() override {}
@@ -740,7 +745,18 @@ public:
         focus_target_[2] = (float)w; focus_target_[3] = (float)h;
         focus_target_r_ = (float)radius;
         focus_target_on_ = on && w > 4 && h > 4;
-        if (!focus_target_on_) focus_anim_ = false;
+        if (!focus_target_on_) {
+            focus_anim_ = false;
+            focus_on_ = false;
+            return;
+        }
+        if (reduce_motion_) {
+            for (int i = 0; i < 4; i++) focus_[i] = focus_target_[i];
+            focus_r_ = focus_target_r_;
+            focus_on_ = true;
+            focus_anim_ = false;
+            return;
+        }
         if (focus_target_on_ &&
             (focus_target_[0] != focus_from_target_[0] ||
              focus_target_[1] != focus_from_target_[1] ||
@@ -942,6 +958,11 @@ public:
             if (!focus_target_on_) {
                 focus_on_ = false;
                 focus_anim_ = false;
+            } else if (reduce_motion_) {
+                for (int i = 0; i < 4; i++) focus_[i] = focus_target_[i];
+                focus_r_ = focus_target_r_;
+                focus_anim_ = false;
+                focus_on_ = true;
             } else {
                 if (focus_anim_) {
                     float t = (float)(now_ms - focus_anim_ms_) / 170.0f;
@@ -992,7 +1013,8 @@ public:
             glUniform1f(glGetUniformLocation(prog_, "u_focus_r"), focus_r_);
             double now = (double)SDL_GetTicks() / 1000.0;
             glUniform1f(glGetUniformLocation(prog_, "u_phase"),
-                        (float)(now * 0.35 - (long)(now * 0.35)));
+                        reduce_motion_ ? 0.0f
+                            : (float)(now * 0.35 - (long)(now * 0.35)));
             glBindVertexArray(vao_);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             glBindVertexArray(0);
@@ -1107,6 +1129,7 @@ private:
     float focus_from_target_r_ = 8.0f;
     uint32_t focus_anim_ms_ = 0;
     bool focus_anim_ = false;
+    bool reduce_motion_ = false;
     float focus_target_r_ = 8.0f;
     GLuint zoom_prog_ = 0, zoom_tex_ = 0;
     GLint zoom_loc_img_ = -1, zoom_loc_sz_ = -1, zoom_loc_radius_ = -1,

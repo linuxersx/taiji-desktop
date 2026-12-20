@@ -236,6 +236,14 @@ void network_wifi_scan_async(bool rescan)
     pthread_mutex_unlock(&g_scan_mutex);
 }
 
+bool network_wifi_scanning(void)
+{
+    pthread_mutex_lock(&g_scan_mutex);
+    bool running = g_scan_running;
+    pthread_mutex_unlock(&g_scan_mutex);
+    return running;
+}
+
 bool network_wifi_scan_take(WifiState *state)
 {
     if (!state) return false;

@@ -18,6 +18,8 @@ enum {
     ICON_BLUETOOTH,
     ICON_SLASH,
     ICON_SPEAKER,
+    ICON_BOLT,
+    ICON_LOCK,
     ICON_COUNT
 };
 

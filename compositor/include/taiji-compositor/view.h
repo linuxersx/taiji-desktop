@@ -21,6 +21,10 @@ struct taiji_view {
 	bool workspace_assigned;
 	bool mapped;
 	bool fullscreen;
+	/* Fill the whole output without telling the client it is fullscreen.
+	 * Desktop browsers (Chromium) drop their own toolbar/menu when the
+	 * compositor sets the xdg fullscreen state, so size them instead. */
+	bool fill_output;
 	int32_t saved_x, saved_y;
 	uint32_t saved_width, saved_height;
 	pid_t pid;
@@ -50,6 +54,7 @@ void taiji_view_begin_interactive(struct taiji_view *view,
 	enum taiji_cursor_mode mode, uint32_t edges);
 void taiji_view_apply_geometry(struct taiji_view *view);
 void taiji_view_set_fullscreen(struct taiji_view *view, bool fullscreen);
+void taiji_view_set_fill_output(struct taiji_view *view, bool fill);
 void taiji_view_assign_workspace(struct taiji_view *view);
 
 #endif

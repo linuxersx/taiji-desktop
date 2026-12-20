@@ -35,9 +35,30 @@ fi
 . "$SELF_DIR/taiji-task-lib" 2>/dev/null || . /usr/libexec/taiji/taiji-task-lib
 SCALE_HELPER="${TAIJI_SCALE_HELPER:-$SELF_DIR/taiji-scale}"
 [ -x "$SCALE_HELPER" ] || SCALE_HELPER="/usr/libexec/taiji/taiji-scale"
+CONFIG_DIR="${TAIJI_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/taiji}"
+
+# Per-app scale override from apps.tsv (field 16, 100..200); empty = use the
+# global third-party app scale written to $STATE_DIR/app_scale.
+APP_SCALE_PCT=""
+if [ -f "$CONFIG_DIR/apps.tsv" ]; then
+    APP_SCALE_PCT="$(awk -F '\t' -v id="$ID" '$1 == id { print $16; exit }' "$CONFIG_DIR/apps.tsv" 2>/dev/null | tr -d ' \r\n')"
+fi
+case "$APP_SCALE_PCT" in
+    100|125|150|175|200) ;;
+    *) APP_SCALE_PCT="" ;;
+esac
+APP_SCALE_FACTOR=""
+APP_GDK_SCALE=1
+APP_GDK_DPI=1.00
+if [ -n "$APP_SCALE_PCT" ]; then
+    APP_SCALE_FACTOR="$(awk -v p="$APP_SCALE_PCT" 'BEGIN { printf "%.2f", p / 100.0 }')"
+    APP_GDK_SCALE=$(( (APP_SCALE_PCT + 50) / 100 ))
+    [ "$APP_GDK_SCALE" -lt 1 ] && APP_GDK_SCALE=1
+    APP_GDK_DPI="$(awk -v f="$APP_SCALE_FACTOR" -v g="$APP_GDK_SCALE" 'BEGIN { printf "%.2f", f / g }')"
+fi
 
 rm -f "$STATE_DIR/last_exit" "$STATE_DIR/last_exit_name" "$STATE_DIR/last_exit_time" 2>/dev/null || true
-LOG_DIR="${TAIJI_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/taiji}/logs"
+LOG_DIR="$CONFIG_DIR/logs"
 mkdir -p "$STATE_DIR" "$TASKS_DIR" "$LOG_DIR" 2>/dev/null || true
 chmod 700 "$STATE_DIR" "$TASKS_DIR" 2>/dev/null || true
 LOG_FILE="$LOG_DIR/$ID.log"
@@ -128,8 +149,15 @@ fi
 
 switch_ws "$WS"
 SCALE_APPLIED=0
-if [ -x "$SCALE_HELPER" ] && "$SCALE_HELPER" app >/dev/null 2>&1; then
-    SCALE_APPLIED=1
+if [ -x "$SCALE_HELPER" ]; then
+    if [ -n "$APP_SCALE_FACTOR" ]; then
+        "$SCALE_HELPER" app "$APP_SCALE_FACTOR" >/dev/null 2>&1 && SCALE_APPLIED=1
+    else
+        "$SCALE_HELPER" app >/dev/null 2>&1 && SCALE_APPLIED=1
+    fi
+fi
+if [ -n "$APP_SCALE_FACTOR" ]; then
+    export TAIJI_APP_SCALE="$APP_SCALE_FACTOR"
 fi
 if [ "$SCALE_APPLIED" = "1" ] && [ "${TAIJI_SESSION_MODE:-}" != "x11" ]; then
     # The compositor is scaling this app; keep toolkit scaling neutral.
@@ -137,9 +165,24 @@ if [ "$SCALE_APPLIED" = "1" ] && [ "${TAIJI_SESSION_MODE:-}" != "x11" ]; then
     export QT_AUTO_SCREEN_SCALE_FACTOR=0
     export GDK_SCALE=1
     export GDK_DPI_SCALE=1.00
-elif [ "${TAIJI_SESSION_MODE:-}" != "x11" ] && [ -f "$STATE_DIR/toolkit_scale" ]; then
-    # No compositor scale available: fall back to toolkit scaling.
-    . "$STATE_DIR/toolkit_scale"
+elif [ "${TAIJI_SESSION_MODE:-}" != "x11" ]; then
+    if [ -n "$APP_SCALE_FACTOR" ]; then
+        export QT_SCALE_FACTOR="$APP_SCALE_FACTOR"
+        export QT_AUTO_SCREEN_SCALE_FACTOR=0
+        export GDK_SCALE="$APP_GDK_SCALE"
+        export GDK_DPI_SCALE="$APP_GDK_DPI"
+        export XCURSOR_SIZE=$((24 * APP_GDK_SCALE))
+    elif [ -f "$STATE_DIR/toolkit_scale" ]; then
+        # No compositor scale available: fall back to toolkit scaling.
+        . "$STATE_DIR/toolkit_scale"
+    fi
+fi
+if [ "$SCALE_APPLIED" != "1" ] && [ "${TAIJI_SESSION_MODE:-}" = "x11" ] && [ -n "$APP_SCALE_FACTOR" ]; then
+    export QT_SCALE_FACTOR="$APP_SCALE_FACTOR"
+    export QT_AUTO_SCREEN_SCALE_FACTOR=0
+    export GDK_SCALE="$APP_GDK_SCALE"
+    export GDK_DPI_SCALE="$APP_GDK_DPI"
+    export XCURSOR_SIZE=$((24 * APP_GDK_SCALE))
 fi
 : > "$LOG_FILE"
 printf '[taiji] workspace=%s\n' "$WS" >> "$LOG_FILE"

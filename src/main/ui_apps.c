@@ -849,7 +849,7 @@ void ui_update_apps(App *app)
     ui_footer_update(app, apps_focus_name(app), app->app_filter_count);
 }
 
-static void app_edit_fill_values(const AppEntry *a, char values[11][640])
+static void app_edit_fill_values(const AppEntry *a, App *app, char values[12][640])
 {
     snprintf(values[0], 640, "%s", a->name);
     snprintf(values[1], 640, "%s", a->command);
@@ -867,7 +867,14 @@ static void app_edit_fill_values(const AppEntry *a, char values[11][640])
     snprintf(values[8], 640, "%s", a->background ? "不抢前台" : "显示前台");
     snprintf(values[9], 640, "%s", a->terminal == APP_TERMINAL_YES ? "是" :
              a->terminal == APP_TERMINAL_NO ? "否" : "自动");
-    snprintf(values[10], 640, "删除“%s”", a->name);
+    {
+        if (a->scale == 0)
+            snprintf(values[10], 640, "跟随全局 (%d%%)",
+                     app_third_party_scale_setting(app));
+        else
+            snprintf(values[10], 640, "%d%%", a->scale);
+    }
+    snprintf(values[11], 640, "删除“%s”", a->name);
 }
 
 /* Row selection styling shared by build and in-place update. */
@@ -898,12 +905,12 @@ static void app_edit_publish(App *app)
     if (!app || app->app_edit_index < 0 || app->app_edit_index >= app->apps.count)
         return;
     AppEntry *a = &app->apps.apps[app->app_edit_index];
-    static const char *labels[11] = {
+    static const char *labels[12] = {
         "名称", "启动命令", "图标路径", "分类", "启动方式", "返回太极时",
-        "显示后端", "重型程序", "启动时", "终端模式", "删除应用"
+        "显示后端", "重型程序", "启动时", "终端模式", "第三方应用缩放", "删除应用"
     };
-    char values[11][640];
-    app_edit_fill_values(a, values);
+    char values[12][640];
+    app_edit_fill_values(a, app, values);
     /* Layer geometry is in output (physical) pixels; the layout is virtual. */
     float base = ui_get_base_scale();
     if (base < 0.1f) base = 1.0f;
@@ -936,7 +943,7 @@ static void app_edit_publish(App *app)
     used += (size_t)snprintf(msg + used, 8192 - used,
                              "show\x1f应用设置\x1f%d\x1f%d\x1f%d",
                              app->app_edit_row, w, h);
-    for (int i = 0; i < 11 && used < 8000; i++) {
+    for (int i = 0; i < 12 && used < 8000; i++) {
         used += (size_t)snprintf(msg + used, 8192 - used,
                                  "\x1f%s\x1e%s", labels[i], values[i]);
     }
@@ -948,7 +955,7 @@ void ui_build_modal_app(App *app)
 {
     if (app->app_edit_index < 0 || app->app_edit_index >= app->apps.count) return;
     AppEntry *a = &app->apps.apps[app->app_edit_index];
-    const int nrows = 11;
+    const int nrows = 12;
     app_edit_publish(app);
     /* While the editor is open its rows must not reuse a row body that a
      * normal list baked from the page texture: that material never fades, so
@@ -1006,12 +1013,12 @@ void ui_build_modal_app(App *app)
     int rh_min = text_h < 32 ? text_h : 32;
     int pitch = (rh >= rh_min ? rh : rh_min) + row_gap;
 
-    const char *labels[11] = {
+    const char *labels[12] = {
         "名称", "启动命令", "图标路径", "分类", "启动方式", "返回太极时",
-        "显示后端", "重型程序", "启动时", "终端模式", "删除应用"
+        "显示后端", "重型程序", "启动时", "终端模式", "第三方应用缩放", "删除应用"
     };
-    char values[11][640];
-    app_edit_fill_values(a, values);
+    char values[12][640];
+    app_edit_fill_values(a, app, values);
 
     /* ---- build: convert design units to the sheet's fitted pixels and
      * create every part through the kit -------------------------------- */
@@ -1080,16 +1087,16 @@ void ui_build_modal_app(App *app)
         int ly = ((rh - lh - vh) / 2) * xs;
         if (ly < 2 * xs) ly = 2 * xs;
         ui_label_raw(r, labels[row], FONT_SM,
-                     row == 10 ? PAL.danger : PAL.text,
+                     row == 11 ? PAL.danger : PAL.text,
                      10 * xs, ly, (list_w * 36 / 100) * xs, lh * xs);
         lv_obj_t *v = ui_label_raw(r, values[row], FONT_XS,
-                                   row == 10 ? PAL.danger : PAL.text,
+                                   row == 11 ? PAL.danger : PAL.text,
                                    (list_w * 36 / 100) * xs,
                                    ((rh - vh) / 2) * xs,
                                    (list_w * 64 / 100 - 10) * xs, vh * xs);
         lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
         app->ui.app_edit_values[row] = v;
-        app_edit_style_row(r, v, sel, row == 10);
+        app_edit_style_row(r, v, sel, row == 11);
         AppEditRowCtx *ectx = xmalloc(sizeof(*ectx));
         ectx->app = app;
         ectx->row = row;
@@ -1111,16 +1118,16 @@ void ui_update_modal_app(App *app)
     if (!app || app->app_edit_index < 0 || app->app_edit_index >= app->apps.count)
         return;
     AppEntry *a = &app->apps.apps[app->app_edit_index];
-    char values[11][640];
-    app_edit_fill_values(a, values);
+    char values[12][640];
+    app_edit_fill_values(a, app, values);
     static int last_row = -1;
     int cur = app->app_edit_row;
-    for (int row = 0; row < app->ui.app_edit_row_count && row < 11; row++) {
+    for (int row = 0; row < app->ui.app_edit_row_count && row < 12; row++) {
         lv_obj_t *r = app->ui.app_edit_rows[row];
         if (!r) continue;
         if (row == cur || row == last_row)
             app_edit_style_row(r, app->ui.app_edit_values[row], row == cur,
-                               row == 10);
+                               row == 11);
         if (app->ui.app_edit_values[row])
             lv_label_set_text(app->ui.app_edit_values[row], values[row]);
     }

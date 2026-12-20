@@ -72,6 +72,7 @@ public:
 
     void set_fade(float f) override { fade_ = f < 0.0f ? 0.0f : (f > 1.0f ? 1.0f : f); }
 
+    void set_reduce_motion(bool on) override { reduce_motion_ = on; }
     void set_focus_rect(int x, int y, int w, int h, int radius, bool on) override
     {
         fx_ = x; fy_ = y; fw_ = w; fh_ = h; fradius_ = radius;
@@ -95,7 +96,9 @@ public:
         SDL_RenderTexture(renderer_, texture_, nullptr, nullptr);
         if (focus_) {
             /* Rainbow-ish cycling border to match the GPU focus frame. */
-            float phase = (float)(SDL_GetTicks() % 2400) / 2400.0f;
+            float phase = reduce_motion_
+                              ? 0.0f
+                              : (float)(SDL_GetTicks() % 2400) / 2400.0f;
             for (int i = 0; i < 3; ++i) {
                 float h = fmodf(phase + (float)i * 0.05f, 1.0f);
                 float r = fabsf(h * 6.0f - 3.0f) - 1.0f;
@@ -128,6 +131,7 @@ private:
     float fade_ = 1.0f;
     int fx_ = 0, fy_ = 0, fw_ = 0, fh_ = 0, fradius_ = 0;
     bool focus_ = false;
+    bool reduce_motion_ = false;
     std::string err_;
 };
 

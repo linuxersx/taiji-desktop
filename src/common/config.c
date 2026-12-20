@@ -37,6 +37,7 @@ void config_init(Config *c)
     c->volume = 60;
     c->ui_scale = 100;
     c->ui_scale_auto = true;
+    c->app_scale = 0;
     c->refresh_hz = 0;
     c->render_scale = 100;
     snprintf(c->renderer, sizeof(c->renderer), "opengles2");
@@ -257,9 +258,17 @@ void config_load(Config *c)
             c->ui_scale_auto = atoi(val) != 0;
             auto_seen = true;
         }
+        else if (strcmp(key, "app_scale") == 0) {
+            c->app_scale = atoi(val);
+            if (c->app_scale != 0 &&
+                (c->app_scale < 100 || c->app_scale > 200))
+                c->app_scale = 0;
+        }
         else if (strcmp(key, "refresh_hz") == 0) {
             c->refresh_hz = atoi(val);
-            if (c->refresh_hz != 60 && c->refresh_hz != 120)
+            /* Panel modes vary by device; accepted values are validated at
+             * runtime against the refresh rates the output actually supports. */
+            if (c->refresh_hz < 1 || c->refresh_hz > 500)
                 c->refresh_hz = 0;
         }
         else if (strcmp(key, "render_scale") == 0) {
@@ -348,6 +357,7 @@ void config_save(const Config *c)
     APPEND("volume=%d\n", c->volume);
     APPEND("ui_scale=%d\n", c->ui_scale);
     APPEND("ui_scale_auto=%d\n", c->ui_scale_auto ? 1 : 0);
+    APPEND("app_scale=%d\n", c->app_scale);
     APPEND("refresh_hz=%d\n", c->refresh_hz);
     APPEND("render_scale=%d\n", c->render_scale);
     APPEND("renderer=%s\n", c->renderer[0] ? c->renderer : "opengles2");

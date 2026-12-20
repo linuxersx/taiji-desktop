@@ -377,6 +377,10 @@ static void overview_close_animate(App *app, int index)
     lv_obj_t *card = app->ui.overview_main_card;
     if (!card || !lv_obj_is_valid(card)) return;
     if (index < 0 || index >= app->tasks.count) return;
+    if (app->config.reduce_motion) {
+        app->overview_close_pending = index;
+        return;
+    }
     OverviewCloseCtx *ctx = xmalloc(sizeof(*ctx));
     ctx->app = app;
     ctx->index = index;
@@ -846,6 +850,10 @@ void ui_overview_play_zoom(App *app)
 {
     if (!app || app->screen != SCREEN_OVERVIEW) return;
     app->overview_zoom_pending = false;
+    if (app->config.reduce_motion) {
+        g_zoom_started = true;
+        return;
+    }
     if (g_zoom_presenter && g_pzoom.active && g_pzoom.mode == 1) {
         pzoom_start_shrink(app);
         return;

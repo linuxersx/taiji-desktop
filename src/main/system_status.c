@@ -125,6 +125,7 @@ static void scan_battery_sysfs(SystemStatus *out)
     DIR *d = opendir("/sys/class/power_supply");
     if (!d) return;
     struct dirent *e;
+    bool battery_seen = false;
     while ((e = readdir(d))) {
         if (e->d_name[0] == '.') continue;
         char *base = xasprintf("/sys/class/power_supply/%s", e->d_name);
@@ -132,9 +133,25 @@ static void scan_battery_sysfs(SystemStatus *out)
         char type[32];
         read_text_file(type_path, type, sizeof(type));
         if (!str_ieq(type, "Battery")) {
+            /* USB / AC / wireless supplies expose whether a charger is
+             * connected even when the battery is not actively charging. */
+            char *online_path = path_join(base, "online");
+            int online = read_int_file(online_path);
+            if (online > 0 &&
+                (str_ieq(type, "USB") || str_ieq(type, "USB_PD") ||
+                 str_ieq(type, "Mains") || str_ieq(type, "AC") ||
+                 str_ieq(type, "Wireless")))
+                out->plugged = true;
+            free(online_path);
             free(base); free(type_path);
             continue;
         }
+        /* Use the main battery, not a gamepad/accessory battery node. */
+        if (battery_seen) {
+            free(base); free(type_path);
+            continue;
+        }
+        battery_seen = true;
         char *cap_path = path_join(base, "capacity");
         char *status_path = path_join(base, "status");
         int cap = read_int_file(cap_path);
@@ -143,7 +160,11 @@ static void scan_battery_sysfs(SystemStatus *out)
         /* Some devices report 255/negative for "unknown"; only accept a real
          * percentage so the UI never shows -1% or 255%. */
         if (cap >= 0 && cap <= 100) out->battery = cap;
-        out->charging = str_ieq(status, "Charging") || str_ieq(status, "Full");
+        bool st_charging = str_ieq(status, "Charging");
+        bool st_full = str_ieq(status, "Full");
+        out->charging = st_charging || st_full;
+        if (st_charging || st_full) out->plugged = true;
+        out->full = st_full || (cap >= 100);
 
         char *ef = path_join(base, "energy_full");
         char *ed = path_join(base, "energy_full_design");
@@ -167,8 +188,8 @@ static void scan_battery_sysfs(SystemStatus *out)
         read_text_file(hp, out->battery_health_label,
                        sizeof(out->battery_health_label));
         free(hp);
-        free(base); free(type_path); free(cap_path); free(status_path);
-        break;
+        free(cap_path); free(status_path);
+        free(base); free(type_path);
     }
     closedir(d);
 }
@@ -220,6 +241,8 @@ void system_status_poll(SystemStatus *out)
     out->wifi = -1;
     out->battery = -1;
     out->charging = false;
+    out->plugged = false;
+    out->full = false;
     out->battery_health = -1;
     out->battery_health_label[0] = '\0';
 
@@ -238,6 +261,8 @@ void system_status_poll(SystemStatus *out)
     } else if (pct >= 0 && pct <= 100) {
         out->battery = pct;
         out->charging = ps == SDL_POWERSTATE_CHARGING || ps == SDL_POWERSTATE_CHARGED;
+        out->plugged = out->charging;
+        out->full = ps == SDL_POWERSTATE_CHARGED || pct >= 100;
     }
 #ifdef __linux__
     scan_battery_sysfs(out);

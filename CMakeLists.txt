@@ -28,6 +28,7 @@ find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL3 REQUIRED sdl3)
 pkg_check_modules(PNG REQUIRED libpng)
+pkg_check_modules(JPEG REQUIRED libjpeg)
 pkg_check_modules(SQLITE3 REQUIRED sqlite3)
 pkg_check_modules(WEBP REQUIRED libwebp)
 pkg_check_modules(GIO REQUIRED gio-2.0 glib-2.0)
@@ -48,8 +49,10 @@ target_include_directories(lvgl PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lvgl/include"
   "${CMAKE_CURRENT_SOURCE_DIR}"
   ${PNG_INCLUDE_DIRS}
+  ${JPEG_INCLUDE_DIRS}
+  ${WEBP_INCLUDE_DIRS}
 )
-target_link_libraries(lvgl PUBLIC ${PNG_LIBRARIES} m)
+target_link_libraries(lvgl PUBLIC ${PNG_LIBRARIES} ${JPEG_LIBRARIES} ${WEBP_LIBRARIES} m)
 target_compile_definitions(lvgl PUBLIC
   LV_CONF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h"
 )
@@ -125,6 +128,7 @@ add_executable(taiji
   src/main/desktop.c
   src/main/desktop_watch.c
   src/main/library.c
+  src/main/thumb.c
   src/main/launcher.c
   src/main/system_status.c
   src/main/system_volume.c
@@ -185,6 +189,9 @@ target_include_directories(taiji PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src/present"
   ${SDL3_INCLUDE_DIRS}
   ${GIO_INCLUDE_DIRS}
+  ${PNG_INCLUDE_DIRS}
+  ${JPEG_INCLUDE_DIRS}
+  ${WEBP_INCLUDE_DIRS}
 )
 target_link_directories(taiji PRIVATE ${SDL3_LIBRARY_DIRS})
 target_link_libraries(taiji PRIVATE

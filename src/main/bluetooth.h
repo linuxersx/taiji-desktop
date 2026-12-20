@@ -26,6 +26,7 @@ bool bluetooth_radio(BtState *state);
 void bluetooth_scan(BtState *state, bool rescan);
 void bluetooth_scan_async(bool rescan);
 bool bluetooth_scan_take(BtState *state);
+bool bluetooth_scanning(void);
 bool bluetooth_toggle(bool enabled, char *error, size_t error_size);
 void bluetooth_connect_async(const char *address);
 bool bluetooth_action_take(char *message, size_t message_size);

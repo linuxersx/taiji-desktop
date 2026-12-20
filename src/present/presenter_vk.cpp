@@ -56,6 +56,7 @@ public:
     void set_overlay_region(const uint32_t* argb, int w, int h, int stride,
                             int x, int y, int rw, int rh) override;
     void set_fade(float f) override { fade_ = std::max(0.0f, std::min(1.0f, f)); }
+    void set_reduce_motion(bool on) override { reduce_motion_ = on; }
     void set_focus_rect(int x, int y, int w, int h, int radius, bool on) override
     {
         focus_[0] = (float)x; focus_[1] = (float)y;
@@ -147,6 +148,7 @@ private:
     float focus_[4] = {0, 0, 0, 0};
     float focus_r_ = 8.0f;
     bool focus_on_ = false;
+    bool reduce_motion_ = false;
     bool swap_dirty_ = false;
     double last_ms_ = 0.0;
     std::string name_;
@@ -773,7 +775,8 @@ void VulkanPresenter::end_frame()
     u.focus[2] = focus_[2]; u.focus[3] = focus_[3];
     u.focus2[0] = focus_on_ ? 1.0f : 0.0f;
     double now = (double)SDL_GetTicks() / 1000.0;
-    u.focus2[1] = (float)(now * 0.35 - (long)(now * 0.35));
+    u.focus2[1] = reduce_motion_ ? 0.0f
+                                : (float)(now * 0.35 - (long)(now * 0.35));
     u.focus2[2] = focus_r_;
     u.view[0] = (float)extent_.width;
     u.view[1] = (float)extent_.height;

@@ -30,7 +30,11 @@ set_scale() {
 
 case "$ACTION" in
     app)
-        factor="$(cat "$SCALE_FILE" 2>/dev/null || echo 1.00)"
+        if [ -n "${2:-}" ]; then
+            factor="$2"
+        else
+            factor="$(cat "$SCALE_FILE" 2>/dev/null || echo 1.00)"
+        fi
         case "$factor" in
             ''|*[!0-9.]*) exit 0 ;;
         esac

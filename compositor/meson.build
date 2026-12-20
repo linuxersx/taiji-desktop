@@ -62,6 +62,7 @@ compositor_sources = [
 	'src/blur.c',
 	'src/wallpaper.c',
 	'src/thumbnail.c',
+	'src/text_input.c',
 	layer_header,
 ]
 

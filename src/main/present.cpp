@@ -100,6 +100,11 @@ extern "C" void present_resize(int width, int height)
     if (g_presenter && width > 0 && height > 0) g_presenter->resize(width, height);
 }
 
+extern "C" void present_set_reduce_motion(bool on)
+{
+    if (g_presenter) g_presenter->set_reduce_motion(on);
+}
+
 extern "C" void present_set_focus_rect(int x, int y, int w, int h, int radius, int on)
 {
     static int n;

@@ -297,6 +297,14 @@ void bluetooth_scan_async(bool rescan)
     pthread_mutex_unlock(&g_scan_mutex);
 }
 
+bool bluetooth_scanning(void)
+{
+    pthread_mutex_lock(&g_scan_mutex);
+    bool running = g_scan_running;
+    pthread_mutex_unlock(&g_scan_mutex);
+    return running;
+}
+
 bool bluetooth_scan_take(BtState *state)
 {
     if (!state) return false;

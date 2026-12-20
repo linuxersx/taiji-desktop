@@ -33,6 +33,7 @@
 #include "taiji-compositor/view.h"
 #include "taiji-compositor/xdg_shell.h"
 #include "taiji-compositor/xwayland.h"
+#include "taiji-compositor/text_input.h"
 
 const char *taiji_workspace_name(enum taiji_workspace workspace) {
 	switch (workspace) {
@@ -509,6 +510,7 @@ bool taiji_server_init(struct taiji_server *server,
 	}
 
 	taiji_input_init(server);
+	taiji_text_input_init(server);
 	taiji_output_init(server);
 	/* Headless tests need arbitrary output sizes; wlr-randr cannot set a
 	 * custom mode because this compositor does not expose output-management.

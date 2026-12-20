@@ -65,52 +65,24 @@ static lv_obj_t *mk_box(lv_obj_t *p, int x, int y, int w, int h, int r, uint32_t
     return o;
 }
 
-typedef struct {
-    lv_obj_t *obj;
-    lv_timer_t *timer;
-    uint32_t last;
-} ListBarFade;
-
-static void list_bar_delete(lv_event_t *e)
-{
-    ListBarFade *f = lv_event_get_user_data(e);
-    if (!f) return;
-    if (f->timer) lv_timer_del(f->timer);
-    free(f);
-}
-
-static void list_bar_tick(lv_timer_t *t)
-{
-    ListBarFade *f = lv_timer_get_user_data(t);
-    if (!f || !f->obj) return;
-    if (lv_tick_get() - f->last < 900) return;
-    if (lv_obj_get_style_bg_opa(f->obj, LV_PART_SCROLLBAR) != LV_OPA_TRANSP)
-        lv_obj_set_style_bg_opa(f->obj, LV_OPA_TRANSP, LV_PART_SCROLLBAR);
-}
-
-static void list_bar_scroll(lv_event_t *e)
-{
-    ListBarFade *f = lv_event_get_user_data(e);
-    if (!f || !f->obj) return;
-    f->last = lv_tick_get();
-    lv_obj_set_style_bg_opa(f->obj, 120, LV_PART_SCROLLBAR);
-}
-
 static void list_scrollbar(lv_obj_t *o)
 {
     if (!o) return;
     lv_obj_set_scrollbar_mode(o, LV_SCROLLBAR_MODE_AUTO);
     lv_obj_set_style_width(o, 5, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_color(o, lv_color_hex(PAL.border_focus), LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, LV_PART_SCROLLBAR);
-    lv_obj_set_style_radius(o, 3, LV_PART_SCROLLBAR);
-    lv_obj_set_style_pad_right(o, 8, LV_PART_SCROLLBAR);
-    ListBarFade *f = calloc(1, sizeof(*f));
-    if (!f) return;
-    f->obj = o;
-    lv_obj_add_event_cb(o, list_bar_scroll, LV_EVENT_SCROLL, f);
-    lv_obj_add_event_cb(o, list_bar_delete, LV_EVENT_DELETE, f);
-    f->timer = lv_timer_create(list_bar_tick, 200, f);
+    lv_obj_set_style_bg_color(o, lv_color_hex(PAL.accent), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(o, 200, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, LV_PART_SCROLLBAR);
+    lv_obj_set_style_border_width(o, 0, LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_width(o, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_color(o, lv_color_hex(PAL.is_light ? 0x334155 : PAL.accent),
+                                  LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_opa(o, PAL.is_light ? 70 : 90, LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_offset_x(o, 0, LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_offset_y(o, 1, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(o, 4, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_top(o, 6, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_bottom(o, 6, LV_PART_SCROLLBAR);
 }
 
 static lv_obj_t *mk_label(lv_obj_t *p, const char *text, lv_font_t *font,

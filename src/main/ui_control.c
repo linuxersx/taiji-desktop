@@ -496,7 +496,7 @@ static void control_volume_pane(App *app, lv_obj_t *panel, int x, int y,
         cy += row_h + gap;
     }
     lv_obj_update_layout(list);
-    if (focus_row) lv_obj_scroll_to_view(focus_row, LV_ANIM_ON);
+    if (focus_row) lv_obj_scroll_to_view(focus_row, LV_ANIM_OFF);
     if (n == 0)
         ui_label(panel, "音频服务不可用", FONT_XS, PAL.text, x, y, w, 24);
 }
@@ -1830,7 +1830,7 @@ void ui_build_modal_control(App *app)
         if (!focus_obj)
             lv_obj_scroll_to_y(card, g_power_scroll_y, LV_ANIM_OFF);
         lv_obj_update_layout(card);
-        if (focus_obj) lv_obj_scroll_to_view(focus_obj, LV_ANIM_ON);
+        if (focus_obj) lv_obj_scroll_to_view(focus_obj, LV_ANIM_OFF);
         lv_obj_update_layout(card);
 
         char phint[160];
@@ -1902,14 +1902,18 @@ void ui_build_modal_control(App *app)
             if (bt) {
                 if (!app->bt.available)
                     empty = app->bt.message[0] ? app->bt.message : "BlueZ 不可用";
+                else if (bluetooth_scanning())
+                    empty = "扫描中...";
                 else if (!app->bt.enabled)
                     empty = "蓝牙已关闭";
                 else
                     empty = "未发现设备，按 {Y} 重新扫描";
             } else {
                 empty = app->wifi.available
-                    ? (app->wifi.message[0] ? app->wifi.message :
-                       "未发现网络，按 {Y} 重新扫描")
+                    ? (network_wifi_scanning() ? "扫描中..." :
+                       !app->wifi.enabled ? "Wi-Fi 已关闭" :
+                       (app->wifi.message[0] ? app->wifi.message :
+                        "未发现网络，按 {Y} 重新扫描"))
                     : "NetworkManager 不可用";
             }
             char emptybuf[192];
@@ -2025,7 +2029,7 @@ void ui_build_modal_control(App *app)
         if (!list_focus_row)
             lv_obj_scroll_to_y(list, g_control_list_scroll_y, LV_ANIM_OFF);
         lv_obj_update_layout(list);
-        if (list_focus_row) lv_obj_scroll_to_view(list_focus_row, LV_ANIM_ON);
+        if (list_focus_row) lv_obj_scroll_to_view(list_focus_row, LV_ANIM_OFF);
         lv_obj_update_layout(list);
     }
     y = content_h - bottom_h - 2;

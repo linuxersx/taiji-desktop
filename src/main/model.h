@@ -12,6 +12,7 @@ typedef struct {
     char *sort_name;
     char *rom_path;
     char *cover_path;
+    char *thumb_path;    /* cached WebP cover thumbnail */
     char *logo_path;
     char *description;
     char *developer;
@@ -20,6 +21,8 @@ typedef struct {
     char *release_date;
     int players;
     bool favorite;
+    bool fixed;          /* pinned to the home screen */
+    float cover_aspect;  /* lazy UI cache: cover width / height */
     bool hidden;
     int64_t last_played;
     int play_count;

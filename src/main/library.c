@@ -2,11 +2,13 @@
 #define _GNU_SOURCE
 #include "library.h"
 #include "catalog.h"
+#include "thumb.h"
 #include "util.h"
 
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,6 +42,7 @@ typedef struct {
 
 typedef struct {
     char *norm;
+    char *platform;
     char *path;
     int score;
 } MediaEntry;
@@ -80,10 +83,26 @@ static MetaEntry *meta_add(MetaList *m)
     return e;
 }
 
-static void media_add(MediaIndex *idx, const char *path, const char *norm, int score)
+static bool is_media_dir(const char *name)
 {
+    return str_ieq(name, "media") || str_ieq(name, "images") || str_ieq(name, "image") ||
+           str_ieq(name, "boxart") || str_ieq(name, "covers") || str_ieq(name, "cover") ||
+           str_ieq(name, "screenshots") || str_ieq(name, "screenshot") || str_ieq(name, "snaps") ||
+           str_ieq(name, "videos") || str_ieq(name, "video") || str_ieq(name, "manuals") ||
+           str_ieq(name, "bios") || str_ieq(name, "saves") || str_ieq(name, "save") ||
+           str_ieq(name, "artwork") || str_ieq(name, "downloads") || str_ieq(name, "metadata");
+}
+
+static void media_add(MediaIndex *idx, const char *path, const char *norm,
+                      const char *platform_id, int score)
+{
+    if (!norm || !*norm) return;
+    const char *plat = platform_id && *platform_id ? platform_id : NULL;
     for (int i = 0; i < idx->count; i++) {
-        if (strcmp(idx->items[i].norm, norm) == 0) {
+        bool same_plat = (!idx->items[i].platform && !plat) ||
+                         (idx->items[i].platform && plat &&
+                          str_ieq(idx->items[i].platform, plat));
+        if (strcmp(idx->items[i].norm, norm) == 0 && same_plat) {
             if (score > idx->items[i].score) {
                 free(idx->items[i].path);
                 idx->items[i].path = xstrdup(path);
@@ -96,20 +115,28 @@ static void media_add(MediaIndex *idx, const char *path, const char *norm, int s
         idx->cap = idx->cap ? idx->cap * 2 : 128;
         idx->items = xrealloc(idx->items, (size_t)idx->cap * sizeof(MediaEntry));
     }
-    idx->items[idx->count].norm = xstrdup(norm);
-    idx->items[idx->count].path = xstrdup(path);
-    idx->items[idx->count].score = score;
-    idx->count++;
+    MediaEntry *e = &idx->items[idx->count++];
+    e->norm = xstrdup(norm);
+    e->platform = plat ? xstrdup(plat) : NULL;
+    e->path = xstrdup(path);
+    e->score = score;
 }
 
-static const char *media_lookup(const MediaIndex *idx, const char *norm)
+static const char *media_lookup(const MediaIndex *idx, const char *norm,
+                                const char *platform_id)
 {
     const char *best = NULL;
     int best_score = -1;
+    bool want_plat = platform_id && *platform_id;
     for (int i = 0; i < idx->count; i++) {
-        if (strcmp(idx->items[i].norm, norm) == 0 && idx->items[i].score > best_score) {
+        if (strcmp(idx->items[i].norm, norm) != 0) continue;
+        bool has_plat = idx->items[i].platform && *idx->items[i].platform;
+        if (has_plat && want_plat &&
+            !str_ieq(idx->items[i].platform, platform_id)) continue;
+        int score = idx->items[i].score + ((has_plat && want_plat) ? 5 : 0);
+        if (score > best_score) {
             best = idx->items[i].path;
-            best_score = idx->items[i].score;
+            best_score = score;
         }
     }
     return best;
@@ -119,25 +146,127 @@ static void media_free(MediaIndex *idx)
 {
     for (int i = 0; i < idx->count; i++) {
         free(idx->items[i].norm);
+        free(idx->items[i].platform);
         free(idx->items[i].path);
     }
     free(idx->items);
     memset(idx, 0, sizeof(*idx));
 }
 
-static int image_score_for_dir(const char *dir)
+static int image_score_for_file(const char *path)
 {
-    char *lower = xstrdup(dir);
-    str_lower(lower);
+    const char *base = path_basename(path);
+    char *stem = xstrdup(base);
+    char *dot = strrchr(stem, '.');
+    if (dot) *dot = '\0';
+    str_lower(stem);
     int score = 30;
-    if (strstr(lower, "box2dfront") || strstr(lower, "boxfront") || strstr(lower, "box_art") ||
-        strstr(lower, "boxart") || strstr(lower, "covers") || strstr(lower, "cover") ||
-        strstr(lower, "front") || strstr(lower, "artwork")) score = 90;
-    else if (strstr(lower, "title") || strstr(lower, "screenshot") || strstr(lower, "snap")) score = 25;
-    else if (strstr(lower, "logo") || strstr(lower, "marquee") || strstr(lower, "wheel")) score = 55;
-    else if (strstr(lower, "back")) score = 35;
-    free(lower);
+    if (strstr(stem, "boxfront") || strstr(stem, "box2dfront") ||
+        strstr(stem, "box_art") || strstr(stem, "boxart") ||
+        strstr(stem, "box_front") || strstr(stem, "cover") ||
+        strstr(stem, "front"))
+        score = 100;
+    else if (strstr(stem, "folder") || strstr(stem, "box"))
+        score = 95;
+    else if (strstr(stem, "logo") || strstr(stem, "marquee") || strstr(stem, "wheel"))
+        score = 55;
+    else if (strstr(stem, "screenshot") || strstr(stem, "snap") || strstr(stem, "title"))
+        score = 25;
+    else if (strstr(stem, "back"))
+        score = 35;
+    free(stem);
+    if (score == 30) {
+        char *lower = xstrdup(path);
+        str_lower(lower);
+        if (strstr(lower, "/boxart/") || strstr(lower, "/covers/") ||
+            strstr(lower, "/cover/") || strstr(lower, "/front/") ||
+            strstr(lower, "/artwork/"))
+            score = 90;
+        free(lower);
+    }
     return score;
+}
+
+static const PlatformDef *platform_from_component(const char *name)
+{
+    if (!name || !*name) return NULL;
+    int n = 0;
+    const PlatformDef *all = catalog_all(&n);
+    for (int i = 0; i < n; i++) {
+        if (str_ieq(name, all[i].id) || str_ieq(name, all[i].short_name) ||
+            str_ieq(name, all[i].name))
+            return &all[i];
+    }
+    return NULL;
+}
+
+static char *infer_media_platform_from_path(const char *path)
+{
+    char *copy = xstrdup(path);
+    char *save = NULL;
+    char *best = NULL;
+    for (char *tok = strtok_r(copy, "/", &save); tok;
+         tok = strtok_r(NULL, "/", &save)) {
+        if (catalog_is_image(tok)) continue;
+        const PlatformDef *def = platform_from_component(tok);
+        if (def) {
+            free(best);
+            best = xstrdup(def->id);
+        }
+    }
+    free(copy);
+    return best;
+}
+
+/* Media packs are commonly laid out as <platform>/media/<Game>/boxFront.png
+ * (or <Game>/boxFront.png / <Game>.png).  The asset filename itself
+ * ("boxFront", "logo", ...) is not the game key: the enclosing game folder is. */
+static char *media_key_for_image(const char *path)
+{
+    char *copy = xstrdup(path);
+    char *parts[256];
+    int n = 0;
+    char *save = NULL;
+    for (char *tok = strtok_r(copy, "/", &save); tok && n < 256;
+         tok = strtok_r(NULL, "/", &save))
+        parts[n++] = tok;
+
+    char *key = NULL;
+    for (int i = n - 3; i >= 0; i--) {
+        if (!is_media_dir(parts[i])) continue;
+        int j = i + 1;
+        while (j < n - 1 && (is_media_dir(parts[j]) ||
+                             platform_from_component(parts[j]) != NULL))
+            j++;
+        if (j < n - 1) key = xstrdup(parts[j]);
+        break;
+    }
+    if (!key) {
+        char *base = n > 0 ? xstrdup(parts[n - 1]) : xstrdup("");
+        char *dot = strrchr(base, '.');
+        if (dot) *dot = '\0';
+        char *lower = xstrdup(base);
+        str_lower(lower);
+        bool generic = strstr(lower, "boxfront") || strstr(lower, "box2dfront") ||
+                       strstr(lower, "boxart") || strstr(lower, "box_art") ||
+                       strstr(lower, "box_front") || strstr(lower, "front") ||
+                       strstr(lower, "cover") || strstr(lower, "folder") ||
+                       strstr(lower, "logo") || strstr(lower, "marquee") ||
+                       strstr(lower, "wheel") || strstr(lower, "screenshot") ||
+                       strstr(lower, "snap") || strstr(lower, "title") ||
+                       strstr(lower, "back");
+        if (generic && n >= 2 && !is_media_dir(parts[n - 2])) {
+            key = xstrdup(parts[n - 2]);
+        } else {
+            key = xstrdup(base);
+        }
+        free(lower);
+        free(base);
+    }
+    char *norm = normalize_title(key);
+    free(key);
+    free(copy);
+    return norm;
 }
 
 /* ── XML / Pegasus metadata ────────────────────────────────────────────────── */
@@ -336,7 +465,7 @@ void library_init(Library *lib)
 static void game_free(Game *g)
 {
     free(g->id); free(g->platform_id); free(g->name); free(g->sort_name);
-    free(g->rom_path); free(g->cover_path); free(g->logo_path);
+    free(g->rom_path); free(g->cover_path); free(g->thumb_path); free(g->logo_path);
     free(g->description); free(g->developer); free(g->publisher);
     free(g->genre); free(g->release_date); free(g->command);
 }
@@ -423,22 +552,13 @@ typedef struct {
     Platform *platform;
     MetaList meta;
     MediaIndex media;
+    MediaIndex *shared;
     ScanProgressCb progress;
     void *progress_user;
     int file_count;
     int last_report;
     int added;
 } ScanCtx;
-
-static bool is_media_dir(const char *name)
-{
-    return str_ieq(name, "media") || str_ieq(name, "images") || str_ieq(name, "image") ||
-           str_ieq(name, "boxart") || str_ieq(name, "covers") || str_ieq(name, "cover") ||
-           str_ieq(name, "screenshots") || str_ieq(name, "screenshot") || str_ieq(name, "snaps") ||
-           str_ieq(name, "videos") || str_ieq(name, "video") || str_ieq(name, "manuals") ||
-           str_ieq(name, "bios") || str_ieq(name, "saves") || str_ieq(name, "save") ||
-           str_ieq(name, "artwork") || str_ieq(name, "downloads") || str_ieq(name, "metadata");
-}
 
 static void index_images(ScanCtx *ctx, const char *dir, int depth);
 
@@ -461,8 +581,11 @@ static void scan_dir(ScanCtx *ctx, const char *dir, int depth)
         }
         if (!S_ISREG(st.st_mode)) { free(path); continue; }
         if (catalog_is_image(path)) {
-            char *norm = normalize_title(path_basename(path));
-            if (*norm) media_add(&ctx->media, path, norm, image_score_for_dir(dir));
+            char *norm = media_key_for_image(path);
+            if (*norm)
+                media_add(&ctx->media, path, norm,
+                          ctx->platform ? ctx->platform->id : NULL,
+                          image_score_for_file(path));
             free(norm);
             free(path);
             continue;
@@ -495,6 +618,8 @@ static void scan_dir(ScanCtx *ctx, const char *dir, int depth)
         g->release_date = xstrdup(meta && meta->release ? meta->release : "");
         g->players = meta ? meta->players : 0;
         g->favorite = false;
+        g->fixed = false;
+        g->cover_aspect = 0.0f;
         g->last_played = 0;
         g->play_count = 0;
         g->play_seconds = 0;
@@ -504,14 +629,18 @@ static void scan_dir(ScanCtx *ctx, const char *dir, int depth)
         if (meta && meta->box && file_exists(meta->box)) {
             g->cover_path = xstrdup(meta->box);
         } else {
+            const char *pid = ctx->platform ? ctx->platform->id : NULL;
             char *norm_file = normalize_title(path_basename(path));
-            const char *hit = media_lookup(&ctx->media, norm_file);
-            if (hit) g->cover_path = xstrdup(hit);
+            const char *hit = ctx->shared ? media_lookup(ctx->shared, norm_file, pid) : NULL;
+            if (!hit) hit = media_lookup(&ctx->media, norm_file, pid);
             if (!hit) {
                 char *norm_name = normalize_title(g->name);
-                const char *hit2 = media_lookup(&ctx->media, norm_name);
-                if (hit2) g->cover_path = xstrdup(hit2);
+                hit = ctx->shared ? media_lookup(ctx->shared, norm_name, pid) : NULL;
+                if (!hit) hit = media_lookup(&ctx->media, norm_name, pid);
+                if (hit) g->cover_path = xstrdup(hit);
                 free(norm_name);
+            } else {
+                g->cover_path = xstrdup(hit);
             }
             free(norm_file);
         }
@@ -528,6 +657,12 @@ static void scan_dir(ScanCtx *ctx, const char *dir, int depth)
             }
         }
         if (meta && meta->logo && file_exists(meta->logo)) g->logo_path = xstrdup(meta->logo);
+        if (g->cover_path && g->cover_path[0]) {
+            float ar = 0.0f;
+            char *tp = thumb_ensure(g->cover_path, &ar);
+            if (tp) g->thumb_path = tp;
+            if (ar > 0.0f) g->cover_aspect = ar;
+        }
         if (!ctx->platform->cover_path && g->cover_path) ctx->platform->cover_path = xstrdup(g->cover_path);
         ctx->platform->game_count++;
         ctx->added++;
@@ -544,7 +679,8 @@ static void scan_dir(ScanCtx *ctx, const char *dir, int depth)
     }
 }
 
-static void index_images(ScanCtx *ctx, const char *dir, int depth)
+static void index_images_to(MediaIndex *media, const char *dir,
+                            const char *platform_hint, int depth)
 {
     if (depth > 10) return;
     int n = 0;
@@ -553,10 +689,17 @@ static void index_images(ScanCtx *ctx, const char *dir, int depth)
         char *path = path_join(dir, entries[i]);
         struct stat st;
         if (lstat(path, &st) == 0) {
-            if (S_ISDIR(st.st_mode)) index_images(ctx, path, depth + 1);
-            else if (S_ISREG(st.st_mode) && catalog_is_image(path)) {
-                char *norm = normalize_title(path_basename(path));
-                if (*norm) media_add(&ctx->media, path, norm, image_score_for_dir(dir));
+            if (S_ISDIR(st.st_mode)) {
+                index_images_to(media, path, platform_hint, depth + 1);
+            } else if (S_ISREG(st.st_mode) && catalog_is_image(path)) {
+                char *norm = media_key_for_image(path);
+                if (*norm) {
+                    char *plat = platform_hint ? xstrdup(platform_hint)
+                                               : infer_media_platform_from_path(path);
+                    media_add(media, path, norm, plat,
+                              image_score_for_file(path));
+                    free(plat);
+                }
                 free(norm);
             }
         }
@@ -565,14 +708,22 @@ static void index_images(ScanCtx *ctx, const char *dir, int depth)
     free_strv(entries, n);
 }
 
+static void index_images(ScanCtx *ctx, const char *dir, int depth)
+{
+    index_images_to(&ctx->media, dir,
+                    ctx->platform ? ctx->platform->id : NULL, depth);
+}
+
 static void scan_platform_dir(Library *lib, const char *dir, const PlatformDef *def,
                               const char *display_name, const char *platform_id,
+                              MediaIndex *shared_media,
                               ScanProgressCb cb, void *ud)
 {
     ScanCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.lib = lib;
     ctx.def = def;
+    ctx.shared = shared_media;
     ctx.progress = cb;
     ctx.progress_user = ud;
     ctx.platform = platform_get(lib, platform_id,
@@ -653,6 +804,11 @@ bool library_scan(Library *lib, const Config *cfg, ScanProgressCb cb, void *ud)
 {
     Library fresh;
     library_init(&fresh);
+    MediaIndex imported = {0};
+    if (cfg->media_dir && *cfg->media_dir && dir_exists(cfg->media_dir)) {
+        if (cb) cb(ud, "正在导入媒体库", 0);
+        index_images_to(&imported, cfg->media_dir, NULL, 0);
+    }
     int total_roots = cfg->root_count;
     for (int r = 0; r < total_roots; r++) {
         const char *root = cfg->roots[r];
@@ -664,7 +820,7 @@ bool library_scan(Library *lib, const Config *cfg, ScanProgressCb cb, void *ud)
         }
         const PlatformDef *root_def = catalog_by_folder(path_basename(root));
         if (root_def) {
-            scan_platform_dir(&fresh, root, root_def, NULL, root_def->id, cb, ud);
+            scan_platform_dir(&fresh, root, root_def, NULL, root_def->id, &imported, cb, ud);
             continue;
         }
 
@@ -677,14 +833,14 @@ bool library_scan(Library *lib, const Config *cfg, ScanProgressCb cb, void *ud)
             if (lstat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
                 const PlatformDef *def = catalog_by_folder(entries[i]);
                 if (def) {
-                    scan_platform_dir(&fresh, path, def, NULL, def->id, cb, ud);
+                    scan_platform_dir(&fresh, path, def, NULL, def->id, &imported, cb, ud);
                     found_subdir = true;
                 } else {
                     /* A user folder with a non-standard name: infer from its contents. */
                     const PlatformDef *inferred = infer_platform_dir(path, NULL);
                     if (inferred) {
                         char *id = xstrdup(inferred->id);
-                        scan_platform_dir(&fresh, path, inferred, entries[i], id, cb, ud);
+                        scan_platform_dir(&fresh, path, inferred, entries[i], id, &imported, cb, ud);
                         free(id);
                         found_subdir = true;
                     } else {
@@ -702,7 +858,7 @@ bool library_scan(Library *lib, const Config *cfg, ScanProgressCb cb, void *ud)
                             slugify(slug);
                             char id[160];
                             snprintf(id, sizeof(id), "custom_%s", slug[0] ? slug : "games");
-                            scan_platform_dir(&fresh, path, NULL, entries[i], id, cb, ud);
+                            scan_platform_dir(&fresh, path, NULL, entries[i], id, &imported, cb, ud);
                             found_subdir = true;
                         }
                     }
@@ -725,7 +881,7 @@ bool library_scan(Library *lib, const Config *cfg, ScanProgressCb cb, void *ud)
             }
             /* Use a single inferred platform for the whole root. */
             const PlatformDef *inferred = infer_platform_dir(root, NULL);
-            if (inferred) scan_platform_dir(&fresh, root, inferred, NULL, inferred->id, cb, ud);
+            if (inferred) scan_platform_dir(&fresh, root, inferred, NULL, inferred->id, &imported, cb, ud);
         }
         free_strv(entries, n);
     }
@@ -744,6 +900,10 @@ bool library_scan(Library *lib, const Config *cfg, ScanProgressCb cb, void *ud)
         for (int j = 0; j < lib->game_count; j++) {
             if (strcmp(fresh.games[i].rom_path, lib->games[j].rom_path) == 0) {
                 fresh.games[i].favorite = lib->games[j].favorite;
+                fresh.games[i].fixed = lib->games[j].fixed;
+                if (fresh.games[i].cover_aspect <= 0.0f &&
+                    lib->games[j].cover_aspect > 0.0f)
+                    fresh.games[i].cover_aspect = lib->games[j].cover_aspect;
                 fresh.games[i].last_played = lib->games[j].last_played;
                 fresh.games[i].play_count = lib->games[j].play_count;
                 fresh.games[i].play_seconds = lib->games[j].play_seconds;
@@ -753,9 +913,11 @@ bool library_scan(Library *lib, const Config *cfg, ScanProgressCb cb, void *ud)
             }
         }
     }
+    media_free(&imported);
     library_free(lib);
     *lib = fresh;
     library_save_cache(lib);
+    thumb_prune(180);
     if (cb) cb(ud, "扫描完成", 100);
     return true;
 }
@@ -832,14 +994,14 @@ void library_note_play(Library *lib, Game *game, int64_t seconds)
     game->play_count++;
     game->last_played = (int64_t)time(NULL);
     if (seconds > 0) game->play_seconds += seconds;
-    library_save_cache(lib);
+    library_save_game(game);
 }
 
 void library_toggle_favorite(Library *lib, Game *game)
 {
     if (!game) return;
     game->favorite = !game->favorite;
-    library_save_cache(lib);
+    library_save_game(game);
 }
 
 int library_total_games(const Library *lib) { return lib->game_count; }
@@ -858,56 +1020,224 @@ int64_t library_total_play_seconds(const Library *lib)
     return total;
 }
 
-/* ── Cache ────────────────────────────────────────────────────────────────── */
+/* ── Cache / SQLite index ─────────────────────────────────────────────────── */
 
 static char *cache_path(void)
 {
     return xasprintf("%s/library.tsv", taiji_config_dir());
 }
 
-void library_save_cache(const Library *lib)
+static char *db_path(void)
 {
-    char *path = cache_path();
-    size_t cap = 8192, len = 0;
-    char *buf = xmalloc(cap);
-    buf[0] = '\0';
-#define ADD(...) do { \
-        int need = snprintf(NULL, 0, __VA_ARGS__); \
-        while (len + (size_t)need + 1 > cap) { cap *= 2; buf = xrealloc(buf, cap); } \
-        len += (size_t)snprintf(buf + len, cap - len, __VA_ARGS__); \
-    } while (0)
-    ADD("TAIJI-LIBRARY\t1\n");
-    for (int i = 0; i < lib->platform_count; i++) {
-        Platform *p = &lib->platforms[i];
-        char *f[7] = {p->id, p->name, p->short_name, p->logo, p->root_dir, p->cover_path, NULL};
-        char *esc[6];
-        for (int k = 0; k < 6; k++) esc[k] = escape_field(f[k] ? f[k] : "");
-        ADD("P\t%s\t%s\t%s\t%s\t%s\t%s\t%d\n", esc[0], esc[1], esc[2], esc[3], esc[4], esc[5], p->game_count);
-        for (int k = 0; k < 6; k++) free(esc[k]);
-    }
-    for (int i = 0; i < lib->game_count; i++) {
-        Game *g = &lib->games[i];
-        char *f[19] = {
-            g->id, g->platform_id, g->name, g->sort_name, g->rom_path, g->cover_path,
-            g->logo_path, g->description, g->developer, g->publisher, g->genre,
-            g->release_date, g->command, NULL, NULL, NULL, NULL, NULL, NULL
-        };
-        char *esc[20];
-        for (int k = 0; k < 13; k++) esc[k] = escape_field(f[k] ? f[k] : "");
-        ADD("G\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%lld\t%d\t%lld\n",
-            esc[0], esc[1], esc[2], esc[3], esc[4], esc[5], esc[6], esc[7], esc[8],
-            esc[9], esc[10], esc[11], esc[12], g->players, g->favorite ? 1 : 0,
-            g->hidden ? 1 : 0, (long long)g->last_played, g->play_count,
-            (long long)g->play_seconds);
-        for (int k = 0; k < 13; k++) free(esc[k]);
-    }
-#undef ADD
-    write_file_atomic(path, buf, len);
-    free(buf);
-    free(path);
+    return xasprintf("%s/library.db", taiji_config_dir());
 }
 
-bool library_load_cache(Library *lib)
+const char *game_cover_path(const Game *game)
+{
+    if (!game) return NULL;
+    if (game->thumb_path && game->thumb_path[0]) return game->thumb_path;
+    return game->cover_path;
+}
+
+static sqlite3 *db_open(void)
+{
+    char *path = db_path();
+    sqlite3 *db = NULL;
+    int rc = sqlite3_open_v2(path, &db,
+                             SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE |
+                             SQLITE_OPEN_FULLMUTEX, NULL);
+    free(path);
+    if (rc != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return NULL;
+    }
+    sqlite3_busy_timeout(db, 3000);
+    sqlite3_exec(db, "PRAGMA journal_mode=WAL;"
+                     "PRAGMA synchronous=NORMAL;"
+                     "PRAGMA temp_store=MEMORY;", NULL, NULL, NULL);
+    const char *schema =
+        "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);"
+        "CREATE TABLE IF NOT EXISTS platforms ("
+        " id TEXT PRIMARY KEY, name TEXT, short_name TEXT, logo TEXT,"
+        " root_dir TEXT, cover_path TEXT, game_count INTEGER);"
+        "CREATE TABLE IF NOT EXISTS games ("
+        " id TEXT PRIMARY KEY, platform_id TEXT, name TEXT, sort_name TEXT,"
+        " rom_path TEXT UNIQUE, cover_path TEXT, thumb_path TEXT, logo_path TEXT,"
+        " description TEXT, developer TEXT, publisher TEXT, genre TEXT,"
+        " release_date TEXT, command TEXT, players INTEGER, favorite INTEGER,"
+        " fixed INTEGER, hidden INTEGER, last_played INTEGER, play_count INTEGER,"
+        " play_seconds INTEGER, cover_aspect REAL);"
+        "CREATE INDEX IF NOT EXISTS idx_games_platform ON games(platform_id);"
+        "CREATE INDEX IF NOT EXISTS idx_games_sort ON games(sort_name);"
+        "CREATE INDEX IF NOT EXISTS idx_games_rom ON games(rom_path);"
+        "CREATE TABLE IF NOT EXISTS media_assets ("
+        " norm TEXT NOT NULL, platform TEXT NOT NULL DEFAULT '',"
+        " path TEXT NOT NULL, score INTEGER NOT NULL,"
+        " PRIMARY KEY (norm, platform));"
+        "CREATE INDEX IF NOT EXISTS idx_media_path ON media_assets(path);";
+    sqlite3_exec(db, schema, NULL, NULL, NULL);
+    return db;
+}
+
+static const char *col_text(sqlite3_stmt *st, int col)
+{
+    const unsigned char *t = sqlite3_column_text(st, col);
+    return t ? (const char *)t : "";
+}
+
+static void bind_text(sqlite3_stmt *st, int idx, const char *v)
+{
+    sqlite3_bind_text(st, idx, v ? v : "", -1, SQLITE_TRANSIENT);
+}
+
+static bool library_save_db(const Library *lib)
+{
+    sqlite3 *db = db_open();
+    if (!db) return false;
+    sqlite3_exec(db, "BEGIN IMMEDIATE;", NULL, NULL, NULL);
+    sqlite3_exec(db, "DELETE FROM platforms; DELETE FROM games;", NULL, NULL, NULL);
+    sqlite3_stmt *st = NULL;
+    bool ok = true;
+    if (sqlite3_prepare_v2(db,
+            "INSERT INTO platforms(id,name,short_name,logo,root_dir,cover_path,game_count)"
+            " VALUES(?,?,?,?,?,?,?);", -1, &st, NULL) == SQLITE_OK) {
+        for (int i = 0; i < lib->platform_count; i++) {
+            const Platform *p = &lib->platforms[i];
+            sqlite3_reset(st);
+            sqlite3_clear_bindings(st);
+            bind_text(st, 1, p->id);
+            bind_text(st, 2, p->name);
+            bind_text(st, 3, p->short_name);
+            bind_text(st, 4, p->logo);
+            bind_text(st, 5, p->root_dir);
+            bind_text(st, 6, p->cover_path);
+            sqlite3_bind_int(st, 7, p->game_count);
+            if (sqlite3_step(st) != SQLITE_DONE) { ok = false; break; }
+        }
+        sqlite3_finalize(st);
+    } else ok = false;
+    if (ok && sqlite3_prepare_v2(db,
+            "INSERT INTO games(id,platform_id,name,sort_name,rom_path,cover_path,"
+            "thumb_path,logo_path,description,developer,publisher,genre,release_date,"
+            "command,players,favorite,fixed,hidden,last_played,play_count,play_seconds,"
+            "cover_aspect) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);",
+            -1, &st, NULL) == SQLITE_OK) {
+        for (int i = 0; i < lib->game_count; i++) {
+            const Game *g = &lib->games[i];
+            sqlite3_reset(st);
+            sqlite3_clear_bindings(st);
+            bind_text(st, 1, g->id);
+            bind_text(st, 2, g->platform_id);
+            bind_text(st, 3, g->name);
+            bind_text(st, 4, g->sort_name);
+            bind_text(st, 5, g->rom_path);
+            bind_text(st, 6, g->cover_path);
+            bind_text(st, 7, g->thumb_path);
+            bind_text(st, 8, g->logo_path);
+            bind_text(st, 9, g->description);
+            bind_text(st, 10, g->developer);
+            bind_text(st, 11, g->publisher);
+            bind_text(st, 12, g->genre);
+            bind_text(st, 13, g->release_date);
+            bind_text(st, 14, g->command);
+            sqlite3_bind_int(st, 15, g->players);
+            sqlite3_bind_int(st, 16, g->favorite ? 1 : 0);
+            sqlite3_bind_int(st, 17, g->fixed ? 1 : 0);
+            sqlite3_bind_int(st, 18, g->hidden ? 1 : 0);
+            sqlite3_bind_int64(st, 19, g->last_played);
+            sqlite3_bind_int(st, 20, g->play_count);
+            sqlite3_bind_int64(st, 21, g->play_seconds);
+            sqlite3_bind_double(st, 22, g->cover_aspect);
+            if (sqlite3_step(st) != SQLITE_DONE) { ok = false; break; }
+        }
+        sqlite3_finalize(st);
+    } else ok = false;
+    if (ok)
+        sqlite3_exec(db, "INSERT OR REPLACE INTO meta(key,value) VALUES('initialized','1');",
+                     NULL, NULL, NULL);
+    sqlite3_exec(db, ok ? "COMMIT;" : "ROLLBACK;", NULL, NULL, NULL);
+    sqlite3_close(db);
+    return ok;
+}
+
+static bool library_load_db(Library *lib)
+{
+    sqlite3 *db = db_open();
+    if (!db) return false;
+    bool initialized = false;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key='initialized';",
+                           -1, &st, NULL) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW &&
+            strcmp(col_text(st, 0), "1") == 0)
+            initialized = true;
+        sqlite3_finalize(st);
+    }
+    if (!initialized) {
+        sqlite3_close(db);
+        return false;
+    }
+    Library fresh;
+    library_init(&fresh);
+    if (sqlite3_prepare_v2(db,
+            "SELECT id,name,short_name,logo,root_dir,cover_path,game_count"
+            " FROM platforms ORDER BY rowid;", -1, &st, NULL) == SQLITE_OK) {
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            const char *id = col_text(st, 0);
+            const char *name = col_text(st, 1);
+            const char *short_name = col_text(st, 2);
+            const char *logo = col_text(st, 3);
+            const char *root = col_text(st, 4);
+            const char *cover = col_text(st, 5);
+            Platform *pl = platform_get(&fresh, id, name, short_name, logo, root);
+            free(pl->cover_path);
+            pl->cover_path = *cover ? xstrdup(cover) : NULL;
+            pl->game_count = sqlite3_column_int(st, 6);
+        }
+        sqlite3_finalize(st);
+    }
+    if (sqlite3_prepare_v2(db,
+            "SELECT id,platform_id,name,sort_name,rom_path,cover_path,thumb_path,"
+            "logo_path,description,developer,publisher,genre,release_date,command,"
+            "players,favorite,fixed,hidden,last_played,play_count,play_seconds,"
+            "cover_aspect FROM games ORDER BY rowid;", -1, &st, NULL) == SQLITE_OK) {
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            Game *g = game_add(&fresh);
+            g->id = xstrdup(col_text(st, 0));
+            g->platform_id = xstrdup(col_text(st, 1));
+            g->name = xstrdup(col_text(st, 2));
+            g->sort_name = xstrdup(col_text(st, 3));
+            g->rom_path = xstrdup(col_text(st, 4));
+            const char *cp = col_text(st, 5);
+            g->cover_path = *cp ? xstrdup(cp) : NULL;
+            const char *tp = col_text(st, 6);
+            g->thumb_path = *tp ? xstrdup(tp) : NULL;
+            const char *lp = col_text(st, 7);
+            g->logo_path = *lp ? xstrdup(lp) : NULL;
+            g->description = xstrdup(col_text(st, 8));
+            g->developer = xstrdup(col_text(st, 9));
+            g->publisher = xstrdup(col_text(st, 10));
+            g->genre = xstrdup(col_text(st, 11));
+            g->release_date = xstrdup(col_text(st, 12));
+            g->command = xstrdup(col_text(st, 13));
+            g->players = sqlite3_column_int(st, 14);
+            g->favorite = sqlite3_column_int(st, 15) != 0;
+            g->fixed = sqlite3_column_int(st, 16) != 0;
+            g->hidden = sqlite3_column_int(st, 17) != 0;
+            g->last_played = sqlite3_column_int64(st, 18);
+            g->play_count = sqlite3_column_int(st, 19);
+            g->play_seconds = sqlite3_column_int64(st, 20);
+            g->cover_aspect = (float)sqlite3_column_double(st, 21);
+        }
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+    library_free(lib);
+    *lib = fresh;
+    return true;
+}
+
+static bool library_load_tsv(Library *lib)
 {
     char *path = cache_path();
     char *data = read_file(path, NULL);
@@ -952,6 +1282,7 @@ bool library_load_cache(Library *lib)
                 Game *g = game_add(&fresh);
                 char *v[20];
                 for (int i = 0; i < 19; i++) v[i] = unescape_field(fields[i]);
+                bool fixed = n >= 20 && atoi(fields[19]) != 0;
                 g->id = xstrdup(v[0]);
                 g->platform_id = xstrdup(v[1]);
                 g->name = xstrdup(v[2]);
@@ -967,6 +1298,8 @@ bool library_load_cache(Library *lib)
                 g->command = xstrdup(v[12]);
                 g->players = atoi(v[13]);
                 g->favorite = atoi(v[14]) != 0;
+                g->fixed = fixed;
+                g->cover_aspect = 0.0f;
                 g->hidden = atoi(v[15]) != 0;
                 g->last_played = atoll(v[16]);
                 g->play_count = atoi(v[17]);
@@ -978,5 +1311,142 @@ bool library_load_cache(Library *lib)
     free(data);
     library_free(lib);
     *lib = fresh;
+    return true;
+}
+
+void library_save_cache(const Library *lib)
+{
+    if (!lib) return;
+    library_save_db(lib);
+}
+
+void library_clear_data(Library *lib)
+{
+    if (lib) {
+        library_free(lib);
+        library_init(lib);
+    }
+    sqlite3 *db = db_open();
+    if (!db) return;
+    sqlite3_exec(db,
+        "BEGIN IMMEDIATE;"
+        "DELETE FROM games; DELETE FROM platforms; DELETE FROM media_assets;"
+        "INSERT OR REPLACE INTO meta(key,value) VALUES('initialized','1');"
+        "COMMIT;", NULL, NULL, NULL);
+    sqlite3_close(db);
+}
+
+static bool path_within_dir(const char *path, const char *dir)
+{
+    if (!path || !*path || !dir || !*dir) return false;
+    size_t n = strlen(dir);
+    while (n > 1 && dir[n - 1] == '/') n--;
+    if (strncmp(path, dir, n) != 0) return false;
+    return path[n] == '\0' || path[n] == '/';
+}
+
+int library_clear_media(Library *lib, const char *media_dir)
+{
+    int cleared = 0;
+    if (lib && media_dir && *media_dir) {
+        for (int i = 0; i < lib->game_count; i++) {
+            Game *g = &lib->games[i];
+            if (path_within_dir(g->cover_path, media_dir)) {
+                free(g->cover_path);
+                g->cover_path = NULL;
+                free(g->thumb_path);
+                g->thumb_path = NULL;
+                g->cover_aspect = 0.0f;
+                cleared++;
+            }
+        }
+        for (int i = 0; i < lib->platform_count; i++) {
+            Platform *p = &lib->platforms[i];
+            if (path_within_dir(p->cover_path, media_dir)) {
+                free(p->cover_path);
+                p->cover_path = NULL;
+            }
+        }
+    }
+    sqlite3 *db = db_open();
+    if (db) {
+        sqlite3_exec(db, "DELETE FROM media_assets;", NULL, NULL, NULL);
+        sqlite3_close(db);
+    }
+    if (lib) library_save_cache(lib);
+    return cleared;
+}
+
+int library_prune_missing(Library *lib)
+{
+    if (!lib) return 0;
+    int w = 0, removed = 0;
+    for (int i = 0; i < lib->game_count; i++) {
+        Game *g = &lib->games[i];
+        bool ok = g->rom_path && g->rom_path[0] && file_exists(g->rom_path) &&
+                  g->platform_id && g->platform_id[0] &&
+                  g->name && g->name[0];
+        if (!ok) {
+            game_free(g);
+            memset(g, 0, sizeof(*g));
+            removed++;
+            continue;
+        }
+        if (w != i) {
+            lib->games[w] = *g;
+            memset(g, 0, sizeof(*g));
+        }
+        w++;
+    }
+    lib->game_count = w;
+    if (removed > 0) {
+        for (int p = 0; p < lib->platform_count; p++) {
+            Platform *pl = &lib->platforms[p];
+            int cnt = 0;
+            for (int i = 0; i < lib->game_count; i++)
+                if (lib->games[i].platform_id &&
+                    strcmp(lib->games[i].platform_id, pl->id) == 0)
+                    cnt++;
+            pl->game_count = cnt;
+        }
+        library_save_cache(lib);
+    }
+    return removed;
+}
+
+void library_save_game(const Game *g)
+{
+    if (!g || !g->rom_path) return;
+    sqlite3 *db = db_open();
+    if (!db) return;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db,
+            "UPDATE games SET favorite=?,fixed=?,hidden=?,last_played=?,"
+            "play_count=?,play_seconds=?,command=?,cover_aspect=?,"
+            "thumb_path=?,cover_path=? WHERE rom_path=?;",
+            -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int(st, 1, g->favorite ? 1 : 0);
+        sqlite3_bind_int(st, 2, g->fixed ? 1 : 0);
+        sqlite3_bind_int(st, 3, g->hidden ? 1 : 0);
+        sqlite3_bind_int64(st, 4, g->last_played);
+        sqlite3_bind_int(st, 5, g->play_count);
+        sqlite3_bind_int64(st, 6, g->play_seconds);
+        bind_text(st, 7, g->command);
+        sqlite3_bind_double(st, 8, g->cover_aspect);
+        bind_text(st, 9, g->thumb_path);
+        bind_text(st, 10, g->cover_path);
+        bind_text(st, 11, g->rom_path);
+        sqlite3_step(st);
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+}
+
+bool library_load_cache(Library *lib)
+{
+    if (library_load_db(lib)) return true;
+    if (!library_load_tsv(lib)) return false;
+    /* First start after upgrade: persist the legacy TSV as SQLite. */
+    library_save_db(lib);
     return true;
 }

@@ -104,6 +104,8 @@ static lv_font_t *g_font_title;
 static lv_font_t *g_font_row;
 static lv_font_t *g_font_small;
 static lv_font_t *g_font_tiny;
+static lv_font_t *g_font_power;
+static int g_power_font_px;
 
 static lv_obj_t *g_panel;
 static lv_obj_t *g_list;   /* scrollable rows viewport inside the sheet */
@@ -117,6 +119,11 @@ static bool g_has_input;
 static bool g_has_progress;
 static bool g_has_image;
 static bool g_has_block;
+static bool g_has_actions;         /* text form: show Cancel / Confirm */
+static lv_obj_t *g_btn_cancel;
+static lv_obj_t *g_btn_ok;
+static lv_obj_t *g_btn_cancel_label;
+static lv_obj_t *g_btn_ok_label;
 static lv_obj_t *g_title;
 static lv_obj_t *g_hint;
 static lv_obj_t *g_foot;
@@ -385,9 +392,22 @@ static void send_cmd(const char *fmt, ...)
            (struct sockaddr *)&addr, sizeof(addr));
 }
 
+static bool obj_hit(lv_obj_t *o, int x, int y)
+{
+    if (!o || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return false;
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    return x >= a.x1 && x <= a.x2 && y >= a.y1 && y <= a.y2;
+}
+
 static void dialog_activate_at(int x, int y)
 {
-    if (!g_visible || !g_list || g_row_count <= 0) return;
+    if (!g_visible) return;
+    if (g_has_actions) {
+        if (obj_hit(g_btn_cancel, x, y)) { send_cmd("cancel"); return; }
+        if (obj_hit(g_btn_ok, x, y)) { send_cmd("confirm"); return; }
+    }
+    if (!g_list || g_row_count <= 0) return;
     lv_area_t la;
     lv_obj_get_coords(g_list, &la);
     if (x < la.x1 || x > la.x2 || y < la.y1 || y > la.y2) return;
@@ -537,9 +557,94 @@ static const struct wl_seat_listener seat_listener = {
 
 /* ── ui ──────────────────────────────────────────────────────────────────── */
 
+/* Power menu: size from the screen height, not the dialog's width-derived
+ * scale, so the four buttons and their labels stay large and readable on
+ * 4:3 / 3:2 panels too (they used to be ~30% smaller than on 16:9). */
+/* Tell the compositor which pill rects need their own glass lens.  The
+ * dialog is a layer-shell client, so the compositor owns the backdrop blur;
+ * sending the four power buttons lets it draw each pill as real liquid glass
+ * on the background plane instead of one flat full-screen frost. */
+static int g_cards_sent_n = -1;
+static int g_cards_sent[16 * 5];
+
+static void dialog_cards_send(const int *rects, int n)
+{
+    if (n == g_cards_sent_n) {
+        bool same = true;
+        for (int i = 0; i < n * 5; i++)
+            if (rects[i] != g_cards_sent[i]) { same = false; break; }
+        if (same) return;
+    }
+    g_cards_sent_n = n;
+    for (int i = 0; i < n * 5; i++)
+        g_cards_sent[i] = rects[i];
+
+    char cmd[1024];
+    int used;
+    if (n <= 0) {
+        used = snprintf(cmd, sizeof(cmd), "dialog-cards 0\n");
+    } else {
+        used = snprintf(cmd, sizeof(cmd), "dialog-cards %d", n);
+        for (int i = 0; i < n && used > 0 && used < (int)sizeof(cmd) - 48; i++) {
+            used += snprintf(cmd + used, sizeof(cmd) - (size_t)used,
+                             " %d %d %d %d %d",
+                             rects[i * 5 + 0], rects[i * 5 + 1],
+                             rects[i * 5 + 2], rects[i * 5 + 3],
+                             rects[i * 5 + 4]);
+        }
+        if (used > 0 && used < (int)sizeof(cmd) - 1) {
+            cmd[used++] = '\n';
+            cmd[used] = '\0';
+        }
+    }
+    char path[PATH_MAX];
+    const char *sock = getenv("TAIJI_COMPOSITOR_SOCKET");
+    if (sock && *sock) {
+        if (sock[0] == '/') {
+            snprintf(path, sizeof(path), "%s", sock);
+        } else {
+            const char *rt = getenv("XDG_RUNTIME_DIR");
+            snprintf(path, sizeof(path), "%s/%s", rt && *rt ? rt : "/tmp", sock);
+        }
+    } else {
+        const char *rt = getenv("XDG_RUNTIME_DIR");
+        snprintf(path, sizeof(path), "%s/taiji-compositor.sock",
+                 rt && *rt ? rt : "/tmp");
+    }
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+        size_t off = 0;
+        while (off < (size_t)used) {
+            ssize_t w = write(fd, cmd + off, (size_t)used - off);
+            if (w <= 0) break;
+            off += (size_t)w;
+        }
+        /* Drain the one-line reply before closing: closing first made the
+         * compositor's reply hit EPIPE/SIGPIPE. */
+        char reply[128];
+        (void)read(fd, reply, sizeof(reply));
+    }
+    close(fd);
+}
+
+static void power_metrics(int *rh, int *gap)
+{
+    int h = (int)lround((double)g_h * 0.124);
+    int g = (int)lround((double)g_h * 0.0167);
+    if (h < 44) h = 44;
+    if (g < 8) g = 8;
+    if (rh) *rh = h;
+    if (gap) *gap = g;
+}
+
 static void layout_rows(void)
 {
-    int lh = lv_font_get_line_height(g_font_row);
+    int lh = lv_font_get_line_height(g_power ? g_font_power : g_font_row);
     if (g_confirm) {
         int margin = SC(32);
         int gap = SC(18);
@@ -578,10 +683,16 @@ static void layout_rows(void)
     /* Row height is 120 px at the reference 1080p output, with the type
      * centred in it; the list scrolls, the sheet height is fixed.  Never go
      * below the text plus its padding if the font metrics differ. */
-    int rh = g_power ? lh + 2 * SC(30) : SC(120);
-    int min_rh = (lh > vh ? lh : vh) + SC(24);
-    if (rh < min_rh) rh = min_rh;
-    int gap = g_power ? SC(14) : SC(8);
+    int rh = SC(120);
+    int gap = SC(8);
+    if (g_power) {
+        power_metrics(&rh, &gap);
+        int min_rh = lh + SC(20);
+        if (rh < min_rh) rh = min_rh;
+    } else {
+        int min_rh = (lh > vh ? lh : vh) + SC(24);
+        if (rh < min_rh) rh = min_rh;
+    }
     /* Derive the row width from the sheet, not lv_obj_get_width(g_list):
      * on the first layout after a resize the list still reports its previous
      * (larger) width, which pushed the right-hand value column outside the
@@ -593,23 +704,21 @@ static void layout_rows(void)
         if (!r) continue;
         lv_obj_set_pos(r, 0, i * (rh + gap));
         lv_obj_set_size(r, rw, rh);
-        if (!g_power) uik_style_glass_row(r);
-        if (g_power) {
-            /* Pill buttons with a frosted-glass body: the compositor blur is
-             * behind the full-screen sheet, this translucent fill + bright
-             * rim makes each button read as the same material. */
-            lv_obj_set_style_radius(r, rh / 2, 0);
-            lv_obj_set_style_bg_color(r, lv_color_hex(
-                uik.light ? uik.card_top : 0xEAF2FF), 0);
-            lv_obj_set_style_bg_grad_color(r, lv_color_hex(
-                uik.light ? uik.bg : 0x93AFCB), 0);
-            lv_obj_set_style_bg_grad_dir(r, LV_GRAD_DIR_VER, 0);
-            lv_obj_set_style_bg_opa(r, uik.light ? 120 : 46, 0);
-            /* No per-button outline: the faint rim read as a grey box
-             * around every power action.  Keep only the glass body; the
-             * focus ring is the selection cue. */
+        if (!g_power) {
+            lv_obj_set_style_radius(r, SC(uik.radius_card), 0);
+            lv_obj_set_style_bg_opa(r, LV_OPA_TRANSP, 0);
             lv_obj_set_style_border_width(r, 0, 0);
-            lv_obj_set_style_border_opa(r, 0, 0);
+            lv_obj_set_style_shadow_width(r, 0, 0);
+        }
+        if (g_power) {
+            /* Pure glass: transparent body + a faint neutral rim, no tinted
+             * gradient fill; the compositor supplies the blur/refraction. */
+            uik_style_glass_pill(r, rh / 2);
+            lv_obj_set_style_bg_opa(r, LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_grad_dir(r, LV_GRAD_DIR_NONE, 0);
+            lv_obj_set_style_border_width(r, 1, 0);
+            lv_obj_set_style_border_color(r, lv_color_hex(uik.line), 0);
+            lv_obj_set_style_border_opa(r, 26, 0);
             lv_obj_set_style_shadow_width(r, 0, 0);
             lv_obj_set_style_shadow_opa(r, 0, 0);
         }
@@ -691,6 +800,7 @@ static int overlay_theme_preset(const Config *cfg)
     return preset;
 }
 
+static bool g_reduce_motion;
 static bool refresh_theme(void)
 {
     Config cfg;
@@ -698,6 +808,7 @@ static bool refresh_theme(void)
     config_load(&cfg);
     int preset = overlay_theme_preset(&cfg);
     int lang = cfg.language == 1 ? 1 : 0;
+    g_reduce_motion = cfg.reduce_motion;
     config_free(&cfg);
     bool changed = false;
     if (preset != g_theme_preset) {
@@ -756,6 +867,34 @@ static void build_ui(void)
                               SC(18), 0, 10, lv_font_get_line_height(g_font_row));
     lv_obj_add_flag(g_input_box, LV_OBJ_FLAG_HIDDEN);
 
+    g_btn_cancel = lv_obj_create(g_panel);
+    lv_obj_remove_style_all(g_btn_cancel);
+    lv_obj_remove_flag(g_btn_cancel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(g_btn_cancel,
+        lv_color_hex(uik.light ? uik.card_top : 0xEAF2FF), 0);
+    lv_obj_set_style_bg_opa(g_btn_cancel, uik.light ? 130 : 44, 0);
+    lv_obj_set_style_border_width(g_btn_cancel, 1, 0);
+    lv_obj_set_style_border_color(g_btn_cancel,
+        lv_color_hex(uik.light ? uik.line : 0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(g_btn_cancel, uik.light ? 90 : 60, 0);
+    g_btn_cancel_label = uik_label(g_btn_cancel, tr("取消"), g_font_small,
+                                   uik.white, 0, 0, 10, 10);
+    lv_obj_set_style_text_align(g_btn_cancel_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_add_flag(g_btn_cancel, LV_OBJ_FLAG_HIDDEN);
+
+    g_btn_ok = lv_obj_create(g_panel);
+    lv_obj_remove_style_all(g_btn_ok);
+    lv_obj_remove_flag(g_btn_ok, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(g_btn_ok, lv_color_hex(uik.accent), 0);
+    lv_obj_set_style_bg_opa(g_btn_ok, 235, 0);
+    lv_obj_set_style_border_width(g_btn_ok, 1, 0);
+    lv_obj_set_style_border_color(g_btn_ok, lv_color_hex(uik.accent), 0);
+    lv_obj_set_style_border_opa(g_btn_ok, 240, 0);
+    g_btn_ok_label = uik_label(g_btn_ok, tr("确定"), g_font_small,
+                               0xFFFFFF, 0, 0, 10, 10);
+    lv_obj_set_style_text_align(g_btn_ok_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_add_flag(g_btn_ok, LV_OBJ_FLAG_HIDDEN);
+
     g_spinner = lv_spinner_create(g_panel);
     lv_obj_set_size(g_spinner, SC(64), SC(64));
     lv_obj_set_style_arc_width(g_spinner, SC(5), LV_PART_MAIN);
@@ -776,7 +915,17 @@ static void build_ui(void)
     lv_obj_add_flag(g_block, LV_OBJ_FLAG_HIDDEN);
 
     for (int i = 0; i < DLG_ROWS; i++) {
-        g_rows[i] = uik_glass_card(g_list, 0, 0, 10, 10);
+        /* List rows are plain transparent hit/geometry boxes.  Drawing a
+         * bordered glass card per row put a second rounded outline just
+         * inside the sheet border (very visible on the right/bottom as
+         * overlapping frames); the sheet owns the only border, and the
+         * rainbow focus ring marks the selected row. */
+        g_rows[i] = lv_obj_create(g_list);
+        lv_obj_remove_style_all(g_rows[i]);
+        lv_obj_set_style_bg_opa(g_rows[i], LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(g_rows[i], 0, 0);
+        lv_obj_set_style_shadow_width(g_rows[i], 0, 0);
+        lv_obj_remove_flag(g_rows[i], LV_OBJ_FLAG_SCROLLABLE);
         g_row_labels[i] = uik_label(g_rows[i], "", g_font_row, uik.white,
                                     0, 0, 10, 10);
         g_row_values[i] = uik_label(g_rows[i], "", g_font_tiny, uik.white,
@@ -812,36 +961,65 @@ static void fit_panel(void)
 {
     lv_obj_set_size(g_panel, g_w, g_h);
     if (g_power) {
-        /* Full-screen frost; only the four rounded buttons are drawn, sized
-         * from their own labels instead of a fixed box. */
+        /* Full-screen frost; only the four rounded buttons are drawn.  Keep
+         * the sheet itself fully transparent so it never shifts the hue. */
         lv_obj_set_style_radius(g_panel, 0, 0);
         lv_obj_set_style_border_width(g_panel, 0, 0);
-        lv_obj_set_style_bg_opa(g_panel, 46, 0);
-        int lh = lv_font_get_line_height(g_font_row);
-        int rh = lh + 2 * SC(30);
-        int gap = SC(14);
+        lv_obj_set_style_bg_opa(g_panel, LV_OPA_TRANSP, 0);
+        int px = (int)lround((double)g_h * 0.045);
+        if (px < 24) px = 24;
+        if (!g_font_power || g_power_font_px != px) {
+            g_font_power = load_cjk_font(px, (lv_font_t *)&lv_font_montserrat_28);
+            g_power_font_px = px;
+        }
+        for (int i = 0; i < DLG_ROWS; i++)
+            if (g_row_labels[i])
+                lv_obj_set_style_text_font(g_row_labels[i], g_font_power, 0);
+        int lh = lv_font_get_line_height(g_font_power);
+        int rh = 0, gap = 0;
+        power_metrics(&rh, &gap);
+        int min_rh = lh + SC(20);
+        if (rh < min_rh) rh = min_rh;
         int text_w = 0;
         for (int i = 0; i < g_row_count; i++) {
             if (!g_row_labels[i]) continue;
             lv_point_t sz = {0, 0};
             lv_txt_get_size(&sz, lv_label_get_text(g_row_labels[i]),
-                            g_font_row, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+                            g_font_power, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
             if (sz.x > text_w) text_w = sz.x;
         }
-        int rw = text_w + 2 * SC(64);
-        if (rw < SC(280)) rw = SC(280);
+        int rw = (int)lround((double)rh * 2.65);
+        if (rw < text_w + 2 * SC(32)) rw = text_w + 2 * SC(32);
         int max_w = (int)((float)g_w * 0.64f);
         if (rw > max_w) rw = max_w;
         int stack = g_row_count * (rh + gap) - gap;
         int ly = (g_h - stack) / 2;
         if (ly < SC(16)) ly = SC(16);
-        lv_obj_set_pos(g_list, (g_w - rw) / 2, ly);
+        int list_x = (g_w - rw) / 2;
+        lv_obj_set_pos(g_list, list_x, ly);
         lv_obj_set_size(g_list, rw, stack);
         g_power_row_w = rw;
         layout_rows();
         restyle_rows();
+        {
+            int rects[16 * 5];
+            int n = g_row_count < 16 ? g_row_count : 16;
+            if (n < 0) n = 0;
+            for (int i = 0; i < n; i++) {
+                rects[i * 5 + 0] = list_x;
+                rects[i * 5 + 1] = ly + i * (rh + gap);
+                rects[i * 5 + 2] = rw;
+                rects[i * 5 + 3] = rh;
+                rects[i * 5 + 4] = rh / 2;
+            }
+            dialog_cards_send(rects, n);
+        }
         return;
     }
+    dialog_cards_send(NULL, 0);
+    for (int i = 0; i < DLG_ROWS; i++)
+        if (g_row_labels[i])
+            lv_obj_set_style_text_font(g_row_labels[i], g_font_row, 0);
     lv_obj_set_style_radius(g_panel, SC(uik.radius_panel), 0);
     lv_obj_set_style_border_width(g_panel, 1, 0);
     /* New liquid glass: the compositor supplies the subtle blur; the sheet is
@@ -885,7 +1063,10 @@ static void fit_panel(void)
     lv_obj_set_size(g_hint, g_w - SC(44), sub_h);
     if (g_foot) lv_obj_add_flag(g_foot, LV_OBJ_FLAG_HIDDEN);
     int top = SC(12) + title_h + (hint_shown ? SC(6) + sub_h : 0) + SC(12);
-    int bottom = SC(12);
+    int act_h = SC(48);
+    int act_gap = SC(12);
+    int act_margin = SC(22);
+    int bottom = SC(12) + (g_has_actions ? act_h + SC(10) : 0);
     int content_h = g_h - top - bottom;
     if (content_h < SC(60)) content_h = SC(60);
     if (g_image) {
@@ -921,6 +1102,34 @@ static void fit_panel(void)
          * to push the list ~50 px down and left a gap under the title. */
         if (g_has_input) top += SC(64) + SC(12);
     }
+    if (g_btn_cancel && g_btn_ok) {
+        int bw = SC(132);
+        int ok_x = g_w - act_margin - bw;
+        int cancel_x = ok_x - act_gap - bw;
+        int by = g_h - SC(12) - act_h;
+        lv_obj_set_pos(g_btn_cancel, cancel_x, by);
+        lv_obj_set_size(g_btn_cancel, bw, act_h);
+        lv_obj_set_style_radius(g_btn_cancel, act_h / 2, 0);
+        lv_obj_set_pos(g_btn_ok, ok_x, by);
+        lv_obj_set_size(g_btn_ok, bw, act_h);
+        lv_obj_set_style_radius(g_btn_ok, act_h / 2, 0);
+        int lh = lv_font_get_line_height(g_font_small);
+        if (g_btn_cancel_label) {
+            lv_obj_set_size(g_btn_cancel_label, bw, lh);
+            lv_obj_set_pos(g_btn_cancel_label, 0, (act_h - lh) / 2);
+        }
+        if (g_btn_ok_label) {
+            lv_obj_set_size(g_btn_ok_label, bw, lh);
+            lv_obj_set_pos(g_btn_ok_label, 0, (act_h - lh) / 2);
+        }
+        if (g_has_actions) {
+            lv_obj_remove_flag(g_btn_cancel, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(g_btn_ok, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(g_btn_cancel, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(g_btn_ok, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
     if (g_list) {
         lv_obj_set_scroll_dir(g_list, LV_DIR_VER);
         int list_h = g_h - top - bottom;
@@ -954,6 +1163,7 @@ static void apply_state(char *msg)
     bool hint_set = false;
     g_confirm = false;
     g_has_input = false;
+    g_has_actions = false;
     g_has_progress = false;
     g_has_image = false;
     g_has_block = false;
@@ -1010,11 +1220,19 @@ static void apply_state(char *msg)
                 if (val) g_kb_offset = atoi(val);
                 break;
             }
+            if (lab && strcmp(lab, "@actions") == 0) {
+                g_has_actions = true;
+                break;
+            }
             if (g_row_count >= DLG_ROWS) break;
-            if (g_row_labels[g_row_count] && lab)
-                lv_label_set_text(g_row_labels[g_row_count], tr(lab));
-            if (g_row_values[g_row_count] && val)
-                lv_label_set_text(g_row_values[g_row_count], tr(val));
+            if (g_row_labels[g_row_count])
+                lv_label_set_text(g_row_labels[g_row_count],
+                                  lab ? tr(lab) : "");
+            /* Clear stale right-hand text when a row has no value (menus used
+             * to keep values from the previous dialog, e.g. the app editor). */
+            if (g_row_values[g_row_count])
+                lv_label_set_text(g_row_values[g_row_count],
+                                  val ? tr(val) : "");
             lv_obj_remove_flag(g_rows[g_row_count], LV_OBJ_FLAG_HIDDEN);
             g_row_count++;
             break;
@@ -1107,7 +1325,9 @@ static void ring_composite(uint8_t *dst)
     int rx = (int)a.x1, ry = (int)a.y1;
     int w = (int)(a.x2 - a.x1 + 1), h = (int)(a.y2 - a.y1 + 1);
     if (w < 12 || h < 12) return;
-    float phase = (float)(fmod((double)now_ms() / 1000.0 * 0.35, 1.0));
+    float phase = g_reduce_motion
+                      ? 0.0f
+                      : (float)(fmod((double)now_ms() / 1000.0 * 0.35, 1.0));
     float cx = (float)w * 0.5f, cy = (float)h * 0.5f;
     float inset = RING_INSET * g_ui_scale;
     float halfw = RING_HALF_W * g_ui_scale;
@@ -1213,8 +1433,9 @@ static void apply_size(void)
 
 /* ── frame pacing ──────────────────────────────────────────────────────────
  * The overlay follows Taiji's own UI refresh setting (config.ini refresh_hz:
- * 0 = auto, 60 or 120).  It is re-read every couple of seconds so changing
- * the setting takes effect without restarting this process. */
+ * 0 = auto, otherwise the chosen panel refresh rate).  It is re-read every
+ * couple of seconds so changing the setting takes effect without restarting
+ * this process. */
 static int frame_interval_ms(void)
 {
     static int cached = 8;
@@ -1244,12 +1465,10 @@ static int frame_interval_ms(void)
             if (sscanf(line, "refresh_hz=%d", &hz) == 1) break;
         fclose(f);
     }
-    if (hz == 60) {
-        cached = 16;
-        return cached;
-    }
-    if (hz == 120) {
-        cached = 8;
+    if (hz > 0) {
+        cached = 1000 / hz;
+        if (cached < 4) cached = 4;
+        if (cached > 40) cached = 40;
         return cached;
     }
     /* Auto: follow the compositor's published output refresh (mHz). */
@@ -1293,9 +1512,9 @@ static void present(void)
         lv_refr_now(NULL);
         g_damage_full = false;
     }
-    memset(b->data, 0, b->size);
     size_t copy = b->size < g_buf_size ? b->size : g_buf_size;
     memcpy(b->data, g_buf, copy);
+    if (b->size > copy) memset((uint8_t *)b->data + copy, 0, b->size - copy);
     ring_composite((uint8_t *)b->data);
     b->busy = true;
     wl_surface_attach(g_surface, b->buffer, 0, 0);
@@ -1365,6 +1584,7 @@ static void show_panel(void)
 
 static void hide_panel(void)
 {
+    dialog_cards_send(NULL, 0);
     g_visible = false;
     g_configured = false;
     g_first_configure = true;
@@ -1444,9 +1664,9 @@ int main(void)
     theme_init();
     refresh_theme();
     g_disp = lv_display_create(g_w, g_h);
-    g_buf_cap = (size_t)DLG_MAX_W * DLG_MAX_H * 4u;
-    g_buf = calloc(1, g_buf_cap);
-    if (!g_buf) return 1;
+    g_buf_cap = 0;
+    g_buf = NULL;
+    if (!ensure_buf()) return 1;
     lv_display_set_color_format(g_disp, LV_COLOR_FORMAT_ARGB8888_PREMULTIPLIED);
     lv_display_set_buffers(g_disp, g_buf, NULL, (uint32_t)g_buf_size,
                            LV_DISPLAY_RENDER_MODE_FULL);
@@ -1462,7 +1682,26 @@ int main(void)
             { .fd = sock, .events = POLLIN },
             { .fd = wl_fd, .events = POLLIN },
         };
-        int rc = poll(fds, 2, 8);
+        int timeout = 50;
+        if (g_visible && g_configured) {
+            int64_t now = now_ms();
+            bool busy = g_damage_full || g_has_progress;
+            bool ring = g_row_count > 0 && g_selected >= 0 &&
+                        g_selected < g_row_count;
+            if (now >= next) {
+                if (busy || ring) {
+                    next = now + (busy ? frame_interval_ms() : 33);
+                    present();
+                } else {
+                    next = now + 50;
+                }
+            }
+            int64_t rem = next - now_ms();
+            if (rem < 4) rem = 4;
+            if (rem > 33) rem = 33;
+            timeout = (int)rem;
+        }
+        int rc = poll(fds, 2, timeout);
         if (rc < 0 && errno != EINTR) break;
         if (fds[0].revents & POLLIN) {
             static char msg[32768];
@@ -1482,6 +1721,10 @@ int main(void)
                     if (peek_size(msg, &pw, &ph))
                         want = dialog_scale_for(pw);
                     bool theme_changed = refresh_theme();
+                    bool was_visible = g_visible;
+                    int prev_w = g_w, prev_h = g_h;
+                    bool prev_power = g_power;
+                    int64_t now_rcv = now_ms();
                     if (fabsf(want - g_built_scale) > 0.05f || theme_changed) {
                         /* New output scale: rebuild the sheet content so the
                          * fonts and paddings match the new sheet size. */
@@ -1495,6 +1738,10 @@ int main(void)
                         if (old) lv_obj_delete(old);
                         g_panel = NULL;
                         g_list = NULL;
+                        g_btn_cancel = NULL;
+                        g_btn_ok = NULL;
+                        g_btn_cancel_label = NULL;
+                        g_btn_ok_label = NULL;
                         for (int i = 0; i < DLG_ROWS; i++) {
                             g_rows[i] = NULL;
                             g_row_labels[i] = NULL;
@@ -1506,17 +1753,30 @@ int main(void)
                     } else {
                         apply_state(msg);
                     }
-                    show_panel();
+                    /* Focus-only updates (D-pad / tap on the power menu)
+                     * arrive as a full show datagram every key press.  The
+                     * layer, shm buffers and the compositor glass rects have
+                     * not changed, so repaint the existing surface instead of
+                     * tearing down/recreating 10 MB of shm buffers and
+                     * recommitting the layer on every press. */
+                    if (was_visible && g_configured &&
+                        prev_w == g_w && prev_h == g_h &&
+                        prev_power == g_power && !g_need_resize) {
+                        lv_obj_set_size(lv_screen_active(), g_w, g_h);
+                        fit_panel();
+                        present();
+                        next = now_rcv + 33;
+                    } else {
+                        show_panel();
+                        next = 0;
+                    }
                 }
             }
         }
         if (fds[1].revents & (POLLIN | POLLERR)) {
             if (wl_display_dispatch(g_dpy) < 0) break;
         }
-        if (g_visible && g_configured && now_ms() >= next) {
-            next = now_ms() + frame_interval_ms();
-            present();
-        }
+        /* frame pacing is driven from the poll timeout above */
     }
     hide_panel();
     free_bufs();

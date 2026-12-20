@@ -157,7 +157,7 @@ static bool fill_xdg_target(struct taiji_server *server,
 	out->scene_tree = view->scene_tree;
 	out->is_taiji = app_id_is_taiji(view->xdg_toplevel->app_id,
 		view->xdg_toplevel->title) || view->workspace == TAIJI_WORKSPACE_TAIJI;
-	if (view->fullscreen) {
+	if (view->fullscreen || view->fill_output) {
 		struct taiji_output *toutput = wl_container_of(
 			server->outputs.next, toutput, link);
 		struct wlr_box box = {0};

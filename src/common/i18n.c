@@ -64,6 +64,10 @@ static const Entry ENTRIES[] = {
 
     /* 显示设置 */
     {"界面缩放", "UI scale"},
+    {"第三方应用缩放", "Third-party app scale"},
+    {"第三方应用缩放（全局）", "Third-party app scale (global)"},
+    {"跟随界面缩放", "Follow UI scale"},
+    {"跟随全局缩放", "Follow global scale"},
     {"主题预设", "Theme"},
     {"游戏网格列数", "Game grid columns"},
     {"显示封面侧栏", "Cover side panel"},
@@ -103,6 +107,8 @@ static const Entry ENTRIES[] = {
     {"排序方式", "Sort"},
     {"筛选游戏", "Filter"},
     {"界面缩放已更新", "UI scale updated"},
+    {"第三方应用缩放已更新", "Third-party app scale updated"},
+    {"应用缩放已更新", "App scale updated"},
     {"主题已切换", "Theme changed"},
     {"已切换为自动主题", "Automatic theme enabled"},
 
@@ -1375,6 +1381,10 @@ static const Entry ENTRIES[] = {
 
 static const Entry PHRASES[] = {
     /* 长词优先，避免把“文件夹”拆成 File 夹 */
+    {"跟随界面缩放", "Follow UI scale"},
+    {"跟随全局缩放", "Follow global scale"},
+    {"跟随界面", "Follow UI"},
+    {"跟随全局", "Follow global"},
     {"连接服务器", "Connect to server"},
     {"文件夹", "Folder"},
     {"正在扫描", "Scanning"},

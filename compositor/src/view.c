@@ -142,7 +142,7 @@ void taiji_view_apply_geometry(struct taiji_view *view) {
 		return;
 	}
 
-	if (!view->fullscreen) {
+	if (!view->fullscreen && !view->fill_output) {
 		if (view->saved_width > 0 && view->saved_height > 0 &&
 				!view->xdg_toplevel->base->initial_commit) {
 			/* Keep the normal floating geometry; a scale change should not
@@ -190,6 +190,29 @@ void taiji_view_set_fullscreen(struct taiji_view *view, bool fullscreen) {
 	wlr_log(WLR_INFO, "view app_id=%s fullscreen=%d",
 		view->xdg_toplevel->app_id != NULL ?
 		view->xdg_toplevel->app_id : "?", fullscreen);
+}
+
+void taiji_view_set_fill_output(struct taiji_view *view, bool fill) {
+	if (view == NULL || view->fill_output == fill) {
+		return;
+	}
+	if (fill) {
+		view->saved_x = view->scene_tree->node.x;
+		view->saved_y = view->scene_tree->node.y;
+		struct wlr_box *geo = &view->xdg_toplevel->base->geometry;
+		view->saved_width = geo->width > 0 ? geo->width :
+			TAIJI_DEFAULT_WINDOW_WIDTH;
+		view->saved_height = geo->height > 0 ? geo->height :
+			TAIJI_DEFAULT_WINDOW_HEIGHT;
+	}
+	view->fill_output = fill;
+	taiji_view_apply_geometry(view);
+	if (fill) {
+		wlr_scene_node_raise_to_top(&view->scene_tree->node);
+	}
+	wlr_log(WLR_INFO, "view app_id=%s fill_output=%d",
+		view->xdg_toplevel->app_id != NULL ?
+		view->xdg_toplevel->app_id : "?", fill);
 }
 
 void taiji_focus_view(struct taiji_view *view) {

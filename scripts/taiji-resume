@@ -11,6 +11,27 @@ SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || printf '.')
 . "$SELF_DIR/taiji-task-lib" 2>/dev/null || . /usr/libexec/taiji/taiji-task-lib
 SCALE_HELPER="${TAIJI_SCALE_HELPER:-$SELF_DIR/taiji-scale}"
 [ -x "$SCALE_HELPER" ] || SCALE_HELPER="/usr/libexec/taiji/taiji-scale"
+CONFIG_DIR="${TAIJI_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/taiji}"
+APP_SCALE_PCT=""
+if [ -f "$CONFIG_DIR/apps.tsv" ]; then
+    APP_SCALE_PCT="$(awk -F '\t' -v id="$ID" '$1 == id { print $16; exit }' "$CONFIG_DIR/apps.tsv" 2>/dev/null | tr -d ' \r\n')"
+fi
+case "$APP_SCALE_PCT" in
+    100|125|150|175|200) ;;
+    *) APP_SCALE_PCT="" ;;
+esac
+APP_SCALE_FACTOR=""
+if [ -n "$APP_SCALE_PCT" ]; then
+    APP_SCALE_FACTOR="$(awk -v p="$APP_SCALE_PCT" 'BEGIN { printf "%.2f", p / 100.0 }')"
+fi
+scale_app() {
+    [ -x "$SCALE_HELPER" ] || return 0
+    if [ -n "$APP_SCALE_FACTOR" ]; then
+        "$SCALE_HELPER" app "$APP_SCALE_FACTOR" >/dev/null 2>&1 || true
+    else
+        "$SCALE_HELPER" app >/dev/null 2>&1 || true
+    fi
+}
 [ -f "$STATE_FILE" ] || exit 1
 
 TASK_FILE="$(task_find "$ID" || true)"
@@ -81,11 +102,11 @@ if command -v swaymsg >/dev/null 2>&1; then
         # otherwise the still-visible Taiji window is rescaled in place and
         # the overview visibly jumps before it disappears.
         SWAYSOCK="$sock" swaymsg -s "$sock" workspace "$WORKSPACE" >/dev/null 2>&1 || true
-        [ -x "$SCALE_HELPER" ] && "$SCALE_HELPER" app >/dev/null 2>&1 || true
+        scale_app
         SWAYSOCK="$sock" swaymsg -s "$sock" fullscreen enable >/dev/null 2>&1 || true
     elif [ "${TAIJI_SESSION_MODE:-}" = "wayland" ]; then
         swaymsg workspace "$WORKSPACE" >/dev/null 2>&1 || true
-        [ -x "$SCALE_HELPER" ] && "$SCALE_HELPER" app >/dev/null 2>&1 || true
+        scale_app
         swaymsg fullscreen enable >/dev/null 2>&1 || true
     fi
 elif [ "${TAIJI_SESSION_MODE:-}" = "x11" ] && command -v wmctrl >/dev/null 2>&1; then

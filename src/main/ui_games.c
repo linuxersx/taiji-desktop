@@ -242,8 +242,8 @@ static void build_card(App *app, lv_obj_t *parent, GameList *list, int idx,
     lv_obj_set_style_shadow_opa(wrap, PAL.is_light ? 30 : 60, 0);
     lv_obj_set_style_shadow_spread(wrap, 0, 0);
     lv_obj_set_style_clip_corner(wrap, true, 0);
-    if (g->cover_path && g->cover_path[0] && file_exists(g->cover_path)) {
-        lv_obj_t *im = ui_image(wrap, g->cover_path, 0, 0, img, img, 14, true);
+    if (game_cover_path(g) && g->cover_path && file_exists(g->cover_path)) {
+        lv_obj_t *im = ui_image(wrap, game_cover_path(g), 0, 0, img, img, 14, false);
         lv_obj_set_style_bg_opa(im, LV_OPA_TRANSP, 0);
     } else {
         char glyph[8] = {0};
@@ -267,6 +267,14 @@ static void build_card(App *app, lv_obj_t *parent, GameList *list, int idx,
         lv_obj_set_style_border_width(fav, 1, 0);
         lv_obj_set_style_border_color(fav, lv_color_hex(0xFFFFFFFF), 0);
         lv_obj_set_style_border_opa(fav, 130, 0);
+    }
+    if (g->fixed) {
+        int fd = ui_clamp(img / 10, 10, 16);
+        lv_obj_t *pin = ui_rect(wrap, 8, 8, fd, fd, fd / 2, PAL.accent2);
+        lv_obj_set_style_bg_opa(pin, 235, 0);
+        lv_obj_set_style_border_width(pin, 1, 0);
+        lv_obj_set_style_border_color(pin, lv_color_hex(0xFFFFFFFF), 0);
+        lv_obj_set_style_border_opa(pin, 130, 0);
     }
     /* Keep one clean, ellipsized line.  Letting long titles wrap made the
      * row heights uneven and let text bleed into the neighbouring card. */

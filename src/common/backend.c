@@ -245,7 +245,6 @@ static float g_stick_mag;
 static int g_stick_candidate;
 static uint32_t g_stick_candidate_since;
 static int g_kbd_dir;
-static bool g_nav_present;
 
 static void emit(Backend *b, InputAction a, const char *text)
 {
@@ -274,6 +273,31 @@ static void open_controller(Backend *b, int index)
     if (vendor == 0x045e) b->controller_family = 1;
     else if (vendor == 0x054c) b->controller_family = 2;
     else if (vendor == 0x057e) b->controller_family = 3;
+    /* SDL's built-in Switch Pro mapping expects a capture button in the raw
+     * evdev button list, but the kernel exposes capture as KEY_RECORD (below
+     * BTN_MISC) so SDL skips it and every later button is shifted by one:
+     * L->L3, ZL->R, ZR->ZL, Minus->ZR, Plus->Minus, Home->Plus, etc.
+     * Install the exact evdev layout for the Nintendo Switch Pro controller
+     * (we force evdev for all apps so hotkeyd's EVIOCGRAB works). */
+    Uint16 product = SDL_GameControllerGetProduct(b->controller);
+    if (vendor == 0x057e && product == 0x2009) {
+        SDL_GUID guid = SDL_GetGamepadGUIDForID(b->controller_id);
+        char gs[64] = {0};
+        SDL_GUIDToString(guid, gs, sizeof(gs));
+        char map[768];
+        snprintf(map, sizeof(map),
+                 "%s,Nintendo Switch Pro Controller,"
+                 "a:b0,b:b1,x:b3,y:b2,back:b8,start:b9,guide:b10,"
+                 "leftshoulder:b4,rightshoulder:b5,"
+                 "lefttrigger:b6,righttrigger:b7,"
+                 "leftstick:b11,rightstick:b12,"
+                 "leftx:a0,lefty:a1,rightx:a2,righty:a3,"
+                 "dpup:h0.1,dpleft:h0.8,dpdown:h0.4,dpright:h0.2",
+                 gs);
+        if (!SDL_SetGamepadMapping(b->controller_id, map))
+            fprintf(stderr, "[taiji] switch pro mapping override failed: %s\n",
+                    SDL_GetError());
+    }
 #endif
 #if SDL_VERSION_ATLEAST(2, 0, 14)
     if (b->controller_family == 0) {
@@ -474,14 +498,12 @@ static void nav_step(Backend *b, int dir, uint32_t now, bool fresh,
         g_nav_next = now + first_ms;
         taiji_debug_log("nav %s (press)", dir_name(dir));
         emit(b, (InputAction)dir, NULL);
-        g_nav_present = true;
         return;
     }
     if ((int32_t)(now - g_nav_next) >= 0) {
         g_nav_next = now + repeat_ms;
         taiji_debug_log("nav %s (repeat)", dir_name(dir));
         emit(b, (InputAction)dir, NULL);
-        g_nav_present = true;
     }
 }
 
@@ -647,12 +669,6 @@ static void process_gamepad(Backend *b)
     } else {
         nav_step(b, dir, now, fresh, 340, 130);
     }
-    if (g_nav_present) {
-        g_nav_present = false;
-        lv_refr_now(NULL);
-        backend_present(b);
-    }
-
     memcpy(g_btn_prev, g_btn_cur, sizeof(g_btn_prev));
 }
 
@@ -1268,7 +1284,7 @@ int backend_display_refresh_hz(Backend *b)
 
 void backend_set_refresh_limit(Backend *b, int hz)
 {
-    if (hz != 0 && hz != 60 && hz != 120) hz = 0;
+    if (hz < 0 || hz > 500) hz = 0;
     g_refresh_limit = hz;
     g_refresh_effective = g_refresh_limit > 0 ? g_refresh_limit
                                               : g_refresh_detected;

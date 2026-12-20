@@ -46,6 +46,7 @@ typedef struct {
     int terminal;      /* AppTerminal */
     bool terminal_custom;
     bool on_return_custom;
+    int scale;         /* 0 = follow global app_scale, else 100..200 percent */
 } AppEntry;
 
 typedef struct {

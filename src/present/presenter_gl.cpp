@@ -216,13 +216,18 @@ public:
 
     void set_fade(float f) override { fade_ = std::max(0.0f, std::min(1.0f, f)); }
 
+    void set_reduce_motion(bool on) override { reduce_motion_ = on; }
     void set_focus_rect(int x, int y, int w, int h, int radius, bool on) override
     {
         focus_target_[0] = (float)x; focus_target_[1] = (float)y;
         focus_target_[2] = (float)w; focus_target_[3] = (float)h;
         focus_target_r_ = (float)radius;
         focus_target_on_ = on && w > 4 && h > 4;
-        if (focus_target_on_ && !focus_on_) {
+        if (!focus_target_on_) {
+            focus_on_ = false;
+            return;
+        }
+        if (reduce_motion_ || !focus_on_) {
             for (int i = 0; i < 4; i++) focus_[i] = focus_target_[i];
             focus_r_ = focus_target_r_;
             focus_on_ = true;
@@ -248,6 +253,10 @@ public:
             last_anim_ms_ = now_ms;
             if (!focus_target_on_) {
                 focus_on_ = false;
+            } else if (reduce_motion_) {
+                for (int i = 0; i < 4; i++) focus_[i] = focus_target_[i];
+                focus_r_ = focus_target_r_;
+                focus_on_ = true;
             } else {
                 float dx = focus_target_[0] - focus_[0];
                 float dy = focus_target_[1] - focus_[1];
@@ -277,7 +286,8 @@ public:
             glUniform1f(glGetUniformLocation(prog_, "u_focus_r"), focus_r_);
             double now = (double)SDL_GetTicks() / 1000.0;
             glUniform1f(glGetUniformLocation(prog_, "u_phase"),
-                        (float)(now * 0.35 - (long)(now * 0.35)));
+                        reduce_motion_ ? 0.0f
+                            : (float)(now * 0.35 - (long)(now * 0.35)));
             glBindVertexArray(vao_);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             glBindVertexArray(0);
@@ -313,6 +323,7 @@ private:
     float focus_target_r_ = 8.0f;
     bool focus_on_ = false;
     bool focus_target_on_ = false;
+    bool reduce_motion_ = false;
     uint32_t last_anim_ms_ = 0;
     double last_ms_ = 0.0;
     std::string name_;

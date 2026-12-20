@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <getopt.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +64,7 @@ static double parse_scale(const char *value) {
 }
 
 int main(int argc, char *argv[]) {
+	signal(SIGPIPE, SIG_IGN);
 	struct taiji_config config = {
 		.socket_name = getenv("TAIJI_SOCKET"),
 		.startup_cmd = getenv("TAIJI_STARTUP_CMD"),

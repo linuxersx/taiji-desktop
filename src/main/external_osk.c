@@ -296,11 +296,11 @@ static void apply_text(App *app, const char *text)
     } else if (app->modal == MODAL_SEARCH) {
         append_text(app->search_buf, sizeof(app->search_buf), text);
         app->search_focus = 0;
-        ui_refresh_modal(app);
+        ui_refresh_modal_input(app);
     } else if (app->modal == MODAL_TEXT) {
         append_text(app->input_buf, sizeof(app->input_buf), text);
         app->input_cursor = (int)strlen(app->input_buf);
-        ui_refresh_modal(app);
+        ui_refresh_modal_input(app);
     }
 }
 
@@ -316,11 +316,11 @@ static void apply_clear(App *app)
     } else if (app->modal == MODAL_SEARCH) {
         app->search_buf[0] = '\0';
         app->search_focus = 0;
-        ui_refresh_modal(app);
+        ui_refresh_modal_input(app);
     } else if (app->modal == MODAL_TEXT) {
         app->input_buf[0] = '\0';
         app->input_cursor = 0;
-        ui_refresh_modal(app);
+        ui_refresh_modal_input(app);
     }
 }
 
@@ -336,11 +336,11 @@ static void apply_backspace(App *app)
     } else if (app->modal == MODAL_SEARCH) {
         utf8_backspace(app->search_buf);
         app->search_focus = 0;
-        ui_refresh_modal(app);
+        ui_refresh_modal_input(app);
     } else if (app->modal == MODAL_TEXT) {
         utf8_backspace(app->input_buf);
         app->input_cursor = (int)strlen(app->input_buf);
-        ui_refresh_modal(app);
+        ui_refresh_modal_input(app);
     }
 }
 

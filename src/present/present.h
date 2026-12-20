@@ -59,6 +59,8 @@ public:
     /* Flowing focus ring: conic rainbow border around (x, y, w, h) in the
      * LVGL coordinate space (top-left origin). */
     virtual void set_focus_rect(int x, int y, int w, int h, int radius, bool on) = 0;
+    /* Freeze the flowing rainbow hue and focus-frame sliding (Reduce motion). */
+    virtual void set_reduce_motion(bool on) { (void)on; }
     /* True while a focus-frame move animation is still running. */
     virtual bool focus_animating() const { return false; }
 

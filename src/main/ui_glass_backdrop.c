@@ -849,7 +849,17 @@ typedef struct {
 static BakeEntry g_bake[BAKE_CACHE_MAX];
 static uint32_t g_bake_gen;
 
-void backdrop_invalidate_bakes(void) { g_bake_gen++; }
+void backdrop_invalidate_bakes(void)
+{
+    g_bake_gen++;
+    for (int i = 0; i < BAKE_CACHE_MAX; i++) {
+        if (g_bake[i].buf && g_bake[i].gen != g_bake_gen) {
+            free(g_bake[i].buf);
+            g_bake[i].buf = NULL;
+            g_bake[i].bytes = 0;
+        }
+    }
+}
 
 void backdrop_set_live_mode(bool on) { g_live_mode = on; }
 void backdrop_set_gpu_ok(bool on) { g_gpu_ok = on; }
@@ -986,6 +996,7 @@ void backdrop_set_modal_build(bool on)
     g_modal_build = on;
 }
 
+
 static bool presenter_glass_active(void)
 {
     if (!g_presenter_checked) {
@@ -1056,6 +1067,7 @@ void backdrop_push_glass(void)
             /* Dialog glass is body-less: just blur + rim. */
             g->tint_amt = 0.0f;
         }
+
         g->alpha = s->modal ? 1.0f : (s->active ? 0.95f : 0.92f);
         g->active = s->active ? 1 : 0;
         g->modal = s->modal ? 1 : 0;
@@ -1097,6 +1109,13 @@ void backdrop_push_glass(void)
 static void backdrop_live_refresh(void)
 {
     if (!g_gpu_live || g_live_refreshing || g_surface_count <= 0) return;
+    if (presenter_glass_active()) {
+        /* Presenter-side glass renders every visible surface directly from
+         * the wallpaper each frame; no GPU bake targets are needed. */
+        g_live_dirty = false;
+        g_live_pending = false;
+        return;
+    }
     g_live_refreshing = true;
 
     bool need_snapshot = false;
@@ -1375,6 +1394,11 @@ void backdrop_live_reposition(void)
 void backdrop_live_invalidate(void)
 {
     if (!live_backend_enable()) return;
+    if (presenter_glass_active()) {
+        g_live_dirty = false;
+        g_live_pending = false;
+        return;
+    }
     /* Movement/focus and scrollbar events used to re-render every chrome job
      * from an unchanged wallpaper, which blinked the old flat material for a
      * frame.  Only a genuinely new/changed surface or wallpaper needs a pass. */
@@ -1410,12 +1434,33 @@ static BakeEntry *bake_lookup(const GlassSurface *s)
     return NULL;
 }
 
+#define BAKE_CACHE_BYTES_MAX (8u * 1024u * 1024u)
+
 static void bake_store(const GlassSurface *s)
 {
     if (!s || !s->buf) return;
     size_t bytes = (size_t)s->w * (size_t)s->h * 4u;
     if (bytes > 8u * 1024u * 1024u) return;   /* do not cache huge panels */
     if ((long)s->w * s->h < 40000L) return;    /* small chips are cheap */
+    /* Keep the total cache footprint bounded; evict smallest entries first. */
+    size_t total = 0;
+    for (int i = 0; i < BAKE_CACHE_MAX; i++)
+        if (g_bake[i].buf && g_bake[i].gen == g_bake_gen)
+            total += g_bake[i].bytes;
+    while (total + bytes > BAKE_CACHE_BYTES_MAX) {
+        size_t smallest = (size_t)-1;
+        int victim = -1;
+        for (int i = 0; i < BAKE_CACHE_MAX; i++) {
+            if (!g_bake[i].buf || g_bake[i].gen != g_bake_gen) continue;
+            size_t sz = g_bake[i].bytes;
+            if (sz < smallest) { smallest = sz; victim = i; }
+        }
+        if (victim < 0) return;
+        total -= g_bake[victim].bytes;
+        free(g_bake[victim].buf);
+        g_bake[victim].buf = NULL;
+        g_bake[victim].bytes = 0;
+    }
     int slot = -1;
     for (int i = 0; i < BAKE_CACHE_MAX; i++) {
         if (!g_bake[i].buf) { slot = i; break; }
@@ -2244,10 +2289,11 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     /* Modal/dialog glass bakes its own frosted canvas from the page
      * snapshot; letting the presenter draw it samples only the wallpaper and
      * leaves the page text sharp underneath the sheet. */
-    /* In-app dialogs bake their own frosted canvas from the frozen page.
-     * Presenter glass has no page texture for them, so the sheet would be
-     * transparent and the page would show through it. */
-    s->gpu = gpu_live && !g_modal_build;
+    /* In-app dialogs also use the live GPU liquid material.  With presenter
+     * glass they sample the presenter's page texture; without it the GPU pass
+     * renders into s->buf.  CPU bake is only the fallback when GPU glass is
+     * unavailable (s->gpu == false). */
+    s->gpu = gpu_live;
     /* Always sample the wallpaper for the live chrome as well.  Sampling the
      * live page snapshot made the category strip pick up app icons and text
      * underneath it, and every refresh had to hide/restore the chrome.  The
@@ -2263,39 +2309,56 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     s->modal = g_modal_build;
     s->use_page = g_modal_build && g_modal_use_page;
     s->from_wallpaper = !s->use_page;
-    s->buf = malloc((size_t)w * (size_t)h * 4u);
-    if (!s->buf) {
-        free(s);
-        return create_solid_surface(p, x, y, w, h, radius, tint, liquid,
-                                    active);
+    bool presenter_gpu = s->gpu && presenter_glass_active();
+    static uint32_t empty_px;
+    if (presenter_gpu) {
+        /* The presenter draws this surface per frame from the static
+         * wallpaper; its hidden LVGL canvas never displays pixels.  Skip the
+         * w*h*4 backing store (tens of MB across cached pages). */
+        s->buf = NULL;
+        memset(&s->dsc, 0, sizeof(s->dsc));
+        s->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+        s->dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+        s->dsc.header.w = 1;
+        s->dsc.header.h = 1;
+        s->dsc.header.stride = 4;
+        s->dsc.data = (const uint8_t *)&empty_px;
+        s->dsc.data_size = 4;
+    } else {
+        s->buf = malloc((size_t)w * (size_t)h * 4u);
+        if (!s->buf) {
+            free(s);
+            return create_solid_surface(p, x, y, w, h, radius, tint, liquid,
+                                        active);
+        }
+        /* Opaque safety fill: if the backdrop is unavailable or a bake is skipped
+         * the card must never be left transparent/garbage, otherwise the previous
+         * page (or uninitialised heap) shows through the glass. */
+        {
+            /* Start from a wallpaper-tinted frosted colour, not the dark surface
+             * navy.  The GPU pass replaces this within a frame or two; until then
+             * the panel reads as muted glass instead of a black rectangle. */
+            uint32_t base = PAL.surface & 0x00FFFFFFu;
+            uint8_t wr = 128, wg = 128, wb = 128;
+            backdrop_wallpaper_rgb(x + w / 2, y + h / 2, &wr, &wg, &wb);
+            uint32_t br = (base >> 16) & 0xFF, bg = (base >> 8) & 0xFF,
+                     bb = base & 0xFF;
+            uint32_t rr = (br * 5 + wr * 4) / 9;
+            uint32_t rg = (bg * 5 + wg * 4) / 9;
+            uint32_t rb = (bb * 5 + wb * 4) / 9;
+            uint32_t fill = 0xFF000000u | (rr << 16) | (rg << 8) | rb;
+            size_t n = (size_t)w * (size_t)h;
+            for (size_t i = 0; i < n; i++) s->buf[i] = fill;
+        }
+        memset(&s->dsc, 0, sizeof(s->dsc));
+        s->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+        s->dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+        s->dsc.header.w = (uint32_t)w;
+        s->dsc.header.h = (uint32_t)h;
+        s->dsc.header.stride = (uint32_t)(w * 4);
+        s->dsc.data = (const uint8_t *)s->buf;
+        s->dsc.data_size = (uint32_t)((size_t)w * (size_t)h * 4u);
     }
-    /* Opaque safety fill: if the backdrop is unavailable or a bake is skipped
-     * the card must never be left transparent/garbage, otherwise the previous
-     * page (or uninitialised heap) shows through the glass. */
-    {
-        /* Start from a wallpaper-tinted frosted colour, not the dark surface
-         * navy.  The GPU pass replaces this within a frame or two; until then
-         * the panel reads as muted glass instead of a black rectangle. */
-        uint32_t base = PAL.surface & 0x00FFFFFFu;
-        uint8_t wr = 128, wg = 128, wb = 128;
-        backdrop_wallpaper_rgb(x + w / 2, y + h / 2, &wr, &wg, &wb);
-        uint32_t br = (base >> 16) & 0xFF, bg = (base >> 8) & 0xFF,
-                 bb = base & 0xFF;
-        uint32_t rr = (br * 5 + wr * 4) / 9;
-        uint32_t rg = (bg * 5 + wg * 4) / 9;
-        uint32_t rb = (bb * 5 + wb * 4) / 9;
-        uint32_t fill = 0xFF000000u | (rr << 16) | (rg << 8) | rb;
-        size_t n = (size_t)w * (size_t)h;
-        for (size_t i = 0; i < n; i++) s->buf[i] = fill;
-    }
-    memset(&s->dsc, 0, sizeof(s->dsc));
-    s->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-    s->dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
-    s->dsc.header.w = (uint32_t)w;
-    s->dsc.header.h = (uint32_t)h;
-    s->dsc.header.stride = (uint32_t)(w * 4);
-    s->dsc.data = (const uint8_t *)s->buf;
-    s->dsc.data_size = (uint32_t)((size_t)w * (size_t)h * 4u);
     s->canvas = lv_image_create(p);
     lv_image_set_src(s->canvas, &s->dsc);
     lv_obj_set_pos(s->canvas, 0, 0);
@@ -2331,32 +2394,34 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     lv_obj_set_style_shadow_width(p, 0, 0);
     surface_register(s);
     lv_obj_add_event_cb(p, surface_delete_cb, LV_EVENT_DELETE, s);
-    BakeEntry *hit = bake_lookup(s);
-    if (hit && hit->bytes == (size_t)s->w * (size_t)s->h * 4u && !s->modal) {
-        memcpy(s->buf, hit->buf, hit->bytes);
-    } else if (hit && hit->bytes == (size_t)s->w * (size_t)s->h * 4u) {
-        /* Dialog rows are 70-100px wide and tiny on this screen; many share a
-         * size but sit over different page content.  A size-only cache hit
-         * would paint them with another row's frosted crop, so always bake. */
-        bake_surface(s);
-    } else if (g_blur && !s->gpu) {
-        bake_surface(s);
-        bake_store(s);
-    } else if (g_blur) {
-        /* GPU chrome is rendered by backdrop_live_flush() before the page is
-         * presented.  The CPU bake is only a fallback, so do not pay for it on
-         * every preview rebuild.  The opaque fill above prevents garbage. */
-    } else {
-        /* No backdrop yet: the opaque fill above keeps the card solid.  Do
-         * not cache this placeholder, or every same-sized card would inherit
-         * the flat colour. */
-        static bool logged;
-        if (!logged) {
-            logged = true;
-            fprintf(stderr, "[glass] backdrop unavailable; using solid fallback\n");
+    if (s->buf) {
+        BakeEntry *hit = bake_lookup(s);
+        if (hit && hit->bytes == (size_t)s->w * (size_t)s->h * 4u && !s->modal) {
+            memcpy(s->buf, hit->buf, hit->bytes);
+        } else if (hit && hit->bytes == (size_t)s->w * (size_t)s->h * 4u) {
+            /* Dialog rows are 70-100px wide and tiny on this screen; many share a
+             * size but sit over different page content.  A size-only cache hit
+             * would paint them with another row's frosted crop, so always bake. */
+            bake_surface(s);
+        } else if (g_blur && !s->gpu) {
+            bake_surface(s);
+            bake_store(s);
+        } else if (g_blur) {
+            /* GPU chrome is rendered by backdrop_live_flush() before the page is
+             * presented.  The CPU bake is only a fallback, so do not pay for it on
+             * every preview rebuild.  The opaque fill above prevents garbage. */
+        } else {
+            /* No backdrop yet: the opaque fill above keeps the card solid.  Do
+             * not cache this placeholder, or every same-sized card would inherit
+             * the flat colour. */
+            static bool logged;
+            if (!logged) {
+                logged = true;
+                fprintf(stderr, "[glass] backdrop unavailable; using solid fallback\n");
+            }
         }
     }
-    if (s->gpu) {
+    if (s->gpu && !presenter_glass_active()) {
         g_live_dirty = true;
         backdrop_live_invalidate();
         /* A brand-new panel must get its material immediately; the 140 ms

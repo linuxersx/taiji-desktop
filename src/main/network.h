@@ -26,6 +26,7 @@ typedef struct {
 void network_wifi_scan(WifiState *state, bool rescan);
 void network_wifi_scan_async(bool rescan);
 bool network_wifi_scan_take(WifiState *state);
+bool network_wifi_scanning(void);
 bool network_wifi_radio(bool *enabled, bool *available);
 bool network_wifi_toggle(bool enabled, char *error, size_t error_size);
 bool network_wifi_connect(const char *ssid, const char *password,

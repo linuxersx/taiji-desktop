@@ -47,6 +47,8 @@ void present_set_page_live(bool live);
 void present_set_page_pass(bool pass);
 /* Submit the visible glass rectangles for the next present_frame(). */
 void present_set_glass(const PresentGlass *items, int count);
+/* Freeze focus-ring hue/motion animations when the Reduce motion option is on. */
+void present_set_reduce_motion(bool on);
 
 #ifdef __cplusplus
 }

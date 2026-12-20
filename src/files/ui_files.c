@@ -157,6 +157,7 @@ static bool files_load(App *app);
 static void files_scan_locations(App *app);
 static void files_sidebar_activate(App *app, int index);
 static void files_share_input(App *app, InputAction action);
+static void files_toggle_sidebar(App *app);
 static void files_share_from_menu(App *app);
 static void files_up(App *app);
 static void files_enter_dir(App *app, const char *name);
@@ -175,6 +176,7 @@ bool app_files_pick_supported(App *app)
     if (!app_files_available()) return false;
     return app->text_purpose == TEXT_ROOT ||
            app->text_purpose == TEXT_ROOT_PICK ||
+           app->text_purpose == TEXT_MEDIA_PICK ||
            app->text_purpose == TEXT_APP_ICON ||
            app->text_purpose == TEXT_EXTRACT_DIR ||
            app->text_purpose == TEXT_SMB_SHARE_PATH ||
@@ -221,7 +223,8 @@ static void files_pick_restore_text(App *app)
 {
     Screen screen = app->files_pick_return;
     bool extract = app->text_purpose == TEXT_EXTRACT_DIR;
-    bool root_pick = app->text_purpose == TEXT_ROOT_PICK;
+    bool root_pick = app->text_purpose == TEXT_ROOT_PICK ||
+                      app->text_purpose == TEXT_MEDIA_PICK;
     app->files_pick = FILES_PICK_NONE;
     app->screen = extract ? SCREEN_FILES : screen;
     app->status_on_bar = false;
@@ -262,6 +265,29 @@ static void files_pick_accept(App *app, const char *path)
         app_save_settings(app);
         app_rebuild(app);
         ui_toast(app, "目录已添加，正在扫描...");
+        app_rescan(app);
+        return;
+    }
+    if (app->text_purpose == TEXT_MEDIA_PICK) {
+        char *abs = path_absolute(path);
+        if (!abs || !dir_exists(abs)) {
+            free(abs);
+            ui_toast(app, "目录不存在，请检查路径");
+            return;
+        }
+        Screen ret = app->files_pick_return;
+        app->files_pick = FILES_PICK_NONE;
+        app->modal = MODAL_NONE;
+        app->status_on_bar = false;
+        app->nav_on_bar = false;
+        app->menu_bar_focus = false;
+        app->side_nav = false;
+        app->screen = ret;
+        free(app->config.media_dir);
+        app->config.media_dir = abs;
+        app_save_settings(app);
+        app_rebuild(app);
+        ui_toast(app, "媒体库已导入，正在刷新封面...");
         app_rescan(app);
         return;
     }
@@ -2193,6 +2219,11 @@ void input_files(App *app, InputAction action)
         files_action_refresh(app);
         return;
     }
+    /* Minus/View toggles the location rail, matching the toolbar hint. */
+    if (action == IN_SELECT) {
+        files_toggle_sidebar(app);
+        return;
+    }
     if (app->files_pick != FILES_PICK_NONE) {
         app->files_on_sidebar = false;
         input_files_pick(app, action);
@@ -2368,19 +2399,39 @@ static void files_tool_hidden_cb(lv_event_t *e)
 {
     files_action_toggle_hidden(lv_event_get_user_data(e));
 }
-static void files_tool_side_cb(lv_event_t *e)
+static void files_toggle_sidebar(App *app)
 {
-    App *app = lv_event_get_user_data(e);
-    app->files_sidebar_open = !app->files_sidebar_open;
+    if (app->layout.w < 400)
+        app->files_sidebar_open = !app->files_sidebar_open;
+    else
+        app->files_sidebar_hidden = !app->files_sidebar_hidden;
     app->files_on_sidebar = false;
     app_rebuild(app);
 }
 
+static void files_tool_side_cb(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    if (app) files_toggle_sidebar(app);
+}
+
+static int files_tool_size(void);
+
 static int files_keycap_width(const char *key)
 {
     const char *label = (key && *key) ? key : "L2";
-    int w = ui_unscale_x(ui_text_width(label, (uint32_t)strlen(label), FONT_XS, 0)) + 8;
-    return ui_clamp(w, 18, 28);
+    int w = ui_unscale_x(ui_text_width(label, (uint32_t)strlen(label), FONT_XS, 0)) + 10;
+    int maxw = strlen(label) > 2 ? 54 : 30;
+    return ui_clamp(w, 20, maxw);
+}
+
+static int files_tool_key_gap(void) { return 4; }
+
+static int files_tool_group_w(const char *key)
+{
+    int d = files_tool_size();
+    if (!key || !*key) return d;
+    return files_keycap_width(key) + files_tool_key_gap() + d;
 }
 
 static int files_tool_size(void)
@@ -2463,20 +2514,38 @@ static lv_obj_t *files_tool_icon(lv_obj_t *parent, const char *icon,
     return label;
 }
 
-/* Circular glass icon button, like the toolbar buttons in Finder: no keycap,
- * icon centred, thin rim and a soft shadow. */
+/* Circular glass icon button with an optional keycap hint to its left. */
 static lv_obj_t *files_tool_button(App *app, lv_obj_t *parent, int x, int y,
                                    const char *icon, const char *key,
                                    lv_event_cb_t cb)
 {
-    (void)key;
     int d = files_tool_size();
-    lv_obj_t *b = ui_glass_chip(parent, x, y, d, d, false);
-    if (!b) return NULL;
-    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
-    files_tool_icon(b, icon, FONT_SM, PAL.text2, d);
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, app);
-    return b;
+    int kw = (key && *key) ? files_keycap_width(key) : 0;
+    int gap = kw ? files_tool_key_gap() : 0;
+    int gw = kw + gap + d;
+    lv_obj_t *g = lv_obj_create(parent);
+    if (!g) return NULL;
+    lv_obj_remove_style_all(g);
+    lv_obj_set_pos(g, ui_scale_x(x), ui_scale_y(y));
+    lv_obj_set_size(g, ui_scale_x(gw), ui_scale_y(d));
+    lv_obj_remove_flag(g, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(g, LV_OBJ_FLAG_CLICKABLE);
+    int bx = 0;
+    if (kw) {
+        /* Plain key hint next to the icon, not a framed keycap chip. */
+        int th = ui_text_height(FONT_XS);
+        lv_obj_t *kl = ui_label_center(g, key, FONT_XS, PAL.text2,
+                                       0, (d - th) / 2, kw, th);
+        if (kl) lv_obj_set_style_pad_all(kl, 0, 0);
+        bx = kw + gap;
+    }
+    lv_obj_t *b = ui_glass_chip(g, bx, 0, d, d, false);
+    if (b) {
+        lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
+        files_tool_icon(b, icon, FONT_SM, PAL.text2, d);
+    }
+    lv_obj_add_event_cb(g, cb, LV_EVENT_CLICKED, app);
+    return g;
 }
 
 static void file_row_pressed(lv_event_t *e)
@@ -3360,6 +3429,16 @@ static void files_more_cb(lv_event_t *e)
     if (app) app_input(app, IN_START, NULL);
 }
 
+/* Toolbar geometry for dynamic status/path sizing (design units). The path
+ * uses the full width when no transient status is shown, so the three tool
+ * buttons stay visible on 4:3 layouts instead of collapsing into "...". */
+static int g_files_path_x_d;
+static int g_files_path_full_w_d;
+static int g_files_status_right_d;
+static int g_files_status_max_w_d;
+static int g_files_status_scale_x;
+#define FILES_TOOL_GAP_D 8
+
 void ui_build_files(App *app)
 {
     if (!app->files_loaded) app_files_enter(app);
@@ -3375,12 +3454,18 @@ void ui_build_files(App *app)
     ui_screen_background(app, NULL, PAL.accent);
 
     bool narrow = L->w < 400;
-    bool show_side = !narrow || app->files_sidebar_open;
+    bool show_side = narrow ? app->files_sidebar_open : !app->files_sidebar_hidden;
     bool overlay = narrow && app->files_sidebar_open;
     int gap = ui_clamp(L->w * 12 / 1000, 6, 24);
-    /* Same rail position/height as settings, slightly narrower. */
-    /* Wide enough for "sda12 64M": the old 19 % clipped the disk labels. */
-    int side_w = overlay ? ui_clamp(L->rail_w, 180, 240) : L->rail_w;
+    /* Same rail position/height as settings, widened a little for the file
+     * manager's second-level location menu so device names are not cut off. */
+    int side_w = overlay ? ui_clamp(L->rail_w, 180, 240)
+                         : (L->rail_w * 140 + 50) / 100;
+    if (!overlay) {
+        int max_side = L->w - L->pad * 2 - 340;
+        if (max_side > L->rail_w && side_w > max_side) side_w = max_side;
+        if (side_w < L->rail_w) side_w = L->rail_w;
+    }
     int content_x = L->pad;
     int content_w = L->w - L->pad * 2;
     if (show_side && !overlay) {
@@ -3427,25 +3512,36 @@ void ui_build_files(App *app)
     int content_right = content_x + content_w;
     int tbtn = files_tool_size();
     int toolbar_h = tbtn;
-    int tgap = 8;
-    int status_w = content_w >= 520 ? 130 : 84;
+    int tgap = 6;
+    const char *key_refresh = backend_trigger_right_label(&app->backend);
+    const char *key_eye = backend_trigger_left_label(&app->backend);
+    const char *key_view = backend_back_label(&app->backend);
+    int status_max_w = content_w >= 520 ? 130 : 84;
     int cluster_right = content_right;
-    int status_x = cluster_right - status_w;
-    int rx = status_x - tgap - tbtn;
-    int ex = rx - tgap - tbtn;
-    int vx = ex - tgap - tbtn;
-    int path_x = content_x + tbtn + tgap + 6;
-    int path_w = vx - tgap - path_x;
-    bool collapse_tools = path_w < 120;
-    int more_x = status_x - tgap - tbtn;
+    /* Toolbar tools sit at the far right; the transient status/message label
+     * sits just to their left (the item count lives in the footer bar). */
+    int rx = cluster_right - files_tool_group_w(key_refresh);
+    int ex = rx - tgap - files_tool_group_w(key_eye);
+    int vx = ex - tgap - files_tool_group_w(key_view);
+    int more_x = cluster_right - tbtn;
+    int path_x = content_x + tbtn + 6;
+    int status_right = vx - tgap;
+    int full_path_w = status_right - tgap - path_x;
+    bool collapse_tools = full_path_w < 80;
     if (collapse_tools) {
-        path_w = more_x - tgap - path_x;
         rx = ex = vx = -1;
+        status_right = more_x - tgap;
+        full_path_w = status_right - tgap - path_x;
     }
-    fprintf(stderr, "[files] tools counter_x=%d refresh_x=%d eye_x=%d more_x=%d path_w=%d\n",
-            status_x, rx, ex, collapse_tools ? more_x : -1, path_w);
-    if (path_w < 20) path_w = 20;
-    if (path_w < 40) path_w = 40;
+    if (full_path_w < 20) full_path_w = 20;
+    g_files_path_x_d = path_x;
+    g_files_path_full_w_d = full_path_w;
+    g_files_status_right_d = status_right;
+    g_files_status_max_w_d = status_max_w;
+    g_files_status_scale_x = ui_scale_x(1);
+    int path_w = full_path_w;
+    fprintf(stderr, "[files] tools refresh_x=%d eye_x=%d more_x=%d path_w=%d\n",
+            rx, ex, collapse_tools ? more_x : -1, path_w);
 
     files_tool_button(app, app->ui.root, content_x, toolbar_y, LV_SYMBOL_LEFT,
                       NULL, files_tool_up_cb);
@@ -3461,11 +3557,12 @@ void ui_build_files(App *app)
     app->ui.files_path_label = path;
 
     app->ui.files_status_label = ui_label(app->ui.root, "", FONT_XS, PAL.text3,
-                                          status_x,
+                                          status_right,
                                           toolbar_y + (toolbar_h - toolbar_text_h) / 2,
-                                          status_w, toolbar_text_h);
+                                          0, toolbar_text_h);
     lv_label_set_long_mode(app->ui.files_status_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(app->ui.files_status_label, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_add_flag(app->ui.files_status_label, LV_OBJ_FLAG_HIDDEN);
     if (app->files_pick != FILES_PICK_NONE) {
         lv_obj_add_flag(app->ui.files_status_label, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(app->ui.files_status_label, files_pick_status_cb,
@@ -3482,12 +3579,12 @@ void ui_build_files(App *app)
         app->ui.files_eye_btn = NULL;
     } else {
         app->ui.files_refresh_btn = files_tool_button(app, app->ui.root, rx, toolbar_y,
-                          LV_SYMBOL_REFRESH, NULL, files_tool_refresh_cb);
+                          LV_SYMBOL_REFRESH, key_refresh, files_tool_refresh_cb);
         app->ui.files_eye_btn = files_tool_button(app, app->ui.root, ex, toolbar_y,
                           app->files_show_hidden ? LV_SYMBOL_EYE_OPEN : LV_SYMBOL_EYE_CLOSE,
-                          NULL, files_tool_hidden_cb);
+                          key_eye, files_tool_hidden_cb);
         files_tool_button(app, app->ui.root, vx, toolbar_y,
-                          LV_SYMBOL_LIST, NULL, files_tool_side_cb);
+                          LV_SYMBOL_LIST, key_view, files_tool_side_cb);
     }
 
     int header_y = toolbar_y + toolbar_h + 4;
@@ -3712,11 +3809,34 @@ void ui_update_files(App *app)
             snprintf(buf, sizeof(buf), "%d 项 / 显示前 %d", app->files_list.count,
                      FILES_ROW_MAX);
         else
-            snprintf(buf, sizeof(buf), "%d 项", app->files_list.count);
+            buf[0] = '\0';
         lv_label_set_text(app->ui.files_status_label, buf);
         lv_obj_set_style_text_color(app->ui.files_status_label,
             lv_color_hex(app->files_message[0] ? PAL.warning :
                          (app->files_pick != FILES_PICK_NONE ? PAL.accent2 : PAL.text3)), 0);
+        bool has_status = buf[0] != '\0';
+        int sx = g_files_status_scale_x > 0 ? g_files_status_scale_x : ui_scale_x(1);
+        if (has_status) {
+            int sw = g_files_status_max_w_d;
+            lv_obj_set_x(app->ui.files_status_label,
+                         ui_scale_x(g_files_status_right_d - sw));
+            lv_obj_set_width(app->ui.files_status_label, ui_scale_x(sw));
+            lv_obj_remove_flag(app->ui.files_status_label, LV_OBJ_FLAG_HIDDEN);
+            if (app->ui.files_path_label) {
+                int pw = g_files_path_full_w_d - sw - FILES_TOOL_GAP_D;
+                if (pw < 40) pw = 40;
+                lv_obj_set_width(app->ui.files_path_label, ui_scale_x(pw));
+            }
+        } else {
+            lv_obj_set_x(app->ui.files_status_label,
+                         ui_scale_x(g_files_status_right_d));
+            lv_obj_set_width(app->ui.files_status_label, 0);
+            lv_obj_add_flag(app->ui.files_status_label, LV_OBJ_FLAG_HIDDEN);
+            if (app->ui.files_path_label)
+                lv_obj_set_width(app->ui.files_path_label,
+                                 ui_scale_x(g_files_path_full_w_d));
+        }
+        (void)sx;
     }
     if (!app->files_on_sidebar &&
         app->files_focus >= 0 && app->files_focus < app->ui.files_row_count &&

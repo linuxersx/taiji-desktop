@@ -156,8 +156,8 @@ typedef struct {
     lv_obj_t *app_grid_title;
     lv_obj_t *app_grid_count;
     lv_obj_t *app_edit_list;
-    lv_obj_t *app_edit_rows[11];
-    lv_obj_t *app_edit_values[11];
+    lv_obj_t *app_edit_rows[12];
+    lv_obj_t *app_edit_values[12];
     int app_edit_row_count;
 
     lv_obj_t *settings_rail[16];
@@ -213,6 +213,9 @@ void ui_update(struct App *app);
 void ui_build_modal(struct App *app);
 void ui_modal_render_tick(struct App *app);
 void ui_refresh_modal(struct App *app);
+/* Lightweight input-text sync for the external OSK: updates the dialog text
+ * state without rebuilding the whole modal panel on every character. */
+void ui_refresh_modal_input(struct App *app);
 void ui_choice_focus_update(struct App *app);
 void ui_ime_show(struct App *app);
 void ui_ime_hide(struct App *app);
@@ -286,6 +289,9 @@ bool dialog_overlay_send(const char *msg);
 typedef struct {
     lv_obj_t *clock, *batt;
     lv_obj_t *wifi_icon, *bt_icon, *batt_icon;
+    lv_obj_t *batt_fill;
+    int batt_fill_maxw;
+    lv_obj_t *batt_bolt;
     lv_obj_t *wifi_slash, *bt_slash;
     lv_obj_t *volume_icon, *volume_label;
     int volume_value;
@@ -355,7 +361,10 @@ void ui_invalidate_all(void);
 bool ui_scroll_present_active(void);
 int ui_glass_home_visible_count(struct App *app);
 Game *ui_glass_home_visible_game(struct App *app, int vis);
+bool ui_glass_home_focus_refresh(struct App *app);
+void ui_glass_home_invalidate(void);
 int ui_glass_home_section_count(struct App *app, int section);
+int ui_glass_home_section_cols(struct App *app, int section);
 Game *ui_glass_home_section_game(struct App *app, int section, int vis);
 void ui_build_gallery(struct App *app);
 void gallery_input(struct App *app, InputAction action);

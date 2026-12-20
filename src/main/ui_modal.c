@@ -151,13 +151,34 @@ static void list_dlg_send(App *app)
     if (base < 0.1f) base = 1.0f;
     int usable_h = app->layout.content_h;
     if (usable_h <= 0) usable_h = app->layout.h * 70 / 100;
-    int w = (int)((float)app->layout.w * g_list_dlg.wf * base);
-    int h = (int)((float)usable_h * g_list_dlg.hf * base);
-    if (w < 320) w = 320;
-    if (w > 1400) w = 1400;
+    /* A single-line text dialog has only title + hint + input.  Size it from
+     * its content (~27% of its width) instead of a tall screen fraction so
+     * the password/input sheet no longer leaves a large empty lower half. */
+    bool compact_form = (app->modal == MODAL_TEXT &&
+                         g_list_dlg.sel_kind == DLG_SEL_NONE &&
+                         g_list_dlg.n == 0 && g_list_dlg.input[0] &&
+                         !g_list_dlg.progress[0] &&
+                         !g_list_dlg.image[0] && !g_list_dlg.block[0]);
+    int w, h, min_h;
+    if (compact_form) {
+        w = (int)((float)app->layout.w * 0.50f * base);
+        if (w < 320) w = 320;
+        if (w > 1400) w = 1400;
+        /* Room for title, hint, input and the Cancel/Confirm row. */
+        h = (int)((float)w * 0.29f);
+        min_h = 200;
+    } else {
+        w = (int)((float)app->layout.w * g_list_dlg.wf * base);
+        h = (int)((float)usable_h * g_list_dlg.hf * base);
+        if (w < 320) w = 320;
+        if (w > 1400) w = 1400;
+        /* Menus match the app-library (应用设置) sheet: 68 % of the layout
+         * width capped at 1100 px, and 90 % of the usable height. */
+        if (g_list_dlg.sel_kind == DLG_SEL_MENU && w > 1100) w = 1100;
+        min_h = g_list_dlg.sel_kind == DLG_SEL_CONFIRM ? 250 : 300;
+    }
     int maxh = (int)((float)usable_h * 0.94f * base);
     if (maxh < 300) maxh = 300;
-    int min_h = g_list_dlg.sel_kind == DLG_SEL_CONFIRM ? 250 : 300;
     if (h < min_h) h = min_h;
     if (h > maxh) h = maxh;
     /* Input dialogs sit above the on-screen keyboard instead of under it. */
@@ -199,6 +220,9 @@ static void list_dlg_send(App *app)
     if (kb_off > 0 && used < 32000)
         used += (size_t)snprintf(msg + used, 32768 - used,
                                  "\x1f@offset\x1e%d", kb_off);
+    if (compact_form && used < 32000)
+        used += (size_t)snprintf(msg + used, 32768 - used,
+                                 "\x1f@actions\x1e" "1");
     for (int i = 0; i < g_list_dlg.n && used < 32000; i++)
         used += (size_t)snprintf(msg + used, 32768 - used, "\x1f%s\x1e%s",
                                  g_list_dlg.labels[i], g_list_dlg.values[i]);
@@ -563,9 +587,9 @@ void ui_build_modal_detail(App *app)
     lv_obj_set_style_border_width(b1, 1, 0);
     lv_obj_set_style_border_opa(b1, 230, 0);
 
-    char detail_hint[160];
+    char detail_hint[200];
     ui_button_hint(app, detail_hint, sizeof(detail_hint),
-                   "{A} 开始游戏 / {Y} 收藏 / {X} 编辑命令 / {B} 关闭");
+                   "{A} 开始游戏 / {Y} 收藏 / {R2} 固定首页 / {X} 编辑命令 / {B} 关闭");
     ui_label(panel, detail_hint, FONT_XS, PAL.text3, 30, 496, 700, 20);
     {
         char meta_line[512];
@@ -580,15 +604,16 @@ void ui_build_modal_detail(App *app)
         char *pt = format_playtime(g->play_seconds);
         snprintf(played2, sizeof(played2), "%d 次 / %s", g->play_count, pt);
         free(pt);
-        const char *dlabs[4] = {"收藏", "游玩", "平台", "启动命令"};
-        const char *dvals[4] = {
-            g->favorite ? "已收藏" : "未收藏", played2,
+        const char *dlabs[5] = {"收藏", "首页", "游玩", "平台", "启动命令"};
+        const char *dvals[5] = {
+            g->favorite ? "已收藏" : "未收藏",
+            g->fixed ? "已固定" : "未固定", played2,
             catalog_zh_name(g->platform_id),
             (g->command && g->command[0]) ? g->command : "默认"
         };
         dialog_publish_rich(app, DLG_SEL_NONE, g->name, meta_line,
                             NULL, NULL, img, desc_text,
-                            dlabs, dvals, 4, detail_hint, 0.60f, 0.86f);
+                            dlabs, dvals, 5, detail_hint, 0.60f, 0.86f);
         free(img);
     }
 }
@@ -690,6 +715,93 @@ void ui_build_modal_text(App *app)
     }
 }
 
+/* Fast path for the external OSK: only the input string (and for search the
+ * result metadata) changes while typing, so update the dialog layer state
+ * without tearing down and rebuilding the hidden LVGL modal panel. */
+static void modal_text_sync(App *app)
+{
+    char body[2100], shown[2100];
+    if (app->text_purpose == TEXT_SMB_PASS) {
+        size_t n = strlen(app->input_buf);
+        if (n >= sizeof(body) - 1) n = sizeof(body) - 2;
+        memset(body, '*', n);
+        body[n] = '\0';
+    } else {
+        snprintf(body, sizeof(body), "%s", app->input_buf);
+    }
+    modal_input_tail(shown, sizeof(shown), body, 60);
+    if (app->ui.modal_input && lv_obj_is_valid(app->ui.modal_input)) {
+        lv_label_set_text(app->ui.modal_input, shown);
+        lv_obj_set_style_text_color(app->ui.modal_input,
+            lv_color_hex(app->input_buf[0] ? PAL.text : PAL.text3), 0);
+    }
+    char in[2100];
+    if (app->text_purpose == TEXT_SMB_PASS) {
+        size_t n = strlen(app->input_buf);
+        if (n >= sizeof(in) - 1) n = sizeof(in) - 2;
+        memset(in, '*', n);
+        in[n] = '\0';
+    } else {
+        snprintf(in, sizeof(in), "%s", app->input_buf);
+    }
+    if (!in[0]) snprintf(in, sizeof(in), "输入内容...");
+    bool can_browse = app_files_pick_supported(app);
+    const char *hint = "直接输入字符 / {A} 确认 / {B} 取消 / 退格 删除";
+    if (can_browse)
+        hint = app->text_purpose == TEXT_ROOT ?
+            "{Y} 浏览目录 / {A} 确认 / {B} 取消 / 退格 删除" :
+            "{Y} 浏览文件 / {A} 确认 / {B} 取消 / 退格 删除";
+    char text_hint[192];
+    ui_button_hint(app, text_hint, sizeof(text_hint), hint);
+    dialog_publish_form(app, app->modal_title, app->modal_hint, in, NULL,
+                        NULL, NULL, 0, text_hint, 0.54f, 0.52f);
+}
+
+static void modal_search_sync(App *app)
+{
+    char shown[300];
+    if (app->search_buf[0]) modal_input_tail(shown, sizeof(shown), app->search_buf, 60);
+    else snprintf(shown, sizeof(shown), "输入游戏名称...");
+    if (app->ui.modal_input && lv_obj_is_valid(app->ui.modal_input)) {
+        lv_label_set_text(app->ui.modal_input, shown);
+        lv_obj_set_style_text_color(app->ui.modal_input,
+            lv_color_hex(app->search_buf[0] ? PAL.text : PAL.text3), 0);
+    }
+    GameList list = library_query(&app->library, "all", SORT_NAME, FILTER_ALL,
+                                  app->search_buf);
+    if (app->search_focus >= list.count)
+        app->search_focus = list.count > 0 ? list.count - 1 : 0;
+    if (app->search_focus < 0) app->search_focus = 0;
+    char search_hint[96];
+    ui_button_hint(app, search_hint, sizeof(search_hint), "{A} 打开 / {B} 关闭");
+    char names[64][128];
+    const char *labs[64];
+    const char *vals[64];
+    int rn = 0;
+    for (int i = 0; i < list.count && rn < 64; i++) {
+        Game *g = list.items[i];
+        snprintf(names[rn], sizeof(names[rn]), "%s", g->name);
+        labs[rn] = names[rn];
+        vals[rn] = catalog_zh_name(g->platform_id);
+        rn++;
+    }
+    char in[300];
+    if (app->search_buf[0]) snprintf(in, sizeof(in), "%s", app->search_buf);
+    else snprintf(in, sizeof(in), "输入游戏名称...");
+    dialog_publish_form(app, "搜索游戏", "在所有平台中按名称查找",
+                        in, NULL, labs, vals, rn, search_hint,
+                        0.58f, 0.82f);
+    game_list_free(&list);
+}
+
+void ui_refresh_modal_input(App *app)
+{
+    if (!app) return;
+    if (app->modal == MODAL_TEXT) { modal_text_sync(app); return; }
+    if (app->modal == MODAL_SEARCH) { modal_search_sync(app); return; }
+    ui_refresh_modal(app);
+}
+
 /* ── Confirm ──────────────────────────────────────────────────────────────── */
 
 static void confirm_yes_cb(lv_event_t *e)
@@ -773,6 +885,13 @@ static void choice_click_cb(lv_event_t *e)
         int vals[16];
         int n = app_ui_scale_values(vals, 16, app_ui_scale_max(app));
         value = (ctx->index >= 0 && ctx->index < n) ? vals[ctx->index] : 100;
+    }
+    else if (app->choice_purpose == CHOICE_APP_SCALE ||
+             app->choice_purpose == CHOICE_APP_SCALE_ITEM) {
+        int vals[16];
+        int n = app_ui_scale_values(vals, 16, 200);
+        if (ctx->index <= 0) value = 0;
+        else value = (ctx->index - 1 < n) ? vals[ctx->index - 1] : 100;
     }
     else value = ctx->index;
     app_do_choice(app, ctx->index, value);
@@ -858,6 +977,23 @@ void ui_build_modal_choice(App *app)
                      (double)vals[i] / 100.0, vals[i]);
             opts[i] = labels[i];
         }
+    } else if (app->choice_purpose == CHOICE_APP_SCALE ||
+               app->choice_purpose == CHOICE_APP_SCALE_ITEM) {
+        static char labels[16][24];
+        static char follow[64];
+        bool item = app->choice_purpose == CHOICE_APP_SCALE_ITEM;
+        int eff = app_third_party_scale_setting(app);
+        snprintf(follow, sizeof(follow), "%s (%d%%)",
+                 item ? "跟随全局缩放" : "跟随界面缩放", eff);
+        opts[0] = follow;
+        int vals[16];
+        int vn = app_ui_scale_values(vals, 16, 200);
+        n = 1;
+        for (int i = 0; i < vn; i++) {
+            snprintf(labels[i], sizeof(labels[i]), "%.2fx  (%d%%)",
+                     (double)vals[i] / 100.0, vals[i]);
+            opts[n++] = labels[i];
+        }
     } else {
         n = 4;
         const char *o[] = {"全部游戏", "仅收藏", "未游玩", "多人游戏"};
@@ -912,6 +1048,25 @@ void ui_build_modal_choice(App *app)
         int vn = app_ui_scale_values(vals, 16, app_ui_scale_max(app));
         for (int i = 0; i < vn; i++)
             if (vals[i] == app->config.ui_scale) current = i;
+    } else if (app->choice_purpose == CHOICE_APP_SCALE) {
+        current = 0;
+        if (app->config.app_scale >= 100) {
+            int vals[16];
+            int vn = app_ui_scale_values(vals, 16, 200);
+            for (int i = 0; i < vn; i++)
+                if (vals[i] == app->config.app_scale) current = i + 1;
+        }
+    } else if (app->choice_purpose == CHOICE_APP_SCALE_ITEM) {
+        current = 0;
+        int cur_scale = 0;
+        if (app->app_edit_index >= 0 && app->app_edit_index < app->apps.count)
+            cur_scale = app->apps.apps[app->app_edit_index].scale;
+        if (cur_scale >= 100) {
+            int vals[16];
+            int vn = app_ui_scale_values(vals, 16, 200);
+            for (int i = 0; i < vn; i++)
+                if (vals[i] == cur_scale) current = i + 1;
+        }
     }
     if (current >= n) current = -1;
 
@@ -1079,7 +1234,7 @@ void ui_build_modal_choice(App *app)
     }
     if (scroll && focus_row) {
         lv_obj_update_layout(scroll);
-        lv_obj_scroll_to_view(focus_row, LV_ANIM_ON);
+        lv_obj_scroll_to_view(focus_row, LV_ANIM_OFF);
     }
     if (focus_row) ui_focus_rainbow_animate(focus_row);
     const char *hint;
@@ -1110,7 +1265,8 @@ static void menu_click_cb(lv_event_t *e)
     MenuAction acts[20];
     int n = 0;
     app_menu_labels(app, labels, acts, &n);
-    dialog_publish_list(app, "工具菜单", DLG_SEL_MENU, 0.52f, 0.84f,
+    const char *menu_title = app->menu_game_id[0] ? "游戏选项" : "工具菜单";
+    dialog_publish_list(app, menu_title, DLG_SEL_MENU, 0.68f, 0.90f,
                         (const char *const *)labels, NULL, n, NULL,
                         "A 确认 / B 关闭");
     if (ctx->index >= 0 && ctx->index < n) app_run_menu_action(app, acts[ctx->index]);
@@ -1179,8 +1335,9 @@ void ui_build_modal_menu(App *app)
     if (max_h < 200) max_h = 200;
     int h = 130 + n * 50;
     if (h > max_h) h = max_h;
+    const char *menu_title = app->menu_game_id[0] ? "游戏选项" : "工具菜单";
     lv_obj_t *panel = modal_panel(app, 560, h);
-    ui_label(panel, "工具菜单", FONT_XL, PAL.text, 30, 26, 500, 34);
+    ui_label(panel, menu_title, FONT_XL, PAL.text, 30, 26, 500, 34);
     lv_obj_t *line = ui_rect(panel, 30, 72, 500, 1, 0, PAL.border);
     lv_obj_set_style_bg_opa(line, 150, 0);
     int list_top = 84;
@@ -1222,15 +1379,17 @@ void ui_build_modal_menu(App *app)
         int view_h = lv_obj_get_height(list);
         int sy = (int)lv_obj_get_scroll_y(list);
         if (row_y < sy)
-            lv_obj_scroll_to_y(list, row_y, LV_ANIM_ON);
+            lv_obj_scroll_to_y(list, row_y, LV_ANIM_OFF);
         else if (row_y + row_h > sy + view_h)
-            lv_obj_scroll_to_y(list, row_y + row_h - view_h, LV_ANIM_ON);
+            lv_obj_scroll_to_y(list, row_y + row_h - view_h, LV_ANIM_OFF);
         ui_focus_rainbow_animate(focus_row);
     }
     char hint[128];
     ui_button_hint(app, hint, sizeof(hint),
                    "{A} 执行 / {B} 关闭");
     ui_label_center(panel, hint, FONT_XS, PAL.text3, 0, h - 34, 560, 20);
+    dialog_publish_list(app, menu_title, DLG_SEL_MENU, 0.68f, 0.90f,
+                        (const char *const *)labels, NULL, n, NULL, hint);
 }
 
 /* ── Roots ────────────────────────────────────────────────────────────────── */
@@ -1292,7 +1451,7 @@ void ui_build_modal_roots(App *app)
         }
         if (roots_focus_row) {
             lv_obj_update_layout(list);
-            lv_obj_scroll_to_view(roots_focus_row, LV_ANIM_ON);
+            lv_obj_scroll_to_view(roots_focus_row, LV_ANIM_OFF);
             ui_focus_rainbow_animate(roots_focus_row);
         }
     }
@@ -1388,8 +1547,8 @@ void ui_build_modal_help(App *app)
         {"方向键", "移动焦点"},
         {"{A} / Enter", "进入平台 / 启动或恢复应用"},
         {"{B} / Esc", "关闭弹窗或退一层"},
-        {"{X}", "搜索 / 编辑应用"},
-        {"{Y} / {START}", "工具菜单 / 新增应用"},
+        {"{Y}", "主界面搜索 / 收藏游戏"},
+        {"{X} / {START}", "主界面选项菜单 / 工具菜单"},
         {"{L1} / {R1}", "应用/游戏库切换分类，其他页切换栏目"},
         {"{L2}", "应用库收藏当前应用"},
         {"{R2}", "打开控制中心"},

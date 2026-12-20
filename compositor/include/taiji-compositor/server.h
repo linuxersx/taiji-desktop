@@ -25,6 +25,7 @@ struct taiji_keyboard;
 struct taiji_layer_surface;
 struct taiji_x11_view;
 struct taiji_blur_buffer;
+struct taiji_text_input_bridge;
 struct wlr_layer_shell_v1;
 struct wlr_viewporter;
 struct wlr_fractional_scale_manager_v1;
@@ -80,6 +81,11 @@ struct taiji_config {
 struct taiji_server;
 void taiji_wallpaper_init(struct taiji_server *server);
 
+/* Per-button glass cards supplied by the dialog client (e.g. the power
+ * menu pills).  Coordinates are layer-local logical pixels. */
+#define TAIJI_DIALOG_CARDS_MAX 16
+struct taiji_glass_card { int x, y, w, h, radius; };
+
 struct taiji_server {
 	struct wl_display *wl_display;
 	struct wlr_backend *backend;
@@ -103,6 +109,8 @@ struct taiji_server {
 	struct wlr_scene_buffer *blur_node;
 	struct taiji_blur_buffer *blur_buffer;
 	int blur_rect_x, blur_rect_y, blur_rect_w, blur_rect_h;
+	struct taiji_glass_card dialog_cards[TAIJI_DIALOG_CARDS_MAX];
+	int dialog_card_count;
 	struct wlr_scene_tree *layer_overlay_tree;
 	struct wlr_scene_tree *osd_tree;
 	struct wlr_scene_rect *osd_bg;
@@ -124,6 +132,7 @@ struct taiji_server {
 
 	struct wlr_virtual_keyboard_manager_v1 *virtual_keyboard_mgr;
 	struct wlr_virtual_pointer_manager_v1 *virtual_pointer_mgr;
+	struct taiji_text_input_bridge *text_input_bridge;
 
 	struct wl_list outputs;   /* taiji_output.link */
 	struct wl_list views;     /* taiji_view.link, mapped only */

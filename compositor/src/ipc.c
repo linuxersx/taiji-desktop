@@ -13,10 +13,12 @@
 
 #include <wayland-server-core.h>
 #include <wayland-server.h>
+#include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/util/log.h>
 
+#include "taiji-compositor/blur.h"
 #include "taiji-compositor/ipc.h"
 #include "taiji-compositor/osd.h"
 #include "taiji-compositor/output.h"
@@ -88,7 +90,7 @@ static void view_rect(struct taiji_view *view, int *x, int *y,
 		*x = view->scene_tree->node.x;
 		*y = view->scene_tree->node.y;
 	}
-	if (view->fullscreen &&
+	if ((view->fullscreen || view->fill_output) &&
 			!wl_list_empty(&view->server->outputs)) {
 		struct taiji_output *output = wl_container_of(
 			view->server->outputs.next, output, link);
@@ -229,6 +231,57 @@ static size_t get_outputs_json(struct taiji_server *server, char *out,
 		}
 	}
 	used += (size_t)snprintf(out + used, out_size - used, "]\n");
+	return used;
+}
+
+static size_t get_output_refresh_modes(struct taiji_server *server,
+		char *out, size_t out_size) {
+	if (wl_list_empty(&server->outputs)) {
+		return (size_t)snprintf(out, out_size, "error no-output\n");
+	}
+	struct taiji_output *outp =
+		wl_container_of(server->outputs.next, outp, link);
+	struct wlr_output *o = outp->wlr_output;
+	int rates[32];
+	int nr = 0;
+	int cur_w = 0, cur_h = 0;
+	struct wlr_output_mode *cm = o->current_mode;
+	if (cm == NULL) cm = wlr_output_preferred_mode(o);
+	if (cm != NULL) {
+		cur_w = cm->width;
+		cur_h = cm->height;
+	}
+	struct wlr_output_mode *m;
+	wl_list_for_each(m, &o->modes, link) {
+		if (m->refresh <= 0) continue;
+		if (cur_w > 0 && (m->width != cur_w || m->height != cur_h))
+			continue;
+		int hz = (m->refresh + 500) / 1000;
+		if (hz <= 0) continue;
+		bool dup = false;
+		for (int i = 0; i < nr; i++)
+			if (rates[i] == hz) { dup = true; break; }
+		if (!dup && nr < 32) rates[nr++] = hz;
+	}
+	if (nr == 0 && o->refresh > 0) {
+		int hz = (o->refresh + 500) / 1000;
+		if (hz > 0) rates[nr++] = hz;
+	}
+	for (int i = 1; i < nr; i++) {
+		int v = rates[i], j = i - 1;
+		while (j >= 0 && rates[j] > v) {
+			rates[j + 1] = rates[j];
+			j--;
+		}
+		rates[j + 1] = v;
+	}
+	int cur = o->refresh > 0 ? (o->refresh + 500) / 1000 : 0;
+	size_t used = (size_t)snprintf(out, out_size, "ok current=%d modes=", cur);
+	for (int i = 0; i < nr && used < out_size; i++)
+		used += (size_t)snprintf(out + used, out_size - used, "%s%d",
+			i ? "," : "", rates[i]);
+	if (used < out_size)
+		used += (size_t)snprintf(out + used, out_size - used, "\n");
 	return used;
 }
 
@@ -425,7 +478,15 @@ static void handle_command(struct taiji_server *server, char *line,
 		bool on = state == NULL || strcmp(state, "on") == 0 ||
 			strcmp(state, "true") == 0;
 		if (view != NULL) {
-			taiji_view_set_fullscreen(view, on);
+			if (view->fill_output) {
+				/* Chromium-style views keep their own toolbar/menu instead
+				 * of the xdg fullscreen state; launchers still send
+				 * "fullscreen on" after the window maps, so keep filling
+				 * the output while ignoring the client fullscreen toggle. */
+				taiji_view_apply_geometry(view);
+			} else {
+				taiji_view_set_fullscreen(view, on);
+			}
 		} else {
 			xv->fullscreen = on;
 			wlr_xwayland_surface_set_fullscreen(xv->xsurface, on);
@@ -561,6 +622,8 @@ static void handle_command(struct taiji_server *server, char *line,
 		get_tree_json(server, out, out_size);
 	} else if (strcmp(cmd, "get_outputs") == 0) {
 		get_outputs_json(server, out, out_size);
+	} else if (strcmp(cmd, "output-modes") == 0) {
+		get_output_refresh_modes(server, out, out_size);
 	} else if (strcmp(cmd, "osd") == 0) {
 		char *kind = strtok_r(NULL, " \t\r\n", &save);
 		if (kind != NULL && strcmp(kind, "hide") == 0) {
@@ -585,6 +648,33 @@ static void handle_command(struct taiji_server *server, char *line,
 	} else if (strcmp(cmd, "workspaces") == 0) {
 		snprintf(out, out_size, "ok active=%s workspaces=taiji,app,taiji-transition\n",
 			taiji_workspace_name(server->active_workspace));
+	} else if (strcmp(cmd, "dialog-cards") == 0) {
+		/* dialog-cards <n> [x y w h r]... : per-pill glass geometry for the
+		 * dialog layer; n=0 restores the single-sheet plate material. */
+		char *tok = strtok_r(NULL, " \t\r\n", &save);
+		int n = tok != NULL ? atoi(tok) : 0;
+		if (n < 0) n = 0;
+		if (n > TAIJI_DIALOG_CARDS_MAX) n = TAIJI_DIALOG_CARDS_MAX;
+		struct taiji_glass_card cards[TAIJI_DIALOG_CARDS_MAX];
+		int got = 0;
+		for (int i = 0; i < n; i++) {
+			char *t[5];
+			for (int k = 0; k < 5; k++)
+				t[k] = strtok_r(NULL, " \t\r\n", &save);
+			if (t[4] == NULL) break;
+			cards[got].x = atoi(t[0]);
+			cards[got].y = atoi(t[1]);
+			cards[got].w = atoi(t[2]);
+			cards[got].h = atoi(t[3]);
+			cards[got].radius = atoi(t[4]);
+			got++;
+		}
+		server->dialog_card_count = got;
+		if (got > 0)
+			memcpy(server->dialog_cards, cards,
+				sizeof(cards[0]) * (size_t)got);
+		taiji_blur_mark_dirty(server, NULL);
+		snprintf(out, out_size, "ok dialog-cards=%d\n", got);
 	} else {
 		snprintf(out, out_size, "error unknown-command\n");
 	}

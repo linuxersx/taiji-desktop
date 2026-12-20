@@ -270,6 +270,9 @@ static Rect R_title, R_search, R_status, R_sidebar, R_grid, R_chips, R_bar;
 /* Status cluster labels/icons, kept for the once-a-second refresh. */
 static lv_obj_t *g_st_clock, *g_st_batt;
 static lv_obj_t *g_st_wifi_icon, *g_st_bt_icon, *g_st_batt_icon;
+static lv_obj_t *g_st_batt_fill;
+static int g_st_batt_fill_maxw;
+static lv_obj_t *g_st_batt_bolt;
 static lv_obj_t *g_st_wifi_slash, *g_st_bt_slash;
 static lv_obj_t *g_st_volume_icon, *g_st_volume_label;
 static int g_st_volume_value = -1;
@@ -438,62 +441,80 @@ static void compute_layout(void)
 
 /* ───────────────────────── home sections ───────────────────────── */
 
-#define HOME_SECTION_MAX 32
-static int g_home_recent[HOME_SECTION_MAX];
-static int g_home_added[HOME_SECTION_MAX];
-static int g_home_recent_n;
-static int g_home_added_n;
+static int *g_home_fixed = NULL;
+static int g_home_fixed_n = 0, g_home_fixed_cap = 0;
+static int *g_home_all = NULL;
+static int g_home_all_n = 0, g_home_all_cap = 0;
+static int g_home_cols = 4;
+static int g_home_grid_scroll_row = 0;
+static int g_home_fixed_page_start = 0;
+static const Game *g_home_all_src = NULL;
+static int g_home_all_src_n = -1;
 
-static int home_recent_cmp(const void *pa, const void *pb)
+#define HOME_VISIBLE_CARD_MAX 64
+static lv_obj_t *g_home_cards_obj[HOME_VISIBLE_CARD_MAX];
+static int g_home_cards_sec[HOME_VISIBLE_CARD_MAX];
+static int g_home_cards_idx[HOME_VISIBLE_CARD_MAX];
+static int g_home_cards_n = 0;
+static lv_obj_t *g_home_bar_title = NULL;
+
+static int home_game_cmp(const void *pa, const void *pb)
 {
-    int a = *(const int *)pa, b = *(const int *)pb;
-    int64_t ta = g_app->library.games[a].last_played;
-    int64_t tb = g_app->library.games[b].last_played;
-    if (ta == tb) return 0;
-    return ta < tb ? 1 : -1;
+    int ia = *(const int *)pa, ib = *(const int *)pb;
+    if (!g_app || ia < 0 || ib < 0 ||
+        ia >= g_app->library.game_count || ib >= g_app->library.game_count)
+        return ia - ib;
+    const Game *a = &g_app->library.games[ia];
+    const Game *b = &g_app->library.games[ib];
+    const char *sa = a->sort_name && a->sort_name[0] ? a->sort_name : a->name;
+    const char *sb = b->sort_name && b->sort_name[0] ? b->sort_name : b->name;
+    return strcoll(sa ? sa : "", sb ? sb : "");
 }
 
-static int64_t game_rom_mtime(const Game *g)
+static void home_idx_reserve(int **arr, int *cap, int need)
 {
-    if (!g || !g->rom_path || !g->rom_path[0]) return 0;
-    struct stat st;
-    if (stat(g->rom_path, &st) != 0) return 0;
-    return (int64_t)st.st_mtime;
-}
-
-static int home_added_cmp(const void *pa, const void *pb)
-{
-    int a = *(const int *)pa, b = *(const int *)pb;
-    int64_t ta = game_rom_mtime(&g_app->library.games[a]);
-    int64_t tb = game_rom_mtime(&g_app->library.games[b]);
-    if (ta == tb) return 0;
-    return ta < tb ? 1 : -1;
+    if (need <= *cap) return;
+    int next = *cap ? *cap : 64;
+    while (next < need) next *= 2;
+    *arr = xrealloc(*arr, (size_t)next * sizeof(int));
+    *cap = next;
 }
 
 static void home_sections_prepare(App *app)
 {
     if (!app) return;
-    g_home_recent_n = 0;
-    g_home_added_n = 0;
-    for (int i = 0; i < app->library.game_count; i++) {
+    int total = app->library.game_count;
+    g_home_fixed_n = 0;
+    home_idx_reserve(&g_home_fixed, &g_home_fixed_cap, total);
+    for (int i = 0; i < total; i++) {
         Game *g = &app->library.games[i];
-        if (g->last_played > 0 && g_home_recent_n < HOME_SECTION_MAX)
-            g_home_recent[g_home_recent_n++] = i;
-        if (g_home_added_n < HOME_SECTION_MAX)
-            g_home_added[g_home_added_n++] = i;
+        if (g->fixed) g_home_fixed[g_home_fixed_n++] = i;
     }
-    qsort(g_home_recent, (size_t)g_home_recent_n, sizeof(int), home_recent_cmp);
-    qsort(g_home_added, (size_t)g_home_added_n, sizeof(int), home_added_cmp);
-    /* Home rows show at most four covers; keep navigation in sync. */
-    if (g_home_recent_n > 4) g_home_recent_n = 4;
-    if (g_home_added_n > 4) g_home_added_n = 4;
+    if (g_home_fixed_n > 1)
+        qsort(g_home_fixed, (size_t)g_home_fixed_n, sizeof(int), home_game_cmp);
+    /* The all-games order only changes when the library array is replaced. */
+    if (g_home_all_src != app->library.games || g_home_all_src_n != total) {
+        g_home_all_src = app->library.games;
+        g_home_all_src_n = total;
+        g_home_all_n = 0;
+        home_idx_reserve(&g_home_all, &g_home_all_cap, total);
+        for (int i = 0; i < total; i++) g_home_all[g_home_all_n++] = i;
+        if (g_home_all_n > 1)
+            qsort(g_home_all, (size_t)g_home_all_n, sizeof(int), home_game_cmp);
+    }
 }
 
 int ui_glass_home_section_count(App *app, int section)
 {
     if (!app) return 0;
-    if (section == 0) return g_home_recent_n;
-    return g_home_added_n;
+    return section == 0 ? g_home_fixed_n : g_home_all_n;
+}
+
+int ui_glass_home_section_cols(App *app, int section)
+{
+    (void)app;
+    (void)section;
+    return 4;
 }
 
 Game *ui_glass_home_section_game(App *app, int section, int vis)
@@ -501,11 +522,11 @@ Game *ui_glass_home_section_game(App *app, int section, int vis)
     if (!app || vis < 0) return NULL;
     int gi = -1;
     if (section == 0) {
-        if (vis >= g_home_recent_n) return NULL;
-        gi = g_home_recent[vis];
+        if (vis >= g_home_fixed_n) return NULL;
+        gi = g_home_fixed[vis];
     } else {
-        if (vis >= g_home_added_n) return NULL;
-        gi = g_home_added[vis];
+        if (vis >= g_home_all_n) return NULL;
+        gi = g_home_all[vis];
     }
     if (gi < 0 || gi >= app->library.game_count) return NULL;
     return &app->library.games[gi];
@@ -1684,9 +1705,36 @@ static void status_apply_colors(App *app)
                                     lv_color_hex(PAL.text), 0);
     }
     if (g_st_batt_icon && lv_obj_is_valid(g_st_batt_icon)) {
-        uint32_t c = app->sys.charging ? PAL.success : base;
+        bool full = app->sys.full || app->sys.battery >= 100;
+        bool charging = app->sys.plugged && !full;
+        uint32_t c = full ? PAL.success : base;
         lv_opa_t opa = app->sys.battery < 0 ? 140 : 255;
         icon_look(g_st_batt_icon, c, opa, true);
+        if (g_st_batt_fill && lv_obj_is_valid(g_st_batt_fill)) {
+            int pct = app->sys.battery;
+            if (pct < 0) pct = 0;
+            if (pct > 100) pct = 100;
+            lv_obj_set_style_bg_color(g_st_batt_fill, lv_color_hex(c), 0);
+            lv_obj_set_style_bg_opa(g_st_batt_fill, opa, 0);
+            int fw = (g_st_batt_fill_maxw * pct + 50) / 100;
+            if (pct > 0 && fw < 2) fw = 2;
+            if (fw <= 0) {
+                lv_obj_add_flag(g_st_batt_fill, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_remove_flag(g_st_batt_fill, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_width(g_st_batt_fill, fw);
+            }
+        }
+        if (g_st_batt_bolt && lv_obj_is_valid(g_st_batt_bolt)) {
+            bool hidden = lv_obj_has_flag(g_st_batt_bolt, LV_OBJ_FLAG_HIDDEN);
+            if (charging) {
+                if (hidden)
+                    lv_obj_remove_flag(g_st_batt_bolt, LV_OBJ_FLAG_HIDDEN);
+                icon_look(g_st_batt_bolt, PAL.success, opa, true);
+            } else if (!hidden) {
+                lv_obj_add_flag(g_st_batt_bolt, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
     }
 }
 
@@ -1734,6 +1782,9 @@ void ui_glass_status_reset(void)
 {
     g_st_clock = g_st_batt = NULL;
     g_st_wifi_icon = g_st_bt_icon = g_st_batt_icon = NULL;
+    g_st_batt_fill = NULL;
+    g_st_batt_fill_maxw = 0;
+    g_st_batt_bolt = NULL;
     g_st_wifi_slash = g_st_bt_slash = NULL;
     g_st_volume_icon = g_st_volume_label = NULL;
     g_st_volume_value = -1;
@@ -1747,6 +1798,9 @@ void ui_glass_status_get(UiGlassStatusRefs *out)
     out->wifi_icon = g_st_wifi_icon;
     out->bt_icon = g_st_bt_icon;
     out->batt_icon = g_st_batt_icon;
+    out->batt_fill = g_st_batt_fill;
+    out->batt_fill_maxw = g_st_batt_fill_maxw;
+    out->batt_bolt = g_st_batt_bolt;
     out->wifi_slash = g_st_wifi_slash;
     out->bt_slash = g_st_bt_slash;
     out->volume_icon = g_st_volume_icon;
@@ -1762,6 +1816,9 @@ void ui_glass_status_set(const UiGlassStatusRefs *in)
     g_st_wifi_icon = in->wifi_icon;
     g_st_bt_icon = in->bt_icon;
     g_st_batt_icon = in->batt_icon;
+    g_st_batt_fill = in->batt_fill;
+    g_st_batt_fill_maxw = in->batt_fill_maxw;
+    g_st_batt_bolt = in->batt_bolt;
     g_st_wifi_slash = in->wifi_slash;
     g_st_bt_slash = in->bt_slash;
     g_st_volume_icon = in->volume_icon;
@@ -1806,7 +1863,7 @@ static void build_status(Rect r)
     int vol_w;
 #define ST_MEASURE() do { \
         tw_clock = text_width(ROOT, "88:88", sf) + 2; \
-        tw_batt = show_batt_pct ? text_width(ROOT, batt_s, sf) + 2 : 0; \
+        tw_batt = show_batt_pct ? text_width(ROOT, "100%", sf) + 2 : 0; \
         tw_vol = text_width(ROOT, "100%", sf) + 2; \
         vol_w = iw + (show_vol_pct ? gi + tw_vol : 0); \
     } while (0)
@@ -1936,6 +1993,39 @@ static void build_status(Rect r)
             hspacer(st, gg);
         lv_obj_t *w = status_icon(st, batt_sz, ICON_BATTERY, stl,
                                   &g_st_batt_icon, NULL);
+        if (w) {
+            int fy = (L.header_h - batt_sz) / 2 +
+                     (int)lroundf((float)batt_sz * 10.4f / 24.0f);
+            int fx = (int)lroundf((float)batt_sz * 4.8f / 24.0f);
+            int fw = (int)lroundf((float)batt_sz * 11.2f / 24.0f);
+            int fh = (int)lroundf((float)batt_sz * 4.2f / 24.0f);
+            int fr = (int)lroundf((float)batt_sz * 1.0f / 24.0f);
+            if (fw < 2) fw = 2;
+            if (fh < 2) fh = 2;
+            if (fr < 1) fr = 1;
+            g_st_batt_fill = lv_obj_create(w);
+            if (g_st_batt_fill) {
+                lv_obj_remove_style_all(g_st_batt_fill);
+                lv_obj_remove_flag(g_st_batt_fill,
+                                   LV_OBJ_FLAG_SCROLLABLE |
+                                   LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_set_pos(g_st_batt_fill, fx, fy);
+                lv_obj_set_size(g_st_batt_fill, fw, fh);
+                lv_obj_set_style_radius(g_st_batt_fill, fr, 0);
+                lv_obj_set_style_bg_opa(g_st_batt_fill, 255, 0);
+                lv_obj_set_style_border_width(g_st_batt_fill, 0, 0);
+                g_st_batt_fill_maxw = fw;
+            }
+            int bolt_y = (L.header_h - batt_sz) / 2;
+            g_st_batt_bolt = art_icon(w, batt_sz, ICON_BOLT);
+            if (g_st_batt_bolt) {
+                lv_obj_set_pos(g_st_batt_bolt, 0, bolt_y);
+                lv_obj_add_flag(g_st_batt_bolt, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_remove_flag(g_st_batt_bolt,
+                                   LV_OBJ_FLAG_CLICKABLE |
+                                   LV_OBJ_FLAG_SCROLLABLE);
+            }
+        }
         status_add(g_app, w, STATUS_BATTERY);
         if (show_batt_pct) {
             hspacer(st, gi);
@@ -1973,19 +2063,65 @@ void ui_glass_status_tick(App *app)
         if (app->sys.battery >= 0 && app->sys.battery <= 100)
             snprintf(batt_s, sizeof(batt_s), "%d%%", app->sys.battery);
         lv_label_set_text(g_st_batt, batt_s);
+        /* 99% -> 100% grows the string by one glyph; widen the holder so the
+         * text is never clipped by the width measured at build time. */
+        lv_obj_t *holder = lv_obj_get_parent(g_st_batt);
+        if (holder && lv_obj_is_valid(holder)) {
+            lv_font_t *bf = (lv_font_t *)lv_obj_get_style_text_font(g_st_batt, 0);
+            if (!bf) bf = F_HDR;
+            int need = text_width(holder, batt_s, bf) + 2;
+            if (lv_obj_get_width(holder) < need)
+                lv_obj_set_width(holder, need);
+            if (lv_obj_get_width(g_st_batt) < need)
+                lv_obj_set_width(g_st_batt, need);
+        }
     }
     status_apply_colors(app);
 }
 
 /* ───────────────────────── cards ───────────────────────── */
 
-static void draw_home_card(Game *game, int gi, int x, int y, int w, int h,
-                           bool focused)
+/* The desktop home is laid out in physical pixels (W/H already include the
+ * panel scale), unlike the framed pages which use the virtual layout and the
+ * ui_image()/ui_rect() scaling helpers.  Creating cover images through
+ * ui_image() here applied the base scale a second time, making the bitmap
+ * larger than its card so the right/bottom of the box art was clipped. */
+static bool draw_home_cover(lv_obj_t *parent, const char *path,
+                            int x, int y, int w, int h)
 {
-    if (!game) return;
+    if (!path || !*path || !file_exists(path)) return false;
+    char *src = ui_img_src(path);
+    if (!src) return false;
+    lv_obj_t *img = lv_image_create(parent);
+    lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_style_all(img);
+    lv_obj_set_pos(img, x, y);
+    lv_obj_set_size(img, w, h);
+    lv_image_set_src(img, src);
+    lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CONTAIN);
+    free(src);
+    return true;
+}
+
+static float home_cover_aspect(Game *g);
+
+static lv_obj_t *draw_home_card(Game *game, int gi, int cell_x, int cell_w,
+                                int row_y, int row_h, bool focused)
+{
+    if (!game) return NULL;
     const char *name = game_name(game);
-    const char *plat = platform_display(game->platform_id);
-    int radius = px((float)h * 0.09f);
+    float ar = home_cover_aspect(game);
+    int w = (int)lroundf((float)row_h * ar);
+    int h = row_h;
+    if (w > cell_w) {
+        w = cell_w;
+        h = (int)lroundf((float)w / (ar > 0.01f ? ar : 1.0f));
+    }
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    int x = cell_x + (cell_w - w) / 2;
+    int y = row_y + (row_h - h) / 2;
+    int radius = clamp_i(px((float)h * 0.065f), 12, 28);
     lv_obj_t *c = lv_obj_create(ROOT);
     lv_obj_remove_style_all(c);
     lv_obj_set_pos(c, x, y);
@@ -2004,84 +2140,163 @@ static void draw_home_card(Game *game, int gi, int x, int y, int w, int h,
     lv_obj_set_style_shadow_color(c, lv_color_hex(0xFF1C2C47), 0);
     lv_obj_set_style_shadow_opa(c, focused ? 115 : 95, 0);
 
-    if (game->cover_path && game->cover_path[0] &&
-        file_exists(game->cover_path)) {
-        ui_image(c, game->cover_path, 0, 0, w, h, radius, true);
-    } else {
+    if (!draw_home_cover(c, game_cover_path(game), 0, 0, w, h))
         art_cover(c, 0, 0, w, h, gi % 8);
-    }
 
-    /* Captions go below the cover, like the normal game grid. */
+    /* Big-cover home style: one centered title line under each cover.
+     * Pinned games carry a small lock icon right after their title. */
     int lh1 = lv_font_get_line_height(F_SM);
-    int lh2 = plat[0] ? lv_font_get_line_height(F_XS) : 0;
-    int cap_y = y + h + px(5.0f);
-    int lum = backdrop_luma_at(x, cap_y, w, lh1 + lh2 + 6, true);
-    adaptive_label(ROOT, name, F_SM, x, cap_y, w, lh1 + 2,
-                   LV_TEXT_ALIGN_CENTER, 0, lum, 255);
-    if (plat[0])
-        adaptive_label(ROOT, plat, F_XS, x,
-                       cap_y + lh1 + px(2.0f * FS), w, lh2 + 2,
-                       LV_TEXT_ALIGN_CENTER, 0, lum, 200);
+    int cap_y = row_y + row_h + px(7.0f);
+    int lum = backdrop_luma_at(cell_x, cap_y, cell_w, lh1 + 4, true);
+    if (game->fixed) {
+        int isz = clamp_i(px((float)lh1 * 0.78f), 12, 26);
+        int gap = px(4.0f);
+        const char *trname = tr(name);
+        int tw = text_width(ROOT, trname, F_SM);
+        int max_tw = cell_w - isz - gap - px(6.0f);
+        if (max_tw < 20) max_tw = 20;
+        if (tw > max_tw) tw = max_tw;
+        int total = tw + gap + isz;
+        int tx = cell_x + (cell_w - total) / 2;
+        if (tx < cell_x) tx = cell_x;
+        adaptive_label(ROOT, name, F_SM, tx, cap_y, tw, lh1 + 2,
+                       LV_TEXT_ALIGN_CENTER, 0, lum, 255);
+        int iy = cap_y + (lh1 - isz) / 2;
+        adaptive_icon(ROOT, tx + tw + gap, iy, isz, ICON_LOCK, lum);
+    } else {
+        adaptive_label(ROOT, name, F_SM, cell_x, cap_y, cell_w, lh1 + 2,
+                       LV_TEXT_ALIGN_CENTER, 0, lum, 255);
+    }
     if (focused) ui_report_focus_widget(c);
+    return c;
+}
+
+static float home_cover_aspect(Game *g)
+{
+    if (g && g->cover_aspect > 0.01f)
+        return clamp_f(g->cover_aspect, 0.55f, 1.85f);
+    float ar = (float)L.card_w / (float)(L.card_h > 0 ? L.card_h : 1);
+    if (g && g->cover_path && g->cover_path[0] && file_exists(g->cover_path)) {
+        char *src = ui_img_src(g->cover_path);
+        lv_image_header_t hdr;
+        if (src && lv_image_decoder_get_info(src, &hdr) == LV_RESULT_OK &&
+            hdr.w > 0 && hdr.h > 0)
+            ar = (float)hdr.w / (float)hdr.h;
+        free(src);
+    }
+    ar = clamp_f(ar, 0.55f, 1.85f);
+    if (g) g->cover_aspect = ar;
+    return ar;
+}
+
+static void draw_home_grid_row(int sec, int start_index, int n, int y, int ch,
+                               int cell_w, int col_gap)
+{
+    if (n <= 0) return;
+    if (n > 16) n = 16;
+    for (int i = 0; i < n; i++) {
+        int gi = start_index + i;
+        Game *g = ui_glass_home_section_game(g_app, sec, gi);
+        if (!g) break;
+        int lib_index = (int)(g - g_app->library.games);
+        int cell_x = L.main_x + i * (cell_w + col_gap);
+        bool focused = (g_app->home_section == sec &&
+                        g_app->home_focus == gi);
+        lv_obj_t *card = draw_home_card(g, lib_index, cell_x, cell_w, y, ch,
+                                        focused);
+        if (card && g_home_cards_n < HOME_VISIBLE_CARD_MAX) {
+            int n = g_home_cards_n++;
+            g_home_cards_obj[n] = card;
+            g_home_cards_sec[n] = sec;
+            g_home_cards_idx[n] = gi;
+        }
+    }
 }
 
 static void build_home_sections(void)
 {
     bool compact = (H < 800);
-    lv_font_t *sec_font = compact ? F_SM : F_MD;
     lv_font_t *empty_font = compact ? F_LG : F_XL;
-    int gap = px(W * 0.012f);
-    int cols = L.cols < 1 ? 1 : L.cols;
-    if (cols > 4) cols = 4;
-    int cw = (L.main_w - (cols - 1) * gap) / cols;
-    int ch = (int)((float)cw * (float)L.card_h / (float)L.card_w + 0.5f);
-    /* The header box must be at least one full line: the old 3.4%-of-height
-     * value was shorter than F_MD's line and clipped the descenders. */
-    int header_h = lv_font_get_line_height(sec_font) + px(6.0f);
-    int header_gap = px(H * 0.014f);
-    int row_gap = px(H * 0.020f);
-    int cap_h = px(H * 0.058f);
+    int min_gap = clamp_i(px(W * 0.012f), 10, 32);
+    g_home_cards_n = 0;
+    int fixed_count = ui_glass_home_section_count(g_app, 0);
+    int all_count = ui_glass_home_section_count(g_app, 1);
+    const int cols = 4;
+    g_home_cols = cols;
+
+    int cap_h = lv_font_get_line_height(F_SM) + px(10.0f);
+    int row_gap = px(H * 0.016f);
     int avail_h = L.chip_y - L.grid_y - px(H * 0.010f);
-    int max_ch = (avail_h - 2 * header_h - 2 * header_gap - row_gap -
-                  cap_h * 2) / 2;
-    if (max_ch < 40) max_ch = 40;
-    if (ch > max_ch) ch = max_ch;
-    if (cw < 60) cw = 60;
-    if (cw != g_home_cover_w || ch != g_home_cover_h) {
-        /* The art cache only holds eight sizes; the two home rows use a
-         * different card size than the normal grid. */
+
+    if (fixed_count == 0 && all_count == 0) {
+        int eh = lv_font_get_line_height(empty_font) + 8;
+        adaptive_label(ROOT, "还没有游戏", empty_font, L.main_x,
+                       L.grid_y + (avail_h - eh) / 2, L.main_w, eh,
+                       LV_TEXT_ALIGN_CENTER, 0, 200, 255);
+        return;
+    }
+
+    int show_fixed = fixed_count > 0;
+    int fixed_rows = show_fixed ? 1 : 0;
+    int total_all_rows = all_count > 0 ? (all_count + cols - 1) / cols : 0;
+    /* Pinned games live in the first row of the same scrollable grid as the
+     * rest of the library: they scroll away with the content and are never
+     * drawn as a separate sticky row. */
+    int total_rows = fixed_rows + total_all_rows;
+    int view_rows = total_rows > 2 ? 2 : total_rows;
+    if (view_rows < 1) view_rows = 1;
+    int base_h = view_rows > 1 ? (view_rows - 1) * row_gap : 0;
+    int ch = (avail_h - base_h - view_rows * cap_h) / view_rows;
+    if (ch < 80) ch = 80;
+    int cell_w = (L.main_w - (cols - 1) * min_gap) / cols;
+    if (cell_w < 40) cell_w = 40;
+    if (ch > cell_w) ch = cell_w;
+
+    if (ch != g_home_cover_h) {
         art_cover_cache_reset();
-        g_home_cover_w = cw;
+        g_home_cover_w = ch;
         g_home_cover_h = ch;
     }
 
-    int y = L.grid_y;
-    for (int sec = 0; sec < 2; sec++) {
-        const char *title = sec == 0 ? "最近运行" : "最近添加";
-        int count = ui_glass_home_section_count(g_app, sec);
-        int hl = backdrop_luma_at(L.main_x, y, L.main_w, header_h, true);
-        adaptive_label(ROOT, title, sec_font, L.main_x, y + px(2.0f),
-                       L.main_w, header_h, LV_TEXT_ALIGN_LEFT, 0, hl, 255);
-        int cy = y + header_h + header_gap;
-        if (count == 0) {
-            const char *empty = sec == 0 ? "还没有运行记录" : "还没有游戏";
-            int el = backdrop_luma_at(L.main_x, cy, L.main_w, ch, true);
-            int eh = lv_font_get_line_height(empty_font) + 8;
-            adaptive_label(ROOT, empty, empty_font, L.main_x,
-                           cy + (ch - eh) / 2, L.main_w, eh,
-                           LV_TEXT_ALIGN_CENTER, 0, el, 255);
-        } else {
-            int n = count < cols ? count : cols;
-            for (int i = 0; i < n; i++) {
-                Game *g = ui_glass_home_section_game(g_app, sec, i);
-                int gi = (int)(g - g_app->library.games);
-                int x = L.main_x + i * (cw + gap);
-                bool focused = (g_app->home_section == sec &&
-                                g_app->home_focus == i);
-                draw_home_card(g, gi, x, cy, cw, ch, focused);
+    int focus_row = 0;
+    if (show_fixed && g_app->home_section == 0)
+        focus_row = 0;
+    else if (g_app->home_section == 1)
+        focus_row = fixed_rows + g_app->home_focus / cols;
+    int max_scroll = total_rows > view_rows ? total_rows - view_rows : 0;
+    if (focus_row < g_home_grid_scroll_row)
+        g_home_grid_scroll_row = focus_row;
+    else if (focus_row >= g_home_grid_scroll_row + view_rows)
+        g_home_grid_scroll_row = focus_row - view_rows + 1;
+    if (g_home_grid_scroll_row < 0) g_home_grid_scroll_row = 0;
+    if (g_home_grid_scroll_row > max_scroll)
+        g_home_grid_scroll_row = max_scroll;
+
+    for (int vr = 0; vr < view_rows; vr++) {
+        int content_row = g_home_grid_scroll_row + vr;
+        if (content_row >= total_rows) break;
+        int ry = L.grid_y + vr * (ch + cap_h + row_gap);
+        if (show_fixed && content_row == 0) {
+            if (g_app->home_section == 0) {
+                int focus_fixed = g_app->home_focus;
+                g_home_fixed_page_start = (focus_fixed / cols) * cols;
             }
+            int max_start = ((fixed_count + cols - 1) / cols - 1) * cols;
+            if (max_start < 0) max_start = 0;
+            if (g_home_fixed_page_start > max_start)
+                g_home_fixed_page_start = max_start;
+            int n = fixed_count - g_home_fixed_page_start;
+            if (n > cols) n = cols;
+            draw_home_grid_row(0, g_home_fixed_page_start, n, ry, ch,
+                               cell_w, min_gap);
+        } else {
+            int all_row = content_row - fixed_rows;
+            int start = all_row * cols;
+            if (start >= all_count) break;
+            int n = all_count - start;
+            if (n > cols) n = cols;
+            draw_home_grid_row(1, start, n, ry, ch, cell_w, min_gap);
         }
-        y += header_h + header_gap + ch + cap_h + row_gap;
     }
 }
 
@@ -2140,13 +2355,8 @@ static void build_cards(void)
 
         /* Real cover when the scanner found one; otherwise the cached
          * generated art (8 variants keep every page inside the art cache). */
-        if (game->cover_path && game->cover_path[0] &&
-            file_exists(game->cover_path)) {
-            ui_image(c, game->cover_path, 0, 0, L.card_w, L.card_h,
-                     L.card_r, true);
-        } else {
+        if (!draw_home_cover(c, game_cover_path(game), 0, 0, L.card_w, L.card_h))
             art_cover(c, 0, 0, L.card_w, L.card_h, i % 8);
-        }
 
         /* Same content layout for every card.  Selecting a card only adds
          * the animated focus frame; it must not enlarge/relocate the title
@@ -2284,7 +2494,8 @@ static void build_action_bar(void)
         .on_primary = on_bar_primary_clicked,
         .primary_user_data = g_app,
     };
-    ui_comp_bar_content(bar, &bc, NULL, NULL);
+    g_home_bar_title = NULL;
+    ui_comp_bar_content(bar, &bc, &g_home_bar_title, NULL);
 }
 
 lv_obj_t *ui_glass_chip(lv_obj_t *parent, int x, int y, int w, int h, bool active)
@@ -2413,6 +2624,8 @@ lv_obj_t *ui_page_frame(App *app, const char *title)
      * opaque black root permanently covering the wallpaper and its glass. */
     lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
     ui_page_glass_backdrop(app);
+    g_home_cards_n = 0;
+    g_home_bar_title = NULL;
     compute_layout();
     resolve_components();
     compute_cards();
@@ -2556,6 +2769,37 @@ void ui_build_glass_home(App *app)
                        L.grid_y + px(H * 0.20f), L.main_w, px(H * 0.10f),
                        LV_TEXT_ALIGN_CENTER, px(2.0f * FS), el, 255);
     }
+}
+
+bool ui_glass_home_focus_refresh(App *app)
+{
+    if (!app || app->screen != SCREEN_HOME || !app->desk_home ||
+        app->desk_on_side || app->modal != MODAL_NONE)
+        return false;
+    const char *ctrl = backend_controller_name(&app->backend);
+    if (!ctrl || !*ctrl) return false;
+    lv_obj_t *card = NULL;
+    for (int i = 0; i < g_home_cards_n; i++) {
+        if (g_home_cards_sec[i] == app->home_section &&
+            g_home_cards_idx[i] == app->home_focus) {
+            card = g_home_cards_obj[i];
+            break;
+        }
+    }
+    if (!card || !lv_obj_is_valid(card)) return false;
+    ui_report_focus_widget(card);
+    if (g_home_bar_title && lv_obj_is_valid(g_home_bar_title)) {
+        Game *g = ui_glass_home_section_game(app, app->home_section,
+                                             app->home_focus);
+        lv_label_set_text(g_home_bar_title, tr(g ? game_name(g) : ""));
+    }
+    return true;
+}
+
+void ui_glass_home_invalidate(void)
+{
+    g_home_all_src = NULL;
+    g_home_all_src_n = -1;
 }
 
 void ui_glass_home_refresh(void)

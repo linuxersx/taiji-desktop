@@ -734,9 +734,15 @@ static void gpu_tex_alloc(GLuint tex, int uw, int uh) {
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
+struct glass_card_px {
+	float x, y, w, h;   /* capture-local pixel rect */
+	float radius;       /* pixel radius; <= 0 selects the default */
+	float rim;          /* 0 = flat backdrop plate, 1 = full liquid glass */
+};
+
 static struct taiji_blur_buffer *glass_gpu_render(uint8_t *rgba, int uw, int uh,
-		int card_x, int card_y, int card_w, int card_h,
-		float scale, int radius_logical, float luma, float rim) {
+		const struct glass_card_px *cards, int card_count,
+		float scale, float luma, float tint_amt) {
 	if (!g_gpu.ready || rgba == NULL) {
 		return NULL;
 	}
@@ -841,15 +847,6 @@ static struct taiji_blur_buffer *glass_gpu_render(uint8_t *rgba, int uw, int uh,
 	glUniform1i(g_gpu.loc_blur, 1);
 	glActiveTexture(GL_TEXTURE0);
 	glUniform2f(g_gpu.loc_size, (float)uw, (float)uh);
-	if (g_gpu.loc_card >= 0)
-		glUniform4f(g_gpu.loc_card, (float)card_x, (float)card_y,
-			(float)card_w, (float)card_h);
-	int cmin = card_w < card_h ? card_w : card_h;
-	float radius = radius_logical > 0 ? (float)radius_logical * scale
-	                                   : (float)cmin * 0.26f;
-	if (radius < 8.0f * scale) radius = 8.0f * scale;
-	if (radius > (float)cmin * 0.5f) radius = (float)cmin * 0.5f;
-	glUniform1f(g_gpu.loc_radius, radius);
 	glUniform1f(g_gpu.loc_scale, scale);
 	float lum = luma;
 	float tr, tg, tb;
@@ -859,9 +856,25 @@ static struct taiji_blur_buffer *glass_gpu_render(uint8_t *rgba, int uw, int uh,
 		tr = 0.62f; tg = 0.66f; tb = 0.72f;
 	}
 	glUniform3f(g_gpu.loc_tint, tr, tg, tb);
-	glUniform1f(g_gpu.loc_tint_amt, 0.05f);
-	if (g_gpu.loc_rim >= 0) glUniform1f(g_gpu.loc_rim, rim);
-	glDrawArrays(GL_TRIANGLES, 0, 3);
+	glUniform1f(g_gpu.loc_tint_amt, tint_amt);
+	/* The first card may be the full-screen frosted backdrop plate; the
+	 * following pills are drawn as their own rounded glass lenses over it. */
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+	for (int ci = 0; ci < card_count; ci++) {
+		const struct glass_card_px *c = &cards[ci];
+		if (c->w <= 0.0f || c->h <= 0.0f) continue;
+		if (g_gpu.loc_card >= 0)
+			glUniform4f(g_gpu.loc_card, c->x, c->y, c->w, c->h);
+		float cmin = c->w < c->h ? c->w : c->h;
+		float radius = c->radius > 0.0f ? c->radius : cmin * 0.26f;
+		if (radius < 8.0f * scale) radius = 8.0f * scale;
+		if (radius > cmin * 0.5f) radius = cmin * 0.5f;
+		glUniform1f(g_gpu.loc_radius, radius);
+		if (g_gpu.loc_rim >= 0) glUniform1f(g_gpu.loc_rim, c->rim);
+		glDrawArrays(GL_TRIANGLES, 0, 3);
+	}
+	glDisable(GL_BLEND);
 	glDisableVertexAttribArray(0);
 
 	struct taiji_blur_buffer *blur = blur_buffer_create(uw, uh,
@@ -1019,8 +1032,10 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 		 * as the control centre, not a lookalike. */
 		card_x = 0;
 		card_y = 0;
-		/* Scale the frost corners with the layer: the client scales its own
-		 * panel radius with the output, so a fixed 30 would pinch at 2x. */
+		/* Scale the frost corners with the layer: the client scales its
+		 * own panel radius with the output, so a fixed 30 would pinch at
+		 * 2x.  The power menu keeps the full-screen frosted plate behind
+		 * its per-pill glass cards, so the capture stays full-surface. */
 		double base_w = dialog ? 998.0 : 960.0;
 		radius_override = (int)lround(30.0 * (double)full_w / base_w);
 		if (radius_override < 12) radius_override = 12;
@@ -1181,6 +1196,9 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 				(int)read_format, &rgba, &luma, &upright_err)) {
 			/* Both the frosted body and the sharp refracted rim are
 			 * computed on the GPU inside glass_gpu_render(). */
+			struct glass_card_px gcards[TAIJI_DIALOG_CARDS_MAX + 1];
+			int gcard_count = 0;
+			bool multi_card = dialog && server->dialog_card_count > 0;
 			int cpx = (int)lround((double)(card_lx - lx) * eff_scale);
 			int cpy = (int)lround((double)(card_ly - ly) * eff_scale);
 			int cpw = (int)lround((double)card_lw * eff_scale);
@@ -1191,8 +1209,52 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 			if (cpy + cph > uh) cph = uh - cpy;
 			bool plate = dialog && card_lw >= logical_w &&
 				card_lh >= logical_h;
-			blur = glass_gpu_render(rgba, uw, uh, cpx, cpy, cpw, cph,
-				eff_scale, radius_override, luma, plate ? 0.0f : 1.0f);
+			if (multi_card) {
+				/* Full-screen frost first, then each pill as its own
+				 * liquid-glass lens composited on top. */
+				gcards[0].x = (float)cpx;
+				gcards[0].y = (float)cpy;
+				gcards[0].w = (float)cpw;
+				gcards[0].h = (float)cph;
+				gcards[0].radius = (float)radius_override * eff_scale;
+				gcards[0].rim = 0.0f;
+				gcard_count = 1;
+				int layer_x = layer->scene_layer->tree->node.x;
+				int layer_y = layer->scene_layer->tree->node.y;
+				for (int i = 0; i < server->dialog_card_count &&
+						gcard_count < TAIJI_DIALOG_CARDS_MAX + 1; i++) {
+					const struct taiji_glass_card *c =
+						&server->dialog_cards[i];
+					if (c->w <= 0 || c->h <= 0) continue;
+					float x0 = (float)(layer_x + c->x - lx) * eff_scale;
+					float y0 = (float)(layer_y + c->y - ly) * eff_scale;
+					float cw = (float)c->w * eff_scale;
+					float ch = (float)c->h * eff_scale;
+					float r = c->radius > 0 ? (float)c->radius * eff_scale : 0.0f;
+					gcards[gcard_count].x = x0;
+					gcards[gcard_count].y = y0;
+					gcards[gcard_count].w = cw;
+					gcards[gcard_count].h = ch;
+					gcards[gcard_count].radius = r;
+					gcards[gcard_count].rim = 1.0f;
+					gcard_count++;
+				}
+			} else {
+				gcards[0].x = (float)cpx;
+				gcards[0].y = (float)cpy;
+				gcards[0].w = (float)cpw;
+				gcards[0].h = (float)cph;
+				gcards[0].radius = radius_override > 0
+					? (float)radius_override * eff_scale : 0.0f;
+				gcards[0].rim = plate ? 0.0f : 1.0f;
+				gcard_count = 1;
+			}
+			/* Dialog sheets (including the power menu) are pure
+			 * blurred glass: never shift their hue toward a tint. */
+			if (gcard_count > 0)
+				blur = glass_gpu_render(rgba, uw, uh, gcards,
+					gcard_count, eff_scale, luma,
+					dialog ? 0.0f : 0.05f);
 			free(rgba);
 		}
 	}

@@ -152,6 +152,8 @@ typedef enum {
     TEXT_SMB_AUTH_USER,
     TEXT_SMB_AUTH_PASS,
     TEXT_OOBE_ROM,
+    TEXT_MEDIA_DIR,     /* import media library folder path (text fallback) */
+    TEXT_MEDIA_PICK,    /* import media library folder via the built-in picker */
 } TextPurpose;
 
 typedef enum {
@@ -161,6 +163,8 @@ typedef enum {
     CHOICE_SORT,
     CHOICE_FILTER,
     CHOICE_UI_SCALE,
+    CHOICE_APP_SCALE,
+    CHOICE_APP_SCALE_ITEM,
     CHOICE_RENDERER,
     CHOICE_LANGUAGE,
     CHOICE_TIMEZONE,
@@ -200,6 +204,8 @@ typedef enum {
     CONFIRM_RESET_TAIJI,
     CONFIRM_UPDATE_INSTALL,
     CONFIRM_UPDATE_RESTART,
+    CONFIRM_CLEAR_MEDIA,
+    CONFIRM_PRUNE_LIBRARY,
 } ConfirmPurpose;
 
 typedef enum {
@@ -208,11 +214,13 @@ typedef enum {
     MENU_ADD_ROOT,
     MENU_SORT,
     MENU_FILTER,
+    MENU_FIX,
     MENU_THEME,
     MENU_SETTINGS,
     MENU_HELP,
     MENU_ADD_APP,
     MENU_IMPORT_DESKTOP,
+    MENU_APP_SCALE,
     MENU_FILES,
     MENU_FILE_NEW,
     MENU_FILE_OPEN,
@@ -235,6 +243,11 @@ typedef enum {
     MENU_FILE_PROPERTIES,
     MENU_QUIT,
     MENU_BACK,
+    MENU_GAME_LAUNCH,
+    MENU_GAME_CORE,
+    MENU_GAME_FAVORITE,
+    MENU_GAME_COMMAND,
+    MENU_GAME_DETAIL,
 } MenuAction;
 
 typedef struct {
@@ -445,6 +458,7 @@ typedef struct App {
      * navigation, so a cached page view may be reused.  Any other rebuild is
      * a state change and forces the cached views to be rebuilt. */
     bool ui_reuse;
+    bool home_refresh_pending;
     /* Sticky "walking the main menu" state for live page previews.  Kept
      * separately from menu_bar_focus so a page build cannot strand the
      * highlight on one entry. */
@@ -508,6 +522,7 @@ typedef struct App {
 
     int menu_focus;
     bool menu_info;
+    char menu_game_id[80];   /* non-empty = game action menu instead of tool menu */
     char file_info_name[256];
     char file_info_type[32];
     char file_info_size[32];
@@ -577,6 +592,7 @@ typedef struct App {
     int files_side_focus;
     bool files_on_sidebar;
     bool files_sidebar_open;
+    bool files_sidebar_hidden;
     bool files_mount_running;
     volatile bool files_mount_done;
     bool files_mount_ok;
@@ -723,6 +739,7 @@ void app_update_poll(App *app);
 /* Open the built-in directory picker to add a ROM folder (or fall back to the
  * path text prompt if the picker binary is unavailable). */
 void app_open_rom_dir_picker(App *app);
+void app_open_media_dir_picker(App *app);
 void app_open_control_center_view(App *app, int view);
 void app_open_power_menu(App *app);
 void app_power_action(App *app, int action);
@@ -737,6 +754,7 @@ int app_ui_scale_max(App *app);
 int app_ui_scale_values(int *out, int cap, int max);
 int app_effective_ui_scale(App *app);
 int app_ui_scale_setting(App *app);
+int app_third_party_scale_setting(App *app);
 int app_ui_scale_base(App *app);
 double app_output_scale_factor(App *app);
 void app_control_toggle_wifi(App *app);
@@ -763,6 +781,7 @@ int app_selected_app_index(App *app);
 AppEntry *app_selected_entry(App *app);
 void app_set_app_category(App *app, const char *id);
 void app_toggle_favorite(App *app, Game *game);
+void app_toggle_fixed(App *app, Game *game);
 bool app_favorite_contains(App *app, const char *id);
 void app_favorite_toggle(App *app, const char *id);
 void app_open_text(App *app, TextPurpose purpose, int arg, const char *title,

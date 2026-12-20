@@ -481,6 +481,7 @@ static void rainbow_exec_cb(void *var, int32_t v)
 {
     lv_obj_t *o = (lv_obj_t *)var;
     if (!o || !lv_obj_is_valid(o)) return;
+    if (g_ui_app && g_ui_app->config.reduce_motion) v = 0;
     lv_color_t c = lv_color_hsv_to_rgb((uint16_t)(v % 360), 90, 100);
     lv_obj_set_style_outline_color(o, c, 0);
     lv_obj_set_style_border_color(o, c, 0);
@@ -490,6 +491,10 @@ static void rainbow_exec_cb(void *var, int32_t v)
 static void rainbow_start(lv_obj_t *obj)
 {
     lv_anim_del(obj, rainbow_exec_cb);
+    if (g_ui_app && g_ui_app->config.reduce_motion) {
+        rainbow_exec_cb(obj, 0);
+        return;
+    }
     lv_anim_t a;
     lv_anim_init(&a);
     lv_anim_set_var(&a, obj);
@@ -621,24 +626,22 @@ void ui_set_card_focus(lv_obj_t *obj, bool focused, uint32_t accent)
 void ui_scrollbar_style(lv_obj_t *obj)
 {
     if (!obj) return;
+    /* Same thin accent capsule as the control-centre Wi-Fi list. */
     lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_width(obj, 6, LV_PART_SCROLLBAR);
+    lv_obj_set_style_width(obj, 5, LV_PART_SCROLLBAR);
     lv_obj_set_style_bg_color(obj, lv_color_hex(PAL.accent), LV_PART_SCROLLBAR);
     lv_obj_set_style_bg_opa(obj, 200, LV_PART_SCROLLBAR);
     lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, LV_PART_SCROLLBAR);
-    lv_obj_set_style_border_width(obj, 1, LV_PART_SCROLLBAR);
-    lv_obj_set_style_border_color(obj, lv_color_hex(PAL.accent), LV_PART_SCROLLBAR);
-    lv_obj_set_style_border_opa(obj, 120, LV_PART_SCROLLBAR);
-    lv_obj_set_style_shadow_width(obj, 6, LV_PART_SCROLLBAR);
+    lv_obj_set_style_border_width(obj, 0, LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_width(obj, 2, LV_PART_SCROLLBAR);
     lv_obj_set_style_shadow_color(obj, lv_color_hex(PAL.is_light ? 0x334155 : PAL.accent),
                                   LV_PART_SCROLLBAR);
     lv_obj_set_style_shadow_opa(obj, PAL.is_light ? 70 : 90, LV_PART_SCROLLBAR);
     lv_obj_set_style_shadow_offset_x(obj, 0, LV_PART_SCROLLBAR);
     lv_obj_set_style_shadow_offset_y(obj, 1, LV_PART_SCROLLBAR);
-    /* Keep the bar inside the list, clear of the focus ring stroke. */
-    lv_obj_set_style_pad_right(obj, 8, LV_PART_SCROLLBAR);
-    lv_obj_set_style_pad_top(obj, 8, LV_PART_SCROLLBAR);
-    lv_obj_set_style_pad_bottom(obj, 8, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(obj, 4, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_top(obj, 6, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_bottom(obj, 6, LV_PART_SCROLLBAR);
 }
 
 int ui_clip_viewport(int h, int pitch)
@@ -1196,7 +1199,17 @@ static lv_obj_t *nav_item(App *app, lv_obj_t *parent, int x, const char *icon,
         lv_obj_add_event_cb(item, free_ctx_cb, LV_EVENT_DELETE, ctx);
     }
 
-    if (start_w != end_w) {
+    if (start_w != end_w && g_ui_app && g_ui_app->config.reduce_motion) {
+        lv_obj_set_width(item, ui_scale_x(end_w));
+        if (g_nav_build_index >= 0 && g_nav_build_index < 8)
+            g_nav_w[g_nav_build_index] = end_w;
+        if (expanding) {
+            lv_obj_remove_flag(nm, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_text_opa(nm, 255, 0);
+        }
+        nav_fit_width(parent);
+        lv_obj_update_layout(parent);
+    } else if (start_w != end_w) {
         NavAnim *a = xmalloc(sizeof(*a));
         memset(a, 0, sizeof(*a));
         a->item = item;
@@ -2005,9 +2018,14 @@ static Screen g_last_built_screen = (Screen)-1;
  * non-navigation rebuild (a state change) throws the cached views away, so a
  * page can never show stale data. */
 #define PAGE_CACHE_SLOTS 16
+/* Keep at most a few full page widget trees alive.  Each cached page keeps its
+ * card widgets, icons and image cache references; warming all pages at idle
+ * reached ~300 MB RSS, so build pages on demand and evict old ones. */
+#define PAGE_CACHE_KEEP 3
 
 typedef struct {
     bool valid;
+    uint32_t stamp;
     lv_obj_t *root;
     Ui ui;
     lv_obj_t *clock, *controller, *wifi, *bt, *batt, *battpct, *vol,
@@ -2016,6 +2034,7 @@ typedef struct {
     bool picker;   /* Files page cached while in directory-picker mode */
 } PageCache;
 static PageCache g_page_cache[PAGE_CACHE_SLOTS];
+static uint32_t g_page_cache_clock;
 static lv_obj_t *g_cur_root;
 /* The setup wizard is not page-cached.  Remember its root so leaving setup
  * can delete it instead of leaving the last wizard screen visible under the
@@ -2047,12 +2066,15 @@ static void ui_clear_toast_obj(void)
     g_toast_obj = NULL;
 }
 
+static void page_cache_trim(int keep_screen);
+
 static void page_cache_save(App *app)
 {
     int s = (int)app->screen;
     if (s < 0 || s >= PAGE_CACHE_SLOTS || !app->ui.root) return;
     PageCache *p = &g_page_cache[s];
     p->valid = true;
+    p->stamp = ++g_page_cache_clock;
     p->picker = (app->screen == SCREEN_FILES &&
                  app->files_pick != FILES_PICK_NONE);
     p->root = app->ui.root;
@@ -2088,10 +2110,12 @@ static void page_cache_save(App *app)
     p->ui.control_brightness_icon = NULL;
     p->ui.control_brightness_bar = NULL;
     p->ui.control_brightness_slider = NULL;
+    page_cache_trim(s);
 }
 
 static void page_cache_restore(App *app, PageCache *p)
 {
+    p->stamp = ++g_page_cache_clock;
     app->ui = p->ui;
     g_clock_label = p->clock;
     g_controller_icon = p->controller;
@@ -2109,6 +2133,10 @@ static void page_cache_restore(App *app, PageCache *p)
     g_cur_root = p->root;
     if (app->screen == SCREEN_HOME) ui_glass_home_resume(app);
     else ui_glass_home_side_sync(app);
+    /* Cached pages keep their own status widgets; refresh them right away so
+     * battery/charging/percent state never lags or flickers when switching
+     * pages in the sidebar. */
+    ui_glass_status_tick(app);
 }
 
 bool ui_page_cached(int screen)
@@ -2122,6 +2150,24 @@ bool ui_page_cached(int screen)
 }
 
 static void page_cache_drop_all(void);
+static void page_cache_drop_screen(int s);
+
+static void page_cache_trim(int keep_screen)
+{
+    for (;;) {
+        int count = 0, victim = -1;
+        uint32_t oldest = UINT32_MAX;
+        for (int i = 0; i < PAGE_CACHE_SLOTS; i++) {
+            PageCache *p = &g_page_cache[i];
+            if (!p->valid || !p->root || !lv_obj_is_valid(p->root)) continue;
+            count++;
+            if (i == keep_screen) continue;
+            if (p->stamp < oldest) { oldest = p->stamp; victim = i; }
+        }
+        if (count <= PAGE_CACHE_KEEP || victim < 0) break;
+        page_cache_drop_screen(victim);
+    }
+}
 
 static void page_cache_drop_screen(int s)
 {
@@ -2604,10 +2650,10 @@ static void ui_modal_page_visible(bool visible)
         if (visible) lv_obj_remove_flag(c, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
     }
-    if (visible) {
-        g_modal_hidden_n = 0;
-        g_modal_hidden_root = NULL;
-    }
+    /* Keep the hidden-index list while the modal is open: the two-pass
+     * dialog renderer toggles the page visible for the capture pass and
+     * hidden again for the modal pass.  Clearing it on the visible pass made
+     * the next hide a no-op, leaving the sharp page drawn over the modal. */
 }
 
 static void ui_modal_page_show(void)
@@ -2644,6 +2690,16 @@ void ui_modal_render_tick(App *app)
      * glass surface.  Alternating a live-page pass underneath it made every
      * selection step flash the whole screen, so those dialogs draw only the
      * dialog pass. */
+    if (modal_is_layer_drawn(app->modal)) {
+        /* Layer dialogs (menu/choice/confirm/…) are painted by taiji-dialog
+         * over the live page.  The in-app two-pass toggle below alternately
+         * un-hid the hidden state-model panel (its children then leaked out
+         * below the sheet as a protruding border) and flashed the page every
+         * frame.  Let the layer render on its own. */
+        toggle = 0;
+        present_set_page_pass(false);
+        return;
+    }
     bool single_pass = app->modal == MODAL_APP;
     if (!single_pass && !app->modal_closing && (toggle++ & 1) == 0) {
         ui_modal_page_visible(true);
@@ -2742,6 +2798,12 @@ void ui_fade_in_modal(App *app)
 
 static void restore_page_focus(App *app)
 {
+    if (app && app->home_refresh_pending) {
+        app->home_refresh_pending = false;
+        g_modal_return_focus = NULL;
+        app_rebuild(app);
+        return;
+    }
     if (g_modal_return_focus && lv_obj_is_valid(g_modal_return_focus) &&
         !focus_obj_hidden(g_modal_return_focus)) {
         ui_focus_rainbow_animate(g_modal_return_focus);
@@ -2980,6 +3042,7 @@ void ui_update_status(App *app)
             lv_obj_set_style_text_color(g_battery_percent, lv_color_hex(c), 0);
         }
     }
+    ui_glass_status_tick(app);
 }
 
 static bool focus_obj_visible_in_clip(lv_obj_t *o)
@@ -3327,7 +3390,8 @@ void ui_build_modal(App *app)
              * page text from the live UI layer. */
             backdrop_modal_page_texture(true);
             present_set_page_live(false);
-            ui_glass_snapshot_begin();
+            if (!backdrop_presenter_glass_active())
+                ui_glass_snapshot_begin();
             ui_modal_page_hide(app);
         }
     }
@@ -3396,11 +3460,20 @@ void ui_build_modal(App *app)
     /* Modal builders are often called outside ui_build(); process the
      * deferred glass queue here so control-centre rows/cards do not stay as
      * flat dark-blue rectangles next to liquid-glass siblings. */
+    bool layer_sheet = modal_is_layer_drawn(app->modal) &&
+                       app->modal != MODAL_CONTROL;
     if (app->ui.modal_panel) {
-        ui_add_rim_overlay(app->ui.modal_panel);
-        /* The rim must outline the sheet, whatever rows/labels were added
-         * after it was built. */
-        lv_obj_move_foreground(lv_obj_get_child(app->ui.modal_panel, -1));
+        if (layer_sheet) {
+            /* Painted by taiji-dialog/taiji-control.  Hide the in-app sheet
+             * (and skip its rim child: LVGL still traverses children of a
+             * hidden container, which left a second border visible). */
+            lv_obj_add_flag(app->ui.modal_panel, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            ui_add_rim_overlay(app->ui.modal_panel);
+            /* The rim must outline the sheet, whatever rows/labels were added
+             * after it was built. */
+            lv_obj_move_foreground(lv_obj_get_child(app->ui.modal_panel, -1));
+        }
     }
     ui_glassify_pending();
     backdrop_live_flush();
@@ -3451,13 +3524,7 @@ void ui_build_modal(App *app)
         }
         app_control_overlay_update(app);
     }
-    if (modal_is_layer_drawn(app->modal) && app->modal != MODAL_CONTROL) {
-        /* The editor, power menu and the list dialogs are drawn by the
-         * taiji-dialog layer (compositor glass); the in-app sheet is only the
-         * input/state model. */
-        if (app->ui.modal)
-            lv_obj_add_flag(app->ui.modal, LV_OBJ_FLAG_HIDDEN);
-    }
+    (void)layer_sheet;
     if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
     backend_request_full_redraw(&app->backend);
 }
@@ -3499,6 +3566,15 @@ void ui_refresh_modal(App *app)
     g_sx = 1.0f;
     g_sy = 1.0f;
     modal_fonts_end();
+    /* Layer-drawn dialogs (menu/choice/confirm/help/…) are painted by the
+     * taiji-dialog compositor client.  ui_refresh_modal() rebuilds the
+     * in-app state model on focus changes, so hide the freshly built sheet
+     * here too; otherwise the in-app rim/glass stays visible behind the
+     * layer dialog and shows up as a second overlapping border. */
+    if (modal_is_layer_drawn(app->modal) && app->modal != MODAL_CONTROL) {
+        if (app->ui.modal_panel)
+            lv_obj_add_flag(app->ui.modal_panel, LV_OBJ_FLAG_HIDDEN);
+    }
     if ((app->modal == MODAL_TEXT || app->modal == MODAL_SEARCH) &&
         app->ui.keyboard && app->ime_visible)
         ui_ime_raise(app);
@@ -3702,9 +3778,24 @@ static lv_obj_t *ui_modal_add_sheet(App *app, ModalFit fit, int aw)
     int pah = (int)lroundf((float)fit.ah * g_base_y);
     g_sx = 1.0f;
     g_sy = 1.0f;
-    lv_obj_t *panel = backdrop_glass(app->ui.modal, ppx, ppy, paw, pah,
-                                     (int)lroundf(24.0f * g_base_y),
-                                     PAL.is_light ? 135 : 112, GLASS_PANEL);
+    lv_obj_t *panel;
+    if (modal_is_layer_drawn(app->modal) && app->modal != MODAL_CONTROL) {
+        /* This sheet is only an input/state model for dialogs painted by
+         * taiji-dialog/taiji-control.  Do not create any in-app glass
+         * surface here: even hidden surfaces could still leave a stale
+         * presenter quad/border around the layer dialog. */
+        panel = lv_obj_create(app->ui.modal);
+        lv_obj_remove_style_all(panel);
+        lv_obj_set_pos(panel, ppx, ppy);
+        lv_obj_set_size(panel, paw, pah);
+        lv_obj_set_style_bg_opa(panel, LV_OPA_TRANSP, 0);
+        lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        panel = backdrop_glass(app->ui.modal, ppx, ppy, paw, pah,
+                               (int)lroundf(24.0f * g_base_y),
+                               PAL.is_light ? 135 : 112, GLASS_PANEL);
+    }
     if (!panel) return NULL;
     /* One glass canvas per sheet: the rows are inset panels, not new copies
      * of the sheet's frosted page capture.  Without this every row bakes the

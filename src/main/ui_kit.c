@@ -226,23 +226,23 @@ lv_obj_t *uik_chevron(lv_obj_t *parent, int x, int y, const lv_font_t *font)
 void uik_scrollbar_style(lv_obj_t *obj)
 {
     if (!obj) return;
+    /* Reference scrollbar (control-centre Wi-Fi list): thin accent capsule
+     * with a small right gutter and no outline. */
     lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_width(obj, 6, LV_PART_SCROLLBAR);
+    lv_obj_set_style_width(obj, 5, LV_PART_SCROLLBAR);
     lv_obj_set_style_bg_color(obj, lv_color_hex(uik.accent), LV_PART_SCROLLBAR);
     lv_obj_set_style_bg_opa(obj, 200, LV_PART_SCROLLBAR);
     lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, LV_PART_SCROLLBAR);
-    lv_obj_set_style_border_width(obj, 1, LV_PART_SCROLLBAR);
-    lv_obj_set_style_border_color(obj, lv_color_hex(uik.accent), LV_PART_SCROLLBAR);
-    lv_obj_set_style_border_opa(obj, 120, LV_PART_SCROLLBAR);
-    lv_obj_set_style_shadow_width(obj, 6, LV_PART_SCROLLBAR);
+    lv_obj_set_style_border_width(obj, 0, LV_PART_SCROLLBAR);
+    lv_obj_set_style_shadow_width(obj, 2, LV_PART_SCROLLBAR);
     lv_obj_set_style_shadow_color(obj,
         lv_color_hex(uik.light ? 0x334155u : uik.accent), LV_PART_SCROLLBAR);
     lv_obj_set_style_shadow_opa(obj, uik.light ? 70 : 90, LV_PART_SCROLLBAR);
     lv_obj_set_style_shadow_offset_x(obj, 0, LV_PART_SCROLLBAR);
     lv_obj_set_style_shadow_offset_y(obj, 1, LV_PART_SCROLLBAR);
-    lv_obj_set_style_pad_right(obj, 6, LV_PART_SCROLLBAR);
-    lv_obj_set_style_pad_top(obj, 8, LV_PART_SCROLLBAR);
-    lv_obj_set_style_pad_bottom(obj, 8, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(obj, 4, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_top(obj, 6, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_bottom(obj, 6, LV_PART_SCROLLBAR);
 }
 
 lv_obj_t *uik_list(lv_obj_t *parent, int x, int y, int w, int h)
