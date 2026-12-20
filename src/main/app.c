@@ -4857,13 +4857,13 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 break;
             }
             case 4:
-                snprintf(title, title_size, "更新太极");
+                snprintf(title, title_size, "检查更新");
                 if (app->update_checking)
                     snprintf(value, value_size, "正在检查...");
                 else if (app->update_installing)
                     snprintf(value, value_size, "正在安装...");
                 else
-                    snprintf(value, value_size, "检查更新");
+                    snprintf(value, value_size, "检查全部组件");
                 *kind = 1;
                 break;
             case 5:

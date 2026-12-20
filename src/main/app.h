@@ -342,6 +342,21 @@ typedef struct {
     char status[160];
 } EditorState;
 
+#define UPDATE_MAX_COMPONENTS 4
+typedef struct {
+    char id[24];
+    char name[64];
+    char repo[64];
+    char package[64];
+    char asset_prefix[64];
+    char installed[64];
+    char latest[64];
+    char sha256[65];
+    bool checked;
+    bool has_update;
+    char error[128];
+} UpdateComponent;
+
 typedef struct App {
     Backend backend;
     Config config;
@@ -441,13 +456,12 @@ typedef struct App {
     int desktop_added, desktop_updated, desktop_removed;
     pthread_t desktop_scan_thread;
     AppList desktop_scan_result;
-    /* Online update (GitHub Releases) state. */
+    /* Online update (GitHub Releases) state for Taiji + companion projects. */
+    UpdateComponent update_components[UPDATE_MAX_COMPONENTS];
+    int update_component_count;
     bool update_checking;
     volatile bool update_check_done;
     bool update_check_ok;
-    int update_latest_build;
-    char update_latest_version[64];
-    char update_latest_sha256[65];
     char update_error[160];
     bool update_installing;
     volatile bool update_install_done;

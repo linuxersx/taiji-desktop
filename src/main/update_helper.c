@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Narrow privileged helper for Taiji online updates.  Only installs the
- * package asset of a GitHub Release for this repository, or restarts the
- * kiosk display manager session.  Invoked through pkexec/polkit. */
+ * package asset of a GitHub Release for the known Taiji / ArmDeck companion
+ * repositories, or restarts the kiosk display manager session.  Invoked
+ * through pkexec/polkit. */
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <errno.h>
@@ -75,8 +76,35 @@ static int run_wait(char *const argv[])
     return -1;
 }
 
-static int install_release(const char *version, const char *sha256)
+typedef struct {
+    const char *id;
+    const char *repo;
+    const char *asset_prefix;
+} UpdateProject;
+
+static const UpdateProject k_projects[] = {
+    {"taiji", "taiji-desktop", "taiji-bin"},
+    {"armdeck-osk", "armdeck-osk", "armdeck-osk"},
+    {"armdeck-install-gui", "armdeck-install-gui", "armdeck-install-gui"},
+    {"armdeck-picker", "armdeck-picker", "armdeck-picker"},
+};
+
+static const UpdateProject *find_project(const char *id)
 {
+    if (!id) return NULL;
+    for (size_t i = 0; i < sizeof(k_projects) / sizeof(k_projects[0]); i++)
+        if (strcmp(id, k_projects[i].id) == 0) return &k_projects[i];
+    return NULL;
+}
+
+static int install_release(const char *project, const char *version,
+                           const char *sha256)
+{
+    const UpdateProject *def = find_project(project);
+    if (!def) {
+        fprintf(stderr, "未知的更新项目\n");
+        return 2;
+    }
     if (!safe_version(version)) {
         fprintf(stderr, "无效的版本号\n");
         return 2;
@@ -85,12 +113,13 @@ static int install_release(const char *version, const char *sha256)
         fprintf(stderr, "无效的 SHA-256 校验值\n");
         return 2;
     }
-    char tag[96], asset[160], url[512];
+    char tag[96], asset[192], url[640];
     snprintf(tag, sizeof(tag), "v%s", version);
-    snprintf(asset, sizeof(asset), "taiji-bin-%s-aarch64.pkg.tar.zst", version);
+    snprintf(asset, sizeof(asset), "%s-%s-aarch64.pkg.tar.zst",
+             def->asset_prefix, version);
     snprintf(url, sizeof(url),
-             "https://github.com/linuxersx/taiji-desktop/releases/download/%s/%s",
-             tag, asset);
+             "https://github.com/linuxersx/%s/releases/download/%s/%s",
+             def->repo, tag, asset);
 
     char dir[] = "/tmp/taiji-update-XXXXXX";
     if (!mkdtemp(dir)) {
@@ -105,8 +134,8 @@ static int install_release(const char *version, const char *sha256)
     char path[256];
     snprintf(path, sizeof(path), "%s/%s", dir, asset);
     char logbuf[512];
-    snprintf(logbuf, sizeof(logbuf), "install version=%.64s url=%.400s",
-             version, url);
+    snprintf(logbuf, sizeof(logbuf), "install project=%.32s version=%.64s url=%.400s",
+             project, version, url);
     log_line(logbuf);
 
     char *curl[] = {"/usr/bin/curl", "-q", "-fL", "--proto", "=https",
@@ -136,7 +165,8 @@ static int install_release(const char *version, const char *sha256)
         return 1;
     }
     char *pacman[] = {"/usr/bin/pacman", "-U", "--noconfirm",
-                      "--noprogressbar", path, NULL};
+                      "--noprogressbar", "--assume-installed", "armdeck-system",
+                      path, NULL};
     rc = run_wait(pacman);
     unlink(path);
     rmdir(dir);
@@ -182,10 +212,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "需要 root 权限\n");
         return 1;
     }
-    if (argc >= 4 && strcmp(argv[1], "install") == 0)
-        return install_release(argv[2], argv[3]);
+    if (argc >= 5 && strcmp(argv[1], "install") == 0)
+        return install_release(argv[2], argv[3], argv[4]);
+    if (argc == 4 && strcmp(argv[1], "install") == 0)
+        return install_release("taiji", argv[2], argv[3]);
     if (argc >= 2 && strcmp(argv[1], "restart") == 0)
         return restart_session();
-    fprintf(stderr, "用法: taiji-update-helper <install 版本 sha256|restart>\n");
+    fprintf(stderr, "用法: taiji-update-helper <install 项目 版本 sha256|restart>\n");
     return 2;
 }
