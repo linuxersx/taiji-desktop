@@ -4,16 +4,28 @@
 
 #include <lvgl.h>
 
+#include "backend.h"
+#include "model.h"
+
 struct App;
 
-/* The home screen is a plugin selected by ThemeStyle.layout. The default
- * implementation is the liquid-glass game desktop. */
+/* The home screen is a plugin selected by ThemeStyle.layout.  Layouts own
+ * their build, input, focus clamping and resume state; app.c only delegates
+ * to these callbacks and never assumes the desktop home structure. */
 typedef struct LayoutPlugin {
     const char *id;
     void (*build)(struct App *app, lv_obj_t *root);
     void (*update)(struct App *app);
-    void (*nav)(struct App *app, int dx, int dy);
-    void (*activate)(struct App *app);
+    /* Return true when the action was handled by this layout. */
+    bool (*input)(struct App *app, InputAction action);
+    /* Clamp focus/selection indices after a scan or entering Home. */
+    void (*clamp)(struct App *app);
+    /* Game under the current home focus, or NULL. */
+    Game *(*focused_game)(struct App *app);
+    /* True when UP at the current focus should enter the top nav strip. */
+    bool (*at_top_edge)(struct App *app);
+    /* Restore layout-local pointers when a cached Home page is shown again. */
+    void (*resume)(struct App *app);
     void (*destroy)(struct App *app);
 } LayoutPlugin;
 

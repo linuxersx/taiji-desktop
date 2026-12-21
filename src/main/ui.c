@@ -2131,8 +2131,12 @@ static void page_cache_restore(App *app, PageCache *p)
     lv_obj_clear_flag(p->root, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(p->root);
     g_cur_root = p->root;
-    if (app->screen == SCREEN_HOME) ui_glass_home_resume(app);
-    else ui_glass_home_side_sync(app);
+    if (app->screen == SCREEN_HOME) {
+        const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+        if (plugin && plugin->resume) plugin->resume(app);
+    } else {
+        ui_glass_home_side_sync(app);
+    }
     /* Cached pages keep their own status widgets; refresh them right away so
      * battery/charging/percent state never lags or flickers when switching
      * pages in the sidebar. */

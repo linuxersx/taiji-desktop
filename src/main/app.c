@@ -5,6 +5,7 @@
 #include "present_glass.h"
 #include "glass_backend.h"
 #include "ui_glass_backdrop.h"
+#include "layout.h"
 #include "external_osk.h"
 #include "editor.h"
 #include "smb_share.h"
@@ -68,6 +69,9 @@ static int app_focus_vertical(App *app, int dir)
 }
 
 static void input_apps(App *app, InputAction action);
+static void app_home_clamp(App *app);
+static void preview_side_page(App *app, int index);
+static void side_preview_cancel(void);
 static void spawn_detached(const char *const argv[]);
 static int nav_index_for_screen(App *app);
 static Screen nav_screen_at(App *app, int index);
@@ -456,12 +460,7 @@ void app_init(App *app)
 static void clamp_after_scan(App *app)
 {
     if (app->screen == SCREEN_HOME) {
-        int vis = ui_glass_home_visible_count(app);
-        if (app->home_focus >= vis) app->home_focus = vis > 0 ? vis - 1 : 0;
-        if (app->home_focus < 0) app->home_focus = 0;
-        if (app->desk_platform < 0 ||
-            app->desk_platform > app->library.platform_count)
-            app->desk_platform = 0;
+        app_home_clamp(app);
     } else {
         Collection cols[128];
         int n = app_collections(app, cols, 128);
@@ -638,12 +637,7 @@ void app_goto_screen(App *app, Screen screen)
         app->game_focus = 0;
         app->game_page = 0;
     } else if (screen == SCREEN_HOME) {
-        int vis = ui_glass_home_visible_count(app);
-        if (app->home_focus >= vis) app->home_focus = vis > 0 ? vis - 1 : 0;
-        if (app->home_focus < 0) app->home_focus = 0;
-        if (app->desk_platform < 0 ||
-            app->desk_platform > app->library.platform_count)
-            app->desk_platform = 0;
+        app_home_clamp(app);
         /* Entering Home starts in the content grid, not the sidebar.  The
          * sidebar tier is entered with LEFT/B; inheriting desk_on_side from
          * the previous page made the first D-pad press move the rail instead
@@ -5630,7 +5624,7 @@ static Game *menu_game_selected(App *app)
     return library_find_game(&app->library, app->menu_game_id);
 }
 
-static void app_open_game_menu(App *app, Game *game)
+void app_open_game_menu(App *app, Game *game)
 {
     if (!app) return;
     if (!game) { ui_toast(app, "没有可操作的游戏"); return; }
@@ -5640,7 +5634,7 @@ static void app_open_game_menu(App *app, Game *game)
     ui_build_modal(app);
 }
 
-static void app_open_tool_menu(App *app)
+void app_open_tool_menu(App *app)
 {
     if (!app) return;
     app->menu_game_id[0] = '\0';
@@ -5649,12 +5643,29 @@ static void app_open_tool_menu(App *app)
     ui_build_modal(app);
 }
 
-static Game *app_home_game_at_focus(App *app)
+Game *app_home_game_at_focus(App *app)
 {
     if (!app) return NULL;
-    if (app->desk_home)
-        return ui_glass_home_section_game(app, app->home_section, app->home_focus);
-    return ui_glass_home_visible_game(app, app->home_focus);
+    const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+    if (plugin && plugin->focused_game) return plugin->focused_game(app);
+    return NULL;
+}
+
+void app_home_sidebar_preview(App *app, int index)
+{
+    preview_side_page(app, index);
+}
+
+void app_home_sidebar_preview_cancel(void)
+{
+    side_preview_cancel();
+}
+
+static void app_home_clamp(App *app)
+{
+    if (!app) return;
+    const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+    if (plugin && plugin->clamp) plugin->clamp(app);
 }
 
 void app_menu_labels(App *app, const char **labels, MenuAction *actions, int *count)
@@ -7574,266 +7585,6 @@ static void preview_side_page(App *app, int index)
  * several full widget trees and their icon/image caches resident; pages now
  * build on demand and the page cache keeps only a few recent screens. */
 
-static void input_home(App *app, InputAction action)
-{
-    UiLayout *L = &app->layout;
-    int total = ui_glass_home_visible_count(app);
-    int cols = L->home_cols > 0 ? L->home_cols : 4;
-    int sides = ui_glass_home_side_count();
-
-    /* On the game library the shoulders cycle the platform chip (all -> GBA
-     * -> SFC -> NES -> all) instead of jumping to the next main-menu page.
-     * The navigation rail still changes pages with LEFT/RIGHT, and R2 still
-     * opens the control centre. */
-    if (action == IN_LB || action == IN_RB) {
-        /* One navigation ring: 主页, then every detected platform.  The old
-         * code forced desk_home off, so LB/RB could never land on 主页. */
-        int n = app->library.platform_count;
-        int dir = action == IN_LB ? -1 : 1;
-        int nav = (!app->desk_home && app->desk_platform > 0)
-                      ? app->desk_platform : 0;
-        nav = (nav + dir + (n + 1)) % (n + 1);
-        if (nav == 0) {
-            app->desk_home = true;
-            app->home_section = 0;
-        } else {
-            app->desk_home = false;
-            app->desk_platform = nav;
-        }
-        app->home_focus = 0;
-        app->desk_on_side = false;
-        audio_play(SND_NAV);
-        desk_refresh(app);
-        return;
-    }
-
-    if (app->desk_on_side) {
-        if (action == IN_UP || action == IN_DOWN) {
-            int next = (app->desk_side + (action == IN_UP ? sides - 1 : 1)) % sides;
-            preview_side_page(app, next);
-            audio_play(SND_NAV);
-            return;
-        }
-        if (action == IN_RIGHT) {
-            side_preview_cancel();
-            app->desk_on_side = false;
-            audio_play(SND_NAV);
-            desk_refresh(app);
-            return;
-        }
-        if (action == IN_CONFIRM || action == IN_A) {
-            side_preview_cancel();
-            if (app->desk_side == 0) {
-                app->desk_on_side = false;
-                audio_play(SND_ENTER);
-                desk_refresh(app);
-            } else {
-                audio_play(SND_ENTER);
-                ui_glass_home_activate_side(app, app->desk_side);
-            }
-            return;
-        }
-        if (action == IN_CANCEL || action == IN_B) {
-            side_preview_cancel();
-            app->desk_on_side = false;
-            audio_play(SND_BACK);
-            desk_refresh(app);
-            return;
-        }
-        if (action == IN_Y) {
-            app->modal = MODAL_SEARCH;
-            app->search_buf[0] = '\0';
-            app->search_focus = 0;
-            ui_set_input_active(true);
-            ui_build_modal(app);
-            return;
-        }
-        if (action == IN_X) {
-            Game *g = app_home_game_at_focus(app);
-            if (g) app_open_game_menu(app, g);
-            return;
-        }
-        if (action == IN_START) {
-            app_open_tool_menu(app);
-            return;
-        }
-        return;
-    }
-
-    if (app->desk_home) {
-        int sec = app->home_section;
-        int count = ui_glass_home_section_count(app, sec);
-        int fixed_count = ui_glass_home_section_count(app, 0);
-        int all_count = ui_glass_home_section_count(app, 1);
-        int cols = ui_glass_home_section_cols(app, sec);
-        if (cols < 1) cols = 1;
-        int f = app->home_focus;
-        if (action == IN_LEFT) {
-            if (cols > 0 && (f % cols) == 0) {
-                /* Leftmost column on any row returns to the sidebar, not only
-                 * row 1 (row 2+ used to wrap to the previous row's last card). */
-                app->desk_on_side = true;
-                app->desk_side = 0;
-                audio_play(SND_BACK);
-                desk_refresh(app);
-            } else if (f > 0) {
-                app->home_focus = f - 1;
-                audio_play(SND_NAV);
-                if (!ui_glass_home_focus_refresh(app)) desk_refresh(app);
-            }
-        } else if (action == IN_RIGHT) {
-            if (f + 1 < count) {
-                app->home_focus = f + 1;
-                audio_play(SND_NAV);
-                if (!ui_glass_home_focus_refresh(app)) desk_refresh(app);
-            } else if (count == 0 && all_count <= 0) {
-                app->desk_on_side = true;
-                app->desk_side = 0;
-                audio_play(SND_NAV);
-                desk_refresh(app);
-            }
-        } else if (action == IN_UP) {
-            if (sec == 1) {
-                if (f >= cols) {
-                    app->home_focus = f - cols;
-                    audio_play(SND_NAV);
-                    if (!ui_glass_home_focus_refresh(app)) desk_refresh(app);
-                } else if (fixed_count > 0) {
-                    app->home_section = 0;
-                    int nf = f < fixed_count ? f : fixed_count - 1;
-                    app->home_focus = nf;
-                    audio_play(SND_NAV);
-                    if (!ui_glass_home_focus_refresh(app)) desk_refresh(app);
-                }
-            } else if (fixed_count > 0 && sec == 0) {
-                /* Already on the top row. */
-            }
-        } else if (action == IN_DOWN) {
-            if (sec == 0) {
-                if (all_count > 0) {
-                    app->home_section = 1;
-                    int nf = f % cols;
-                    if (nf >= all_count) nf = all_count - 1;
-                    app->home_focus = nf;
-                    audio_play(SND_NAV);
-                    if (!ui_glass_home_focus_refresh(app)) desk_refresh(app);
-                }
-            } else if (f + cols < count) {
-                app->home_focus = f + cols;
-                audio_play(SND_NAV);
-                if (!ui_glass_home_focus_refresh(app)) desk_refresh(app);
-            }
-        } else if (action == IN_CONFIRM || action == IN_A) {
-            Game *g = ui_glass_home_section_game(app, app->home_section,
-                                                 app->home_focus);
-            if (g) { audio_play(SND_ENTER); app_launch_game(app, g); }
-        } else if (action == IN_CANCEL || action == IN_B) {
-            app->desk_on_side = true;
-            app->desk_side = 0;
-            audio_play(SND_BACK);
-            desk_refresh(app);
-        } else if (action == IN_Y) {
-            app->modal = MODAL_SEARCH;
-            app->search_buf[0] = '\0';
-            app->search_focus = 0;
-            ui_set_input_active(true);
-            ui_build_modal(app);
-        } else if (action == IN_X) {
-            Game *g = app_home_game_at_focus(app);
-            if (g) app_open_game_menu(app, g);
-        } else if (action == IN_START) {
-            app_open_tool_menu(app);
-        } else if (action == IN_SELECT) {
-            app->modal = MODAL_HELP;
-            ui_build_modal(app);
-        }
-        return;
-    }
-
-    if (total <= 0) {
-        /* Empty library: still respond to the face/menu keys instead of
-         * making the whole page feel dead.  Directions move into the sidebar
-         * (only LEFT/B did before, so UP/DOWN seemed broken). */
-        if (action == IN_LEFT || action == IN_UP || action == IN_DOWN ||
-            action == IN_CANCEL || action == IN_B) {
-            app->desk_on_side = true;
-            app->desk_side = 0;
-            audio_play(SND_NAV);
-            desk_refresh(app);
-        } else if (action == IN_Y) {
-            app->modal = MODAL_SEARCH;
-            app->search_buf[0] = '\0';
-            app->search_focus = 0;
-            ui_set_input_active(true);
-            ui_build_modal(app);
-        } else if (action == IN_X) {
-            Game *g = app_home_game_at_focus(app);
-            if (g) app_open_game_menu(app, g);
-        } else if (action == IN_START) {
-            app_open_tool_menu(app);
-        } else if (action == IN_SELECT) {
-            app->modal = MODAL_HELP;
-            ui_build_modal(app);
-        }
-        return;
-    }
-
-    int f = app->home_focus;
-    if (action == IN_LEFT) {
-        if (f % cols == 0) {
-            app->desk_on_side = true;
-            app->desk_side = 0;
-            audio_play(SND_BACK);
-            desk_refresh(app);
-            return;
-        }
-        f--;
-    } else if (action == IN_RIGHT) {
-        if (f + 1 < total) f++;
-    } else if (action == IN_UP) {
-        if (f - cols >= 0) f -= cols;
-    } else if (action == IN_DOWN) {
-        if (f + cols < total) f += cols;
-    } else if (action == IN_CONFIRM || action == IN_A) {
-        audio_play(SND_ENTER);
-        Game *g = ui_glass_home_visible_game(app, f);
-        if (g) app_launch_game(app, g);
-        return;
-    } else if (action == IN_CANCEL || action == IN_B) {
-        app->desk_on_side = true;
-        app->desk_side = 0;
-        audio_play(SND_BACK);
-        desk_refresh(app);
-        return;
-    } else if (action == IN_Y) {
-        app->modal = MODAL_SEARCH;
-        app->search_buf[0] = '\0';
-        app->search_focus = 0;
-        ui_set_input_active(true);
-        ui_build_modal(app);
-        return;
-    } else if (action == IN_X) {
-        Game *g = ui_glass_home_visible_game(app, f);
-        if (g) app_open_game_menu(app, g);
-        return;
-    } else if (action == IN_START) {
-        app_open_tool_menu(app);
-        return;
-    } else if (action == IN_SELECT) {
-        app->modal = MODAL_HELP;
-        ui_build_modal(app);
-        return;
-    } else {
-        return;
-    }
-
-    if (f != app->home_focus) {
-        app->home_focus = f;
-        audio_play(SND_NAV);
-        desk_refresh(app);
-    }
-}
-
 /* ── Catalog ↔ library mapping for the A key ─────────────────────────────
  * Normalise both sides to lower-case ASCII alphanumerics plus raw UTF-8
  * bytes, dropping punctuation/spaces, then compare the catalog's zh/en/
@@ -8308,9 +8059,8 @@ static bool app_at_top_edge(App *app)
 {
     UiLayout *L = &app->layout;
     if (app->screen == SCREEN_HOME) {
-        int cols = L->home_cols > 0 ? L->home_cols : 4;
-        int per_page = L->home_page > 0 ? L->home_page : 8;
-        return (app->home_focus % per_page) < cols;
+        const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+        return plugin && plugin->at_top_edge ? plugin->at_top_edge(app) : false;
     }
     if (app->screen == SCREEN_GAMES || app->screen == SCREEN_FAVORITES ||
         app->screen == SCREEN_RECENT) {
@@ -8775,7 +8525,10 @@ void app_input(App *app, InputAction action, const char *text)
         return;
     }
     if (app->screen == SCREEN_EDITOR) { editor_input(app, action, text); return; }
-    if (app->screen == SCREEN_HOME) input_home(app, action);
+    if (app->screen == SCREEN_HOME) {
+        const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+        if (plugin && plugin->input) plugin->input(app, action);
+    }
     else if (app->screen == SCREEN_GAMES || app->screen == SCREEN_FAVORITES || app->screen == SCREEN_RECENT) input_games(app, action);
     else if (app->screen == SCREEN_APPS) input_apps(app, action);
     else input_settings(app, action);
