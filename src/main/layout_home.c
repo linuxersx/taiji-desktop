@@ -1260,8 +1260,10 @@ static IiState I = {
 typedef struct {
     int cols, rows;
     int total, pages;
-    int page, base, count;
+    int page, count;
     int sel;
+    int prev_item, next_item; /* page-wrap targets */
+    int item_idx[II_MAX_COLS * II_MAX_ROWS]; /* global game index per local slot */
     int cell[II_MAX_COLS * II_MAX_ROWS];
     int item_r[II_MAX_COLS * II_MAX_ROWS];
     int item_c[II_MAX_COLS * II_MAX_ROWS];
@@ -1368,38 +1370,82 @@ static Game *ii_item_game(const GameList *list, Game *hero, int idx)
     return idx < list->count ? list->items[idx] : NULL;
 }
 
-/* Pack one page of tiles starting at item `start`.  Per-game icon_size picks a
- * 1x1 / 2x2 / 3x3 square; icon_size 0 uses the default (recent-game hero is
- * a 2x2 feature tile, everything else 1x1).  Items stay in order and a tile
- * that no longer fits starts the next page. */
-static int ii_grid_pack_page(IiGrid *g, const GameList *list, Game *hero,
-                             int start, int cols, int rows)
+/* Per-game icon_size picks a 1x1 / 2x2 / 3x3 square; icon_size 0 uses the
+ * default (recent-game hero is a 2x2 feature tile, everything else 1x1). */
+static void ii_tile_span_for(const Game *game, bool default_hero, int cols,
+                             int rows, int *out_sc, int *out_sr)
 {
-    for (int i = 0; i < II_MAX_COLS * II_MAX_ROWS; i++) g->cell[i] = -1;
-    g->count = 0;
-    g->base = start;
-    for (int idx = start; idx < g->total; idx++) {
-        Game *game = ii_item_game(list, hero, idx);
-        int sc = 1, sr = 1;
-        int isz = game ? game->icon_size : 0;
-        if (isz >= 1 && isz <= 3) {
-            sc = isz;
-            sr = isz;
-        } else if (hero && idx == 0) {
-            sc = 2;
-            sr = 2;
+    int sc = 1, sr = 1;
+    int isz = game ? game->icon_size : 0;
+    if (isz >= 1 && isz <= 3) {
+        sc = isz;
+        sr = isz;
+    } else if (default_hero) {
+        sc = 2;
+        sr = 2;
+    }
+    if (sc > cols) sc = cols;
+    if (sr > rows) sr = rows;
+    if (sc < 1) sc = 1;
+    if (sr < 1) sr = 1;
+    *out_sc = sc;
+    *out_sr = sr;
+}
+
+static int ii_tile_priority(const Game *game, bool default_hero, int cols,
+                            int rows)
+{
+    int sc = 1, sr = 1;
+    ii_tile_span_for(game, default_hero, cols, rows, &sc, &sr);
+    int area = sc * sr;
+    int isz = game ? game->icon_size : 0;
+    if (default_hero && !(isz >= 1 && isz <= 3)) return 1000 + area;
+    return area;
+}
+
+/* Try to place a concrete set of global item indices on one page.  Larger
+ * tiles are placed first (first-fit decreasing) while equal-sized tiles keep
+ * their sequential order.  Returns false when the set cannot fit. */
+static bool ii_grid_pack_try(IiGrid *out, const int *ids, int count,
+                             Game *const *all, const bool *hero_flags,
+                             int cols, int rows)
+{
+    for (int i = 0; i < II_MAX_COLS * II_MAX_ROWS; i++) out->cell[i] = -1;
+    memset(out->item_idx, 0, sizeof(out->item_idx));
+    memset(out->item_r, 0, sizeof(out->item_r));
+    memset(out->item_c, 0, sizeof(out->item_c));
+    memset(out->item_sc, 0, sizeof(out->item_sc));
+    memset(out->item_sr, 0, sizeof(out->item_sr));
+    if (count < 0 || count > II_MAX_COLS * II_MAX_ROWS) return false;
+    int order[II_MAX_COLS * II_MAX_ROWS];
+    int prio[II_MAX_COLS * II_MAX_ROWS];
+    for (int local = 0; local < count; local++) {
+        int gi = ids[local];
+        order[local] = local;
+        prio[local] = ii_tile_priority(all[gi], hero_flags[gi], cols, rows);
+    }
+    for (int i = 1; i < count; i++) {
+        int key = order[i];
+        int key_prio = prio[key];
+        int j = i - 1;
+        while (j >= 0 && prio[order[j]] < key_prio) {
+            order[j + 1] = order[j];
+            j--;
         }
-        if (sc > cols) sc = cols;
-        if (sr > rows) sr = rows;
-        if (sc < 1) sc = 1;
-        if (sr < 1) sr = 1;
+        order[j + 1] = key;
+    }
+    for (int k = 0; k < count; k++) {
+        int local = order[k];
+        int gi = ids[local];
+        int sc = 1, sr = 1;
+        ii_tile_span_for(all[gi], hero_flags[gi], cols, rows, &sc, &sr);
         int ar = -1, ac = -1;
         for (int r = 0; r + sr <= rows && ar < 0; r++) {
             for (int c = 0; c + sc <= cols; c++) {
                 bool free = true;
                 for (int rr = 0; rr < sr && free; rr++) {
                     for (int cc = 0; cc < sc; cc++) {
-                        if (g->cell[(r + rr) * cols + c + cc] >= 0) {
+                        if (out->cell[(r + rr) * cols + c + cc] >= 0) {
                             free = false;
                             break;
                         }
@@ -1412,19 +1458,130 @@ static int ii_grid_pack_page(IiGrid *g, const GameList *list, Game *hero,
                 }
             }
         }
-        if (ar < 0) break;
-        int li = g->count++;
-        g->item_r[li] = ar;
-        g->item_c[li] = ac;
-        g->item_sc[li] = sc;
-        g->item_sr[li] = sr;
+        if (ar < 0) return false;
+        out->item_idx[local] = gi;
+        out->item_r[local] = ar;
+        out->item_c[local] = ac;
+        out->item_sc[local] = sc;
+        out->item_sr[local] = sr;
         for (int rr = 0; rr < sr; rr++) {
             for (int cc = 0; cc < sc; cc++) {
-                g->cell[(ar + rr) * cols + ac + cc] = li;
+                out->cell[(ar + rr) * cols + ac + cc] = local;
             }
         }
     }
-    return g->count;
+    out->cols = cols;
+    out->rows = rows;
+    out->count = count;
+    return true;
+}
+
+/* Build one dense page.  Items are taken in list order; when a large tile
+ * (2x2/3x3) does not fit, small accepted tiles are backtracked to the next
+ * page until it fits, so a 3x3 tile is never stranded beneath a full row of
+ * 1x1 tiles and the page does not end with a half-empty grid. */
+static int ii_grid_build_page(IiGrid *out, Game *const *all,
+                              const bool *hero_flags, int total, bool *placed,
+                              int cols, int rows)
+{
+    int accepted[II_MAX_COLS * II_MAX_ROWS];
+    int n = 0;
+    int work_ids[II_MAX_COLS * II_MAX_ROWS];
+    IiGrid scratch;
+    int max_slots = cols * rows;
+    for (int i = 0; i < total; i++) {
+        if (placed[i]) continue;
+        if (n >= max_slots) break; /* every cell already occupied */
+        for (int j = 0; j < n; j++) work_ids[j] = accepted[j];
+        work_ids[n] = i;
+        memset(&scratch, 0, sizeof(scratch));
+        if (ii_grid_pack_try(&scratch, work_ids, n + 1, all, hero_flags,
+                             cols, rows)) {
+            accepted[n++] = i;
+            placed[i] = true;
+            continue;
+        }
+        int sc = 1, sr = 1;
+        ii_tile_span_for(all[i], hero_flags[i], cols, rows, &sc, &sr);
+        if (sc == 1 && sr == 1) break; /* single cell cannot fit: page full */
+        /* Large tile: slide trailing 1x1 tiles to the next page until it
+         * fits, keeping the page densely packed. */
+        int temp[II_MAX_COLS * II_MAX_ROWS];
+        for (int j = 0; j < n; j++) temp[j] = accepted[j];
+        int keep = n;
+        int removed[II_MAX_COLS * II_MAX_ROWS];
+        int removed_n = 0;
+        bool fit = false;
+        while (keep > 0) {
+            int pos = -1;
+            for (int j = keep - 1; j >= 0; j--) {
+                int gi = temp[j];
+                int isc = 1, isr = 1;
+                ii_tile_span_for(all[gi], hero_flags[gi], cols, rows,
+                                 &isc, &isr);
+                if (isc == 1 && isr == 1) { pos = j; break; }
+            }
+            if (pos < 0) break;
+            removed[removed_n++] = temp[pos];
+            for (int j = pos; j < keep - 1; j++) temp[j] = temp[j + 1];
+            keep--;
+            int test[II_MAX_COLS * II_MAX_ROWS];
+            for (int j = 0; j < keep; j++) test[j] = temp[j];
+            test[keep] = i;
+            memset(&scratch, 0, sizeof(scratch));
+            if (ii_grid_pack_try(&scratch, test, keep + 1, all, hero_flags,
+                                 cols, rows)) {
+                for (int r = 0; r < removed_n; r++)
+                    placed[removed[r]] = false;
+                for (int j = 0; j < keep; j++) accepted[j] = temp[j];
+                accepted[keep] = i;
+                n = keep + 1;
+                placed[i] = true;
+                fit = true;
+                break;
+            }
+        }
+        if (!fit) break;
+    }
+    if (n == 0) {
+        for (int i = 0; i < total; i++) {
+            if (!placed[i]) {
+                accepted[0] = i;
+                n = 1;
+                placed[i] = true;
+                break;
+            }
+        }
+    }
+    for (int i = 1; i < n; i++) {
+        int key = accepted[i];
+        int j = i - 1;
+        while (j >= 0 && accepted[j] > key) {
+            accepted[j + 1] = accepted[j];
+            j--;
+        }
+        accepted[j + 1] = key;
+    }
+    memset(out, 0, sizeof(*out));
+    out->cols = cols;
+    out->rows = rows;
+    out->total = total;
+    if (!ii_grid_pack_try(out, accepted, n, all, hero_flags, cols, rows) &&
+        n > 0) {
+        /* Last-resort fallback (should never happen): place one tile. */
+        for (int i = 0; i < n; i++) placed[accepted[i]] = false;
+        int first = accepted[0];
+        placed[first] = true;
+        accepted[0] = first;
+        n = 1;
+        memset(out, 0, sizeof(*out));
+        out->cols = cols;
+        out->rows = rows;
+        out->total = total;
+        ii_grid_pack_try(out, accepted, 1, all, hero_flags, cols, rows);
+    }
+    out->count = n;
+    return n;
 }
 
 static void ii_grid_init(IiGrid *g, const GameList *list, Game *hero,
@@ -1438,6 +1595,8 @@ static void ii_grid_init(IiGrid *g, const GameList *list, Game *hero,
     g->cols = cols;
     g->rows = rows;
     g->total = list ? list->count : 0;
+    g->prev_item = -1;
+    g->next_item = -1;
     for (int i = 0; i < II_MAX_COLS * II_MAX_ROWS; i++) g->cell[i] = -1;
     if (g->total <= 0) {
         g->pages = 0;
@@ -1447,35 +1606,63 @@ static void ii_grid_init(IiGrid *g, const GameList *list, Game *hero,
     if (selected < 0) selected = 0;
     if (selected >= g->total) selected = g->total - 1;
     g->sel = selected;
-    int start = 0, pages = 0;
-    IiGrid tmp;
-    bool found = false;
-    while (start < g->total) {
+    int total = g->total;
+    Game **all = xmalloc((size_t)total * sizeof(Game *));
+    bool *hero_flags = xmalloc((size_t)total * sizeof(bool));
+    bool *placed = xmalloc((size_t)total * sizeof(bool));
+    int pos = 0;
+    if (hero) all[pos++] = hero;
+    for (int i = 0; i < list->count && pos < total; i++)
+        if (list->items[i] != hero) all[pos++] = list->items[i];
+    while (pos < total) all[pos++] = NULL;
+    for (int i = 0; i < total; i++) {
+        hero_flags[i] = (hero != NULL && i == 0);
+        placed[i] = false;
+    }
+    int pages = 0, placed_count = 0;
+    int selected_page = -1;
+    int prev_last = -1;
+    while (placed_count < total && pages < total) {
+        IiGrid tmp;
         memset(&tmp, 0, sizeof(tmp));
-        tmp.cols = cols;
-        tmp.rows = rows;
-        tmp.total = g->total;
-        int n = ii_grid_pack_page(&tmp, list, hero, start, cols, rows);
+        int n = ii_grid_build_page(&tmp, all, hero_flags, total, placed,
+                                   cols, rows);
         if (n <= 0) break;
-        if (selected >= start && selected < start + n) {
+        int min_idx = tmp.item_idx[0];
+        int max_idx = tmp.item_idx[n - 1];
+        bool has_sel = false;
+        for (int i = 0; i < n; i++)
+            if (tmp.item_idx[i] == selected) { has_sel = true; break; }
+        if (has_sel) {
             tmp.page = pages;
             tmp.sel = selected;
+            tmp.prev_item = prev_last;
+            tmp.next_item = -1;
             *g = tmp;
-            found = true;
+            selected_page = pages;
         }
-        start += n;
+        if (selected_page >= 0 && pages == selected_page + 1)
+            g->next_item = min_idx;
+        prev_last = max_idx;
+        placed_count += n;
         pages++;
     }
     g->pages = pages;
-    if (!found) g->sel = selected;
+    if (selected_page < 0) g->sel = selected;
+    free(all);
+    free(hero_flags);
+    free(placed);
 }
 
 static int ii_grid_move(const IiGrid *g, InputAction action, bool *to_dock)
 {
     if (to_dock) *to_dock = false;
     if (!g || g->count <= 0) return -1;
-    int cur = g->sel - g->base;
-    if (cur < 0 || cur >= g->count) return -1;
+    int cur = -1;
+    for (int i = 0; i < g->count; i++) {
+        if (g->item_idx[i] == g->sel) { cur = i; break; }
+    }
+    if (cur < 0) return -1;
     int cr0 = g->item_r[cur], cc0 = g->item_c[cur];
     int cr1 = cr0 + g->item_sr[cur] - 1;
     int cc1 = cc0 + g->item_sc[cur] - 1;
@@ -1533,14 +1720,13 @@ static int ii_grid_move(const IiGrid *g, InputAction action, bool *to_dock)
         }
         if (best < 0) {
             if (left) {
-                if (g->page > 0) return g->base - 1;
-            } else if (g->page + 1 < g->pages) {
-                int nb = g->base + g->count;
-                if (nb >= 0 && nb < g->total) return nb;
+                if (g->prev_item >= 0) return g->prev_item;
+            } else if (g->next_item >= 0) {
+                return g->next_item;
             }
             return g->sel;
         }
-        return g->base + best;
+        return g->item_idx[best];
     }
 
     if (action == IN_UP || action == IN_DOWN) {
@@ -1582,7 +1768,7 @@ static int ii_grid_move(const IiGrid *g, InputAction action, bool *to_dock)
                 if (better) { b1 = row_key; b2 = dx; best = i; }
             }
         }
-        if (best >= 0) return g->base + best;
+        if (best >= 0) return g->item_idx[best];
         if (!up && cr1 >= g->rows - 1 && to_dock) *to_dock = true;
         return g->sel;
     }
@@ -2230,7 +2416,7 @@ static void ii_build(App *app, lv_obj_t *root_unused)
             int c = grid.item_c[local];
             int sc = grid.item_sc[local];
             int sr = grid.item_sr[local];
-            int item_idx = grid.base + local;
+            int item_idx = grid.item_idx[local];
             Game *g = ii_item_game(&list, hero, item_idx);
             if (!g) continue;
             int x = inner_x + c * (tile_w + tgap);
