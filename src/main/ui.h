@@ -78,6 +78,7 @@ typedef struct {
     lv_obj_t *home_page_label;
     lv_obj_t *footer_title_label;
     lv_obj_t *footer_count_label;
+    lv_obj_t *flat_hint_label;
 
     lv_obj_t *game_cards[512];
     lv_obj_t *game_titles[512];
@@ -211,6 +212,12 @@ void ui_init(Ui *ui);
 void ui_build(struct App *app);
 void ui_update(struct App *app);
 void ui_build_modal(struct App *app);
+const char *ui_settings_license_text(void);
+void ui_settings_sysinfo_text(struct App *app, char *out, size_t out_size);
+bool ui_settings_layout_active(struct App *app);
+bool ui_flat_mode(void);
+void ui_settings_layout_build(struct App *app, int style);
+void ui_settings_layout_update(struct App *app);
 void ui_modal_render_tick(struct App *app);
 void ui_refresh_modal(struct App *app);
 /* Lightweight input-text sync for the external OSK: updates the dialog text

@@ -28,6 +28,7 @@ char *path_absolute(const char *path);
 char *expand_home(const char *path);
 bool file_exists(const char *path);
 bool dir_exists(const char *path);
+bool util_is_image_path(const char *path);
 bool mkdir_p(const char *path);
 char *read_file(const char *path, size_t *out_len);
 bool write_file_atomic(const char *path, const char *data, size_t len);

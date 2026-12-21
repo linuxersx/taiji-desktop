@@ -21,18 +21,20 @@
 #define THUMB_MAX_DIM 256
 #define THUMB_QUALITY 80.0f
 
-static char *thumb_dir(void)
+static char *thumb_dir_sub(const char *sub)
 {
     const char *xdg = getenv("XDG_CACHE_HOME");
     char *dir;
     if (xdg && *xdg)
-        dir = xasprintf("%s/taiji/covers", xdg);
+        dir = xasprintf("%s/taiji/%s", xdg, sub);
     else {
         const char *home = getenv("HOME");
-        dir = xasprintf("%s/.cache/taiji/covers", home && *home ? home : "/tmp");
+        dir = xasprintf("%s/.cache/taiji/%s", home && *home ? home : "/tmp", sub);
     }
     return dir;
 }
+
+static char *thumb_dir(void) { return thumb_dir_sub("covers"); }
 
 static bool is_image_ext(const char *path)
 {
@@ -222,12 +224,13 @@ static bool thumb_aspect_from_file(const char *path, float *out_aspect)
     return ok;
 }
 
-char *thumb_ensure(const char *src_path, float *out_aspect)
+static char *thumb_ensure_impl(const char *src_path, int max_dim,
+                               const char *sub, float *out_aspect)
 {
     if (!src_path || !*src_path || !file_exists(src_path)) return NULL;
     if (out_aspect) *out_aspect = 0.0f;
     if (!is_image_ext(src_path)) return NULL;
-    char *dir = thumb_dir();
+    char *dir = thumb_dir_sub(sub);
     mkdir_p(dir);
     uint32_t h = fnv1a(src_path);
     char *thumb = xasprintf("%s/%08x.webp", dir, h);
@@ -257,9 +260,9 @@ char *thumb_ensure(const char *src_path, float *out_aspect)
     }
     if (out_aspect) *out_aspect = (float)sw / (float)sh;
     int dw = sw, dh = sh;
-    if (sw > THUMB_MAX_DIM || sh > THUMB_MAX_DIM) {
-        float scale = fminf((float)THUMB_MAX_DIM / (float)sw,
-                            (float)THUMB_MAX_DIM / (float)sh);
+    if (sw > max_dim || sh > max_dim) {
+        float scale = fminf((float)max_dim / (float)sw,
+                            (float)max_dim / (float)sh);
         dw = (int)lroundf((float)sw * scale);
         dh = (int)lroundf((float)sh * scale);
         if (dw < 1) dw = 1;
@@ -288,6 +291,16 @@ char *thumb_ensure(const char *src_path, float *out_aspect)
         return NULL;
     }
     return thumb;
+}
+
+char *thumb_ensure(const char *src_path, float *out_aspect)
+{
+    return thumb_ensure_impl(src_path, THUMB_MAX_DIM, "covers", out_aspect);
+}
+
+char *thumb_ensure_shots(const char *src_path)
+{
+    return thumb_ensure_impl(src_path, 480, "shots", NULL);
 }
 
 void thumb_prune(int max_age_days)

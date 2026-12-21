@@ -61,6 +61,11 @@ public:
     virtual void set_focus_rect(int x, int y, int w, int h, int radius, bool on) = 0;
     /* Freeze the flowing rainbow hue and focus-frame sliding (Reduce motion). */
     virtual void set_reduce_motion(bool on) { (void)on; }
+    /* Two-colour focus gradient (iiSU style) or classic flowing rainbow. */
+    virtual void set_focus_style(uint32_t rgb1, uint32_t rgb2, bool rainbow)
+    {
+        (void)rgb1; (void)rgb2; (void)rainbow;
+    }
     /* True while a focus-frame move animation is still running. */
     virtual bool focus_animating() const { return false; }
 
@@ -86,6 +91,9 @@ public:
      * Backends without it leave zoom_supported() false and the UI falls back
      * to its in-LVGL overlay animation. */
     virtual bool zoom_supported() const { return false; }
+    /* Snapshot the current overlay texture into the zoom texture (GPU copy,
+     * no PNG decode/upload) for the overview shrink. */
+    virtual bool capture_zoom_from_overlay() { return false; }
     virtual void set_zoom_image(const uint8_t* rgba, int w, int h)
     {
         (void)rgba; (void)w; (void)h;

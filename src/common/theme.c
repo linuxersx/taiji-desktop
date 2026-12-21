@@ -48,6 +48,30 @@ static ResponsiveStyle default_resp(void)
     return r;
 }
 
+static LayoutUiStyle default_layout_ui(void)
+{
+    LayoutUiStyle u = {0};
+    u.game_lr_collections = true;
+    u.home_cols = 4;
+    u.home_max_games = 12;
+    u.home_cover_gap = 12;
+    u.home_dock_radius = 44;
+    u.home_show_names = true;
+    u.home_tab_h = 68;
+    u.home_tab_dot = 16;
+    u.home_dock_circle = 126;
+    u.home_dock_gap = 22;
+    u.page_inset = 42;
+    u.page_top_h = 112;
+    u.page_gap = 14;
+    u.page_radius = 28;
+    u.dialog_alpha = 228;
+    u.dialog_row_alpha = 225;
+    u.control_alpha = 188;
+    snprintf(u.home_engine, sizeof(u.home_engine), "switch");
+    return u;
+}
+
 /* Per-theme glass recipes.  The four built-in colour themes get a glass
  * material that matches their palette instead of one shared recipe:
  *   Deep Space - crisp, cool, transparent dock glass
@@ -144,6 +168,7 @@ static ThemeStyle make_default(const char *name, Palette p)
     t.comp.status_scale = 1.0f;
     t.comp.bar_hints = true;
     t.comp.anim_ms = 180;
+    t.layout_ui = default_layout_ui();
     t.builtin = true;
     return t;
 }
@@ -395,6 +420,48 @@ static bool parse_theme_file(const char *path, ThemeStyle *out)
             else if (strcmp(key, "hints") == 0) t.comp.bar_hints = atoi(val) != 0;
         } else if (strcmp(section, "effects") == 0) {
             if (strcmp(key, "anim_ms") == 0) t.comp.anim_ms = atoi(val);
+        } else if (strcmp(section, "layout") == 0) {
+            LayoutUiStyle *u = &t.layout_ui;
+            if (strcmp(key, "flat_ui") == 0) u->flat_ui = atoi(val) != 0;
+            else if (strcmp(key, "page_flat") == 0) u->page_flat = atoi(val) != 0;
+            else if (strcmp(key, "dialog_flat") == 0) u->dialog_flat = atoi(val) != 0;
+            else if (strcmp(key, "power_flat") == 0) u->power_flat = atoi(val) != 0;
+            else if (strcmp(key, "compact_game_header") == 0) u->compact_game_header = atoi(val) != 0;
+            else if (strcmp(key, "game_x_menu") == 0) u->game_x_menu = atoi(val) != 0;
+            else if (strcmp(key, "game_y_search") == 0) u->game_y_search = atoi(val) != 0;
+            else if (strcmp(key, "game_lr_collections") == 0) u->game_lr_collections = atoi(val) != 0;
+            else if (strcmp(key, "home_show_tabs") == 0) u->home_show_tabs = atoi(val) != 0;
+            else if (strcmp(key, "home_dock_panel") == 0) u->home_dock_panel = atoi(val) != 0;
+            else if (strcmp(key, "home_show_names") == 0) u->home_show_names = atoi(val) != 0;
+            else if (strcmp(key, "no_sidebar_preview") == 0) u->no_sidebar_preview = atoi(val) != 0;
+            else if (strcmp(key, "hide_bottom_bar") == 0) u->hide_bottom_bar = atoi(val) != 0;
+            else if (strcmp(key, "home_tab_h") == 0) u->home_tab_h = atoi(val);
+            else if (strcmp(key, "home_tab_dot") == 0) u->home_tab_dot = atoi(val);
+            else if (strcmp(key, "home_dock_circle") == 0) u->home_dock_circle = atoi(val);
+            else if (strcmp(key, "home_dock_gap") == 0) u->home_dock_gap = atoi(val);
+            else if (strcmp(key, "page_inset") == 0) u->page_inset = atoi(val);
+            else if (strcmp(key, "page_top_h") == 0) u->page_top_h = atoi(val);
+            else if (strcmp(key, "page_gap") == 0) u->page_gap = atoi(val);
+            else if (strcmp(key, "page_radius") == 0) u->page_radius = atoi(val);
+            else if (strcmp(key, "home_cols") == 0) u->home_cols = atoi(val);
+            else if (strcmp(key, "home_max_games") == 0) u->home_max_games = atoi(val);
+            else if (strcmp(key, "home_cover_gap") == 0) u->home_cover_gap = atoi(val);
+            else if (strcmp(key, "home_dock_radius") == 0) u->home_dock_radius = atoi(val);
+            else if (strcmp(key, "dialog_alpha") == 0) u->dialog_alpha = atoi(val);
+            else if (strcmp(key, "dialog_row_alpha") == 0) u->dialog_row_alpha = atoi(val);
+            else if (strcmp(key, "control_alpha") == 0) u->control_alpha = atoi(val);
+            else if (strcmp(key, "home_engine") == 0) snprintf(u->home_engine, sizeof(u->home_engine), "%s", val);
+            else if (strcmp(key, "themes") == 0) {
+                u->theme_count = 0;
+                char *save = NULL;
+                for (char *tok = strtok_r(val, ",", &save);
+                     tok && u->theme_count < 8;
+                     tok = strtok_r(NULL, ",", &save)) {
+                    tok = trim(tok);
+                    if (!*tok) continue;
+                    snprintf(u->themes[u->theme_count++], 16, "%s", tok);
+                }
+            }
         } else if (strcmp(section, "slots") == 0) {
             parse_slot(&t, key, val);
         } else if (strcmp(section, "slots.compact") == 0) {
@@ -552,11 +619,19 @@ int theme_preset_count(void) { return g_theme_count > 0 ? g_theme_count : 4; }
  * separate colour themes. */
 int theme_builtin_count(void) { return 4; }
 
+static bool theme_is_layout_preset(const ThemeStyle *t)
+{
+    if (!t) return false;
+    /* Slot-based desktop presets and the standalone home layouts (Switch /
+     * iiSU / Desktop) are both selectable in the layout preset list. */
+    return t->slot_count > 0 || strcmp(t->layout, "game_desktop") != 0;
+}
+
 int theme_layout_count(void)
 {
     int n = 0;
     for (int i = theme_builtin_count(); i < g_theme_count; i++)
-        if (g_themes[i].slot_count > 0) n++;
+        if (theme_is_layout_preset(&g_themes[i])) n++;
     return n;
 }
 
@@ -564,10 +639,18 @@ const char *theme_layout_name(int index)
 {
     int n = 0;
     for (int i = theme_builtin_count(); i < g_theme_count; i++) {
-        if (g_themes[i].slot_count <= 0) continue;
+        if (!theme_is_layout_preset(&g_themes[i])) continue;
         if (n++ == index) return g_themes[i].name;
     }
     return "";
+}
+
+bool theme_layout_valid(const char *name)
+{
+    if (!name || !*name) return false;
+    for (int i = 0; i < theme_layout_count(); i++)
+        if (strcmp(theme_layout_name(i), name) == 0) return true;
+    return false;
 }
 
 void theme_apply_layout(const char *name)
@@ -576,17 +659,74 @@ void theme_apply_layout(const char *name)
     int idx = theme_find(name);
     if (idx < 0) return;
     const ThemeStyle *src = theme_theme_at(idx);
-    if (!src || src->slot_count <= 0) return;
+    if (!theme_is_layout_preset(src)) return;
     ThemeStyle t = g_style;
     snprintf(t.layout, sizeof(t.layout), "%s", src->layout);
     t.shape = src->shape;
     t.responsive = src->responsive;
     t.comp = src->comp;
+    t.layout_ui = src->layout_ui;
     t.slot_count = src->slot_count;
     memcpy(t.slots, src->slots, sizeof(t.slots));
     t.slot_compact_count = src->slot_compact_count;
     memcpy(t.slots_compact, src->slots_compact, sizeof(t.slots_compact));
     theme_apply_style(&t);
+}
+
+int theme_allowed_count(void)
+{
+    const ThemeStyle *st = theme_style();
+    int n = st ? st->layout_ui.theme_count : 0;
+    if (n < 0) n = 0;
+    if (n > 8) n = 8;
+    return n;
+}
+
+int theme_allowed_preset(int index)
+{
+    const ThemeStyle *st = theme_style();
+    if (!st) return 0;
+    if (index < 0 || index >= st->layout_ui.theme_count) return 0;
+    const char *t = st->layout_ui.themes[index];
+    if (strcmp(t, "dark") == 0) return 0;
+    if (strcmp(t, "light") == 0) return 1;
+    if (strcmp(t, "sunset") == 0) return 2;
+    if (strcmp(t, "forest") == 0) return 3;
+    int n = atoi(t);
+    if (n < 0 || n >= 4) n = 0;
+    return n;
+}
+
+const char *theme_allowed_label(int index)
+{
+    const ThemeStyle *st = theme_style();
+    const char *t = (st && index >= 0 && index < st->layout_ui.theme_count)
+                        ? st->layout_ui.themes[index] : "dark";
+    if (strcmp(t, "dark") == 0) return "深色";
+    if (strcmp(t, "light") == 0) return "浅色";
+    return theme_preset_name(theme_allowed_preset(index));
+}
+
+int theme_allowed_index_of(int preset)
+{
+    int n = theme_allowed_count();
+    for (int i = 0; i < n; i++)
+        if (theme_allowed_preset(i) == preset) return i;
+    return -1;
+}
+
+int theme_allowed_preset_for(int preset)
+{
+    int n = theme_allowed_count();
+    if (n <= 0) return preset;
+    if (theme_allowed_index_of(preset) >= 0) return preset;
+    /* Keep light/dark polarity when switching layouts. */
+    bool want_light = preset == 1;
+    for (int i = 0; i < n; i++) {
+        int p = theme_allowed_preset(i);
+        if ((p == 1) == want_light) return p;
+    }
+    return theme_allowed_preset(0);
 }
 
 #define MAX_SYMBOL_FONTS 16

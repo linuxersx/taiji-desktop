@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define _GNU_SOURCE
 #include <stdarg.h>
+#include "pad_hints.h"
 #include "app.h"
 #include "present_glass.h"
 #include "glass_backend.h"
@@ -206,6 +207,15 @@ void app_apply_gamepad_config(App *app)
                               app->config.swap_ps, false, -1, -1, -1, -1);
 }
 
+static void app_apply_focus_style(App *app)
+{
+    static const uint32_t c1[5] = {0x63D8FF, 0xFF4FD8, 0xFFB84C, 0x4DE3A2, 0xFFFFFF};
+    static const uint32_t c2[5] = {0xB27BFF, 0x45D7FF, 0xFF5C8A, 0x4DB8FF, 0xFFFFFF};
+    int i = app ? app->config.focus_gradient : 0;
+    if (i < 0 || i > 4) i = 0;
+    present_set_focus_style(c1[i], c2[i], i == 4);
+}
+
 void app_save_settings(App *app)
 {
     /* The OOBE keeps its choices in memory and writes one config at the end,
@@ -216,6 +226,7 @@ void app_save_settings(App *app)
     audio_set_enabled(app->config.sound);
     audio_set_volume(app->config.volume);
     present_set_reduce_motion(app->config.reduce_motion);
+    app_apply_focus_style(app);
 }
 
 static const char *const COMMON_TIMEZONES[] = {
@@ -313,6 +324,7 @@ void app_update_pad_labels(App *app)
     int family = app->backend.controller ? app->backend.controller_family : -1;
     bool family_changed = family != last_family;
     last_family = family;
+    if (family_changed) pad_hints_write_family(family);
 
     const char *l = backend_trigger_left_label(&app->backend);
     const char *r = backend_trigger_right_label(&app->backend);
@@ -502,15 +514,19 @@ void app_rebuild(App *app)
 
 static int app_theme_preset(const App *app)
 {
-    if (app->config.theme_auto)
-        return theme_auto_is_dark(app->config.auto_dark_min,
-                                  app->config.auto_light_min) ? 0 : 1;
+    int allowed = theme_allowed_count();
+    if (app->config.theme_auto) {
+        int want = theme_auto_is_dark(app->config.auto_dark_min,
+                                      app->config.auto_light_min) ? 0 : 1;
+        return allowed > 0 ? theme_allowed_preset_for(want) : want;
+    }
     if (app->config.theme_name[0]) {
         int named = theme_find(app->config.theme_name);
-        if (named >= 0) return named;
+        if (named >= 0) return allowed > 0 ? theme_allowed_preset_for(named) : named;
     }
     int preset = app->config.theme;
     if (preset < 0 || preset >= theme_preset_count()) preset = 0;
+    if (allowed > 0) preset = theme_allowed_preset_for(preset);
     return preset;
 }
 
@@ -519,8 +535,35 @@ static void app_apply_theme_style(App *app)
     app->active_theme = app_theme_preset(app);
     theme_set_preset(app->active_theme);
     ui_invalidate_all();
-    if (app->config.layout_name[0])
-        theme_apply_layout(app->config.layout_name);
+    if (app->config.layout_name[0] && !theme_layout_valid(app->config.layout_name))
+        app->config.layout_name[0] = '\0';
+    const char *lname = app->config.layout_name;
+    if (lname[0]) theme_apply_layout(lname);
+    /* The active layout may restrict the colour themes it offers. */
+    if (theme_allowed_count() > 0) {
+        int cur = app->config.theme;
+        int fixed = theme_allowed_preset_for(cur);
+        bool auto_ok = app->config.theme_auto &&
+                       theme_allowed_index_of(0) >= 0 &&
+                       theme_allowed_index_of(1) >= 0;
+        bool dirty = false;
+        if (app->config.theme_auto && !auto_ok) {
+            app->config.theme_auto = false;
+            app->config.theme = fixed;
+            dirty = true;
+        } else if (!app->config.theme_auto && fixed != cur) {
+            app->config.theme = fixed;
+            dirty = true;
+        }
+        app->config.theme_name[0] = '\0';
+        if (dirty) app_save_settings(app);
+        int actual = app_theme_preset(app);
+        if (actual != app->active_theme) {
+            app->active_theme = actual;
+            theme_set_preset(actual);
+            if (lname[0]) theme_apply_layout(lname);
+        }
+    }
 }
 
 void app_sync_apply_settings(App *app)
@@ -4005,6 +4048,26 @@ void app_open_media_dir_picker(App *app)
     app_files_pick_start(app);
 }
 
+void app_open_wallpaper_picker(App *app)
+{
+    if (!app) return;
+    app->menu_bar_focus = false;
+    app->side_nav = false;
+    app->status_on_bar = false;
+    app->nav_on_bar = false;
+    app->text_purpose = TEXT_WALLPAPER_PICK;
+    snprintf(app->input_buf, sizeof(app->input_buf), "%s",
+             app->config.wallpaper_path ? app->config.wallpaper_path : "");
+    app->input_cursor = (int)strlen(app->input_buf);
+    if (!app_files_pick_supported(app)) {
+        app_open_text(app, TEXT_WALLPAPER, 0, "自定义壁纸",
+                      app->config.wallpaper_path ? app->config.wallpaper_path : "",
+                      "输入图片路径，例如 ~/Pictures/wallpaper.png；支持 PNG/JPG/WebP/BMP。");
+        return;
+    }
+    app_files_pick_start(app);
+}
+
 void app_open_text(App *app, TextPurpose purpose, int arg, const char *title,
                    const char *value, const char *hint)
 {
@@ -4047,9 +4110,15 @@ void app_open_choice(App *app, ChoicePurpose purpose, const char *title)
     app->modal = MODAL_CHOICE;
     app->choice_purpose = purpose;
     app->choice_focus = 0;
-    if (purpose == CHOICE_THEME)
-        app->choice_focus = app->config.theme_auto ? 0
-                                                   : app->config.theme + 1;
+    if (purpose == CHOICE_THEME) {
+        if (theme_allowed_count() > 0) {
+            int ai = theme_allowed_index_of(app_theme_preset(app));
+            app->choice_focus = ai >= 0 ? ai : 0;
+        } else {
+            app->choice_focus = app->config.theme_auto ? 0
+                                                       : app->config.theme + 1;
+        }
+    }
     else if (purpose == CHOICE_LAYOUT) {
         app->choice_focus = 0;
         for (int i = 0; i < theme_layout_count(); i++) {
@@ -4106,6 +4175,14 @@ void app_open_choice(App *app, ChoicePurpose purpose, const char *title)
             for (int i = 0; i < n; i++)
                 if (vals[i] == ae->scale) app->choice_focus = i + 1;
         }
+    }
+    else if (purpose == CHOICE_ICON_SIZE) {
+        app->choice_focus = 0;
+        Game *g = app->choice_game_id[0]
+                      ? library_find_game(&app->library, app->choice_game_id)
+                      : NULL;
+        if (g && g->icon_size >= 1 && g->icon_size <= 3)
+            app->choice_focus = g->icon_size - 1;
     }
     snprintf(app->modal_title, sizeof(app->modal_title), "%s", title ? title : "");
     app->choice_top = 0;
@@ -4204,6 +4281,7 @@ void app_close_modal(App *app)
                     (void *)app->ui.modal);
     if (app->modal == MODAL_NONE || app->modal_closing) return;
     app->menu_game_id[0] = '\0';
+    app->choice_game_id[0] = '\0';
     /* A physical B can be delivered as more than one logical cancel (pad and
      * key paths).  Swallow the duplicate so the page underneath does not
      * interpret it as its own Back and jump from the app library to Home. */
@@ -4352,7 +4430,11 @@ void app_do_choice(App *app, int index, int value)
     }
     (void)index;
     if (app->choice_purpose == CHOICE_THEME) {
-        if (value <= 0) {
+        if (theme_allowed_count() > 0) {
+            app->config.theme_auto = false;
+            app->config.theme = theme_allowed_preset(value);
+            app->config.theme_name[0] = '\0';
+        } else if (value <= 0) {
             app->config.theme_auto = true;
         } else {
             app->config.theme_auto = false;
@@ -4396,6 +4478,19 @@ void app_do_choice(App *app, int index, int value)
         app_close_modal(app);
         app_rebuild(app);
         ui_toast(app, "界面缩放已更新");
+    } else if (app->choice_purpose == CHOICE_ICON_SIZE) {
+        Game *g = app->choice_game_id[0]
+                      ? library_find_game(&app->library, app->choice_game_id)
+                      : NULL;
+        if (g && value >= 1 && value <= 3) {
+            g->icon_size = value;
+            library_save_game(g);
+            audio_play(SND_NAV_STRONG);
+            ui_toast(app, "图标大小已更新");
+        }
+        app_close_modal(app);
+        if (app->screen == SCREEN_HOME) app_rebuild(app);
+        else ui_update(app);
     } else if (app->choice_purpose == CHOICE_APP_SCALE) {
         app->config.app_scale = (value >= 100 && value <= 200) ? value : 0;
         app_save_settings(app);
@@ -4503,7 +4598,7 @@ int app_settings_page_size(int cat)
 {
     if (cat == 0) return 11;
     if (cat == 1) return 7;
-    if (cat == 2) return 16;
+    if (cat == 2) return 24;
     if (cat == 3) return 6;
     if (cat == 4) return 9;
     return 0;
@@ -4513,7 +4608,7 @@ void app_settings_rows(App *app, int *count)
 {
     if (app->settings_cat == 0) *count = 11;
     else if (app->settings_cat == 1) *count = app->library.platform_count + 1;
-    else if (app->settings_cat == 2) *count = 16;
+    else if (app->settings_cat == 2) *count = 24;
     else if (app->settings_cat == 3) *count = 6;
     else if (app->settings_cat == 4) *count = 9;
     else if (app->settings_cat == 5) *count = 9;
@@ -4672,13 +4767,28 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
     if (app->settings_cat == 2) {
         switch (row) {
             case 0:
-                snprintf(title, title_size, "主题预设");
+                snprintf(title, title_size, "布局预设");
                 snprintf(value, value_size, "%s",
-                         app->config.theme_auto ? "自动（深色/浅色）" :
-                         theme_preset_name(app_theme_preset(app)));
+                         app->config.layout_name[0] &&
+                         theme_layout_valid(app->config.layout_name)
+                             ? app->config.layout_name
+                             : "太极桌面");
                 *kind = 3;
                 break;
-            case 1: {
+            case 1:
+                snprintf(title, title_size, "主题预设");
+                if (theme_allowed_count() > 0) {
+                    int ai = theme_allowed_index_of(app_theme_preset(app));
+                    if (ai < 0) ai = 0;
+                    snprintf(value, value_size, "%s", theme_allowed_label(ai));
+                } else {
+                    snprintf(value, value_size, "%s",
+                             app->config.theme_auto ? "自动（深色/浅色）" :
+                             theme_preset_name(app_theme_preset(app)));
+                }
+                *kind = 3;
+                break;
+            case 2: {
                 int max = app_ui_scale_max(app);
                 int eff = app_ui_scale_setting(app);
                 if (app->config.ui_scale_auto)
@@ -4692,7 +4802,7 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 *kind = 3;
                 break;
             }
-            case 2: {
+            case 3: {
                 int eff = app_third_party_scale_setting(app);
                 snprintf(title, title_size, "第三方应用缩放");
                 if (app->config.app_scale == 0)
@@ -4702,13 +4812,6 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 *kind = 3;
                 break;
             }
-            case 3:
-                snprintf(title, title_size, "布局预设");
-                snprintf(value, value_size, "%s",
-                         app->config.layout_name[0] ? app->config.layout_name
-                                                    : "默认（跟随主题）");
-                *kind = 3;
-                break;
             case 4: {
                 if (g_refresh_modes_n == 0) app_refresh_modes_load(app);
                 int det = app_refresh_current_hz(app);
@@ -4775,6 +4878,65 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 *kind = 1;
                 break;
             }
+            case 16:
+                snprintf(title, title_size, "玻璃透明度");
+                snprintf(value, value_size, "%d%%", app->config.glass_opacity);
+                *kind = 3;
+                break;
+            case 17:
+                snprintf(title, title_size, "背景压暗");
+                snprintf(value, value_size, "%d%%", app->config.bg_dim);
+                *kind = 3;
+                break;
+            case 18: {
+                static const char *tints[] = {"默认", "冰蓝", "紫罗兰", "樱粉", "翠绿", "暖金"};
+                int idx = app->config.glass_tint;
+                if (idx < 0 || idx > 5) idx = 0;
+                snprintf(title, title_size, "玻璃色调");
+                snprintf(value, value_size, "%s", tints[idx]);
+                *kind = 3;
+                break;
+            }
+            case 19:
+                snprintf(title, title_size, "玻璃描边");
+                snprintf(value, value_size, "%s", app->config.glass_outline ? "开启" : "关闭");
+                *kind = 2;
+                break;
+            case 20: {
+                static const char *grads[] = {"极光", "霓虹", "落日", "翠光", "彩虹"};
+                int idx = app->config.focus_gradient;
+                if (idx < 0 || idx > 4) idx = 0;
+                snprintf(title, title_size, "焦点渐变");
+                snprintf(value, value_size, "%s", grads[idx]);
+                *kind = 3;
+                break;
+            }
+            case 21: {
+                static const char *borders[] = {"简洁", "玻璃渐变", "无边框"};
+                int idx = app->config.icon_border;
+                if (idx < 0 || idx > 2) idx = 0;
+                snprintf(title, title_size, "图标边框");
+                snprintf(value, value_size, "%s", borders[idx]);
+                *kind = 3;
+                break;
+            }
+            case 22: {
+                snprintf(title, title_size, "自定义壁纸");
+                const char *wp = app->config.wallpaper_path;
+                if (wp && *wp) {
+                    const char *base = strrchr(wp, '/');
+                    snprintf(value, value_size, "%s", base && base[1] ? base + 1 : wp);
+                } else {
+                    snprintf(value, value_size, "%s", "未设置");
+                }
+                *kind = 1;
+                break;
+            }
+            case 23:
+                snprintf(title, title_size, "恢复默认壁纸");
+                snprintf(value, value_size, "%s", "Wii U 风格");
+                *kind = 1;
+                break;
             default: return false;
         }
         return true;
@@ -5182,6 +5344,7 @@ void app_reset_settings(App *app)
     audio_set_enabled(app->config.sound);
     audio_set_volume(app->config.volume);
     present_set_reduce_motion(app->config.reduce_motion);
+    app_apply_focus_style(app);
     app_apply_system_scale(app);
     backend_set_refresh_limit(&app->backend, app->config.refresh_hz);
     backend_set_render_scale(&app->backend, app->config.render_scale);
@@ -5322,10 +5485,10 @@ void app_settings_activate(App *app, int row)
         return;
     }
     if (app->settings_cat == 2) {
-        if (row == 0) app_open_choice(app, CHOICE_THEME, "选择主题");
-        else if (row == 1) app_open_choice(app, CHOICE_UI_SCALE, "界面缩放");
-        else if (row == 2) app_open_choice(app, CHOICE_APP_SCALE, "第三方应用缩放");
-        else if (row == 3) app_open_choice(app, CHOICE_LAYOUT, "选择布局");
+        if (row == 0) app_open_choice(app, CHOICE_LAYOUT, "选择布局");
+        else if (row == 1) app_open_choice(app, CHOICE_THEME, "选择主题");
+        else if (row == 2) app_open_choice(app, CHOICE_UI_SCALE, "界面缩放");
+        else if (row == 3) app_open_choice(app, CHOICE_APP_SCALE, "第三方应用缩放");
         else if (row == 4) app_cycle_refresh(app, 1);
         else if (row == 5) app_open_choice(app, CHOICE_COLUMNS, "游戏网格列数");
         else if (row == 6) { app->config.show_cover_panel = !app->config.show_cover_panel; app_save_settings(app); ui_update_settings(app); }
@@ -5353,6 +5516,45 @@ void app_settings_activate(App *app, int row)
         }
         else if (row == 14) { app->config.low_power = !app->config.low_power; app_save_settings(app); ui_update_settings(app); }
         else if (row == 15) app_open_choice(app, CHOICE_RENDERER, "GPU 渲染后端（重启后生效）");
+        else if (row == 16) {
+            app->config.glass_opacity += 5;
+            if (app->config.glass_opacity > 100) app->config.glass_opacity = 20;
+            app_save_settings(app);
+            app_rebuild(app);
+        } else if (row == 17) {
+            app->config.bg_dim += 10;
+            if (app->config.bg_dim > 100) app->config.bg_dim = 0;
+            app_save_settings(app);
+            app_rebuild(app);
+        } else if (row == 18) {
+            app->config.glass_tint = (app->config.glass_tint + 1) % 6;
+            app_save_settings(app);
+            app_rebuild(app);
+        } else if (row == 19) {
+            app->config.glass_outline = !app->config.glass_outline;
+            app_save_settings(app);
+            app_rebuild(app);
+        } else if (row == 20) {
+            app->config.focus_gradient = (app->config.focus_gradient + 1) % 5;
+            app_save_settings(app);
+            ui_update_settings(app);
+        } else if (row == 21) {
+            app->config.icon_border = (app->config.icon_border + 1) % 3;
+            app_save_settings(app);
+            app_rebuild(app);
+        } else if (row == 22) {
+            app_open_wallpaper_picker(app);
+        } else if (row == 23) {
+            if (app->config.wallpaper_path && app->config.wallpaper_path[0]) {
+                free(app->config.wallpaper_path);
+                app->config.wallpaper_path = xstrdup("");
+                app_save_settings(app);
+                app_rebuild(app);
+                ui_toast(app, "已恢复 Wii U 默认壁纸");
+            } else {
+                ui_toast(app, "当前已是默认壁纸");
+            }
+        }
         return;
     }
     if (app->settings_cat == 5) {
@@ -5484,8 +5686,48 @@ void app_settings_adjust(App *app, int row, int dir)
     if (app->settings_cat == 2) {
         if (row == 4) { app_cycle_refresh(app, dir); return; }
         if (row == 11) { app_cycle_render_scale(app, dir); return; }
-        if (row == 2) {
+        if (row == 3) {
             app_cycle_app_scale(app, dir);
+            app_rebuild(app);
+            return;
+        }
+        if (row == 16) {
+            app->config.glass_opacity += dir * 5;
+            if (app->config.glass_opacity < 20) app->config.glass_opacity = 20;
+            if (app->config.glass_opacity > 100) app->config.glass_opacity = 100;
+            app_save_settings(app);
+            app_rebuild(app);
+            return;
+        }
+        if (row == 17) {
+            app->config.bg_dim += dir * 5;
+            if (app->config.bg_dim < 0) app->config.bg_dim = 0;
+            if (app->config.bg_dim > 100) app->config.bg_dim = 100;
+            app_save_settings(app);
+            app_rebuild(app);
+            return;
+        }
+        if (row == 18) {
+            app->config.glass_tint = (app->config.glass_tint + dir + 6) % 6;
+            app_save_settings(app);
+            app_rebuild(app);
+            return;
+        }
+        if (row == 19) {
+            app->config.glass_outline = !app->config.glass_outline;
+            app_save_settings(app);
+            app_rebuild(app);
+            return;
+        }
+        if (row == 20) {
+            app->config.focus_gradient = (app->config.focus_gradient + dir + 5) % 5;
+            app_save_settings(app);
+            ui_update_settings(app);
+            return;
+        }
+        if (row == 21) {
+            app->config.icon_border = (app->config.icon_border + dir + 3) % 3;
+            app_save_settings(app);
             app_rebuild(app);
             return;
         }
@@ -5531,7 +5773,7 @@ void app_settings_adjust(App *app, int row, int dir)
         app_rebuild(app);
         return;
     }
-    if (app->settings_cat == 2 && row == 1) {
+    if (app->settings_cat == 2 && row == 2) {
         /* Auto first, then descending so Right from Auto increases (or keeps)
          * the effective size instead of jumping to the smallest value. */
         int steps[16];
@@ -5559,7 +5801,7 @@ void app_settings_adjust(App *app, int row, int dir)
         app_rebuild(app);
         return;
     }
-    if (app->settings_cat == 2 && row == 3) {
+    if (app->settings_cat == 2 && row == 0) {
         int n = theme_layout_count() + 1;
         int idx = 0;
         if (app->config.layout_name[0]) {
@@ -5601,15 +5843,24 @@ void app_settings_adjust(App *app, int row, int dir)
         app_rebuild(app);
         return;
     }
-    if (app->settings_cat == 2 && row == 0) {
-        int n = theme_builtin_count() + 1;
-        int idx = app->config.theme_auto ? 0 : app->config.theme + 1;
-        idx = (idx + dir + n) % n;
-        if (idx == 0) {
-            app->config.theme_auto = true;
-        } else {
+    if (app->settings_cat == 2 && row == 1) {
+        int allowed = theme_allowed_count();
+        if (allowed > 0) {
+            int cur = theme_allowed_index_of(app_theme_preset(app));
+            if (cur < 0) cur = 0;
+            cur = (cur + dir + allowed) % allowed;
             app->config.theme_auto = false;
-            app->config.theme = idx - 1;
+            app->config.theme = theme_allowed_preset(cur);
+            app->config.theme_name[0] = '\0';
+        } else {
+            int n = theme_builtin_count() + 1;
+            int idx = app->config.theme_auto ? 0 : app->config.theme + 1;
+            idx = (idx + dir + n) % n;
+            if (idx == 0) app->config.theme_auto = true;
+            else {
+                app->config.theme_auto = false;
+                app->config.theme = idx - 1;
+            }
         }
         app_save_settings(app);
         app_apply_theme(app, true);
@@ -5668,6 +5919,15 @@ static void app_home_clamp(App *app)
     if (plugin && plugin->clamp) plugin->clamp(app);
 }
 
+static bool app_layout_is_iisu(void)
+{
+    const ThemeStyle *st = theme_style();
+    const char *e = st ? st->layout_ui.home_engine : NULL;
+    if (e && *e) return strcmp(e, "iisu") == 0;
+    const char *id = st ? st->layout : NULL;
+    return !id || !*id || strcmp(id, "iisu_home") == 0;
+}
+
 void app_menu_labels(App *app, const char **labels, MenuAction *actions, int *count)
 {
     int n = 0;
@@ -5676,6 +5936,9 @@ void app_menu_labels(App *app, const char **labels, MenuAction *actions, int *co
         if (g) {
             labels[n] = "开始游戏"; actions[n++] = MENU_GAME_LAUNCH;
             labels[n] = "调整模拟器核心…"; actions[n++] = MENU_GAME_CORE;
+            if (app_layout_is_iisu()) {
+                labels[n] = "图标大小…"; actions[n++] = MENU_GAME_ICON_SIZE;
+            }
             labels[n] = g->fixed ? "取消固定到首页" : "固定到首页";
             actions[n++] = MENU_FIX;
             labels[n] = g->favorite ? "取消收藏" : "收藏";
@@ -5781,6 +6044,14 @@ void app_run_menu_action(App *app, MenuAction action)
     }
     if (action == MENU_GAME_CORE) {
         if (game) app_open_core_picker(app, game->platform_id, false, NULL);
+        return;
+    }
+    if (action == MENU_GAME_ICON_SIZE) {
+        if (game) {
+            snprintf(app->choice_game_id, sizeof(app->choice_game_id), "%s",
+                     game->id);
+            app_open_choice(app, CHOICE_ICON_SIZE, "图标大小");
+        }
         return;
     }
     if (action == MENU_GAME_FAVORITE) {
@@ -5993,6 +6264,7 @@ static void app_scan_poll(App *app)
                 strcmp(og->rom_path, ng->rom_path) != 0) continue;
             ng->favorite = og->favorite;
             ng->fixed = og->fixed;
+            ng->icon_size = og->icon_size;
             if (ng->cover_aspect <= 0.0f && og->cover_aspect > 0.0f &&
                 ng->cover_path && og->cover_path &&
                 strcmp(ng->cover_path, og->cover_path) == 0)
@@ -6101,6 +6373,19 @@ static void finish_text(App *app)
         app_close_modal(app);
         ui_toast(app, "媒体库已导入，正在刷新封面...");
         app_rescan(app);
+    } else if (app->text_purpose == TEXT_WALLPAPER) {
+        char *abs = path_absolute(app->input_buf);
+        if (!abs || !file_exists(abs) || !util_is_image_path(abs)) {
+            free(abs);
+            ui_toast(app, "图片不存在或格式不支持");
+            return;
+        }
+        free(app->config.wallpaper_path);
+        app->config.wallpaper_path = abs;
+        app_save_settings(app);
+        app_close_modal(app);
+        ui_toast(app, "壁纸已更新");
+        app_rebuild(app);
     } else if (app->text_purpose == TEXT_FILE_NAME) {
         app_files_text_done(app);
         return;
@@ -7031,7 +7316,16 @@ static void modal_input(App *app, InputAction action, const char *text)
                 else app_control_open_section(app, app->control_row);
             }
             else if (action == IN_Y) {
-                if (app->control_row < 2) app_control_rescan_wifi(app);
+                if (app->control_row < 2) {
+                    app_control_rescan_wifi(app);
+                } else if (app->control_row == 2) {
+                    app_open_power_menu(app);
+                } else if (app->control_row == 3) {
+                    if (system_volume_toggle_mute(&app->sysvol)) {
+                        system_volume_poll(&app->sysvol);
+                        ui_refresh_control_modal(app);
+                    }
+                }
             }
         }
         return;
@@ -7069,7 +7363,8 @@ static void modal_input(App *app, InputAction action, const char *text)
     if (app->modal == MODAL_CHOICE) {
         int values[512], n = 0;
         if (app->choice_purpose == CHOICE_THEME) {
-            n = theme_builtin_count() + 1;
+            if (theme_allowed_count() > 0) n = theme_allowed_count();
+            else n = theme_builtin_count() + 1;
             for (int i = 0; i < n; i++) values[i] = i;
         } else if (app->choice_purpose == CHOICE_LAYOUT) {
             n = theme_layout_count() + 1;
@@ -7107,6 +7402,11 @@ static void modal_input(App *app, InputAction action, const char *text)
         } else if (app->choice_purpose == CHOICE_UI_SCALE) {
             int max = app_ui_scale_max(app);
             n = app_ui_scale_values(values, 16, max);
+        } else if (app->choice_purpose == CHOICE_ICON_SIZE) {
+            n = 3;
+            values[0] = 1;
+            values[1] = 2;
+            values[2] = 3;
         } else if (app->choice_purpose == CHOICE_APP_SCALE ||
                    app->choice_purpose == CHOICE_APP_SCALE_ITEM) {
             int steps[16];
@@ -7628,8 +7928,10 @@ static void input_games(App *app, InputAction action)
     else if (action == IN_RIGHT) move_game_focus(app, 1);
     else if (action == IN_UP) move_game_focus(app, -cols);
     else if (action == IN_DOWN) move_game_focus(app, cols);
-    else if (action == IN_LB) cycle_collection(app, -1);
-    else if (action == IN_RB) cycle_collection(app, 1);
+    else if (action == IN_LB && theme_style()->layout_ui.game_lr_collections)
+        cycle_collection(app, -1);
+    else if (action == IN_RB && theme_style()->layout_ui.game_lr_collections)
+        cycle_collection(app, 1);
     else if (action == IN_CONFIRM || action == IN_A) {
         if (count == 0) {
             audio_play(SND_ENTER);
@@ -7644,12 +7946,25 @@ static void input_games(App *app, InputAction action)
          * library) instead of being a navigation dead end. */
         app_goto_screen(app, SCREEN_HOME);
     } else if (action == IN_X) {
-        app->modal = MODAL_DETAIL;
-        ui_build_modal(app);
-        audio_play(SND_NAV_STRONG);
+        if (theme_style()->layout_ui.game_x_menu) {
+            Game *g = app_selected_game(app);
+            if (g) app_open_game_menu(app, g);
+        } else {
+            app->modal = MODAL_DETAIL;
+            ui_build_modal(app);
+            audio_play(SND_NAV_STRONG);
+        }
     } else if (action == IN_Y) {
-        Game *g = app_selected_game(app);
-        if (g) app_toggle_favorite(app, g);
+        if (theme_style()->layout_ui.game_y_search) {
+            app->modal = MODAL_SEARCH;
+            app->search_buf[0] = '\0';
+            app->search_focus = 0;
+            ui_set_input_active(true);
+            ui_build_modal(app);
+        } else {
+            Game *g = app_selected_game(app);
+            if (g) app_toggle_favorite(app, g);
+        }
     } else if (action == IN_RT) {
         Game *g = app_selected_game(app);
         if (g) app_toggle_fixed(app, g);
@@ -7992,6 +8307,7 @@ static void input_settings(App *app, InputAction action)
     int cats = app_settings_rail_count();
     int total = 0;
     app_settings_rows(app, &total);
+    bool themed_settings = ui_settings_layout_active(app);
 
     if (app->settings_on_rail) {
         if (action == IN_UP || action == IN_DOWN) {
@@ -8006,11 +8322,21 @@ static void input_settings(App *app, InputAction action)
         else if (action == IN_CONFIRM || action == IN_A || action == IN_RIGHT) {
             if (total > 0) { app->settings_on_rail = false; app->settings_row = 0; ui_update_settings(app); audio_play(SND_NAV_STRONG); }
         } else if (action == IN_LEFT) {
+            if (themed_settings) {
+                audio_play(SND_BACK);
+                app_goto_screen(app, SCREEN_HOME);
+                return;
+            }
             /* From the category rail: hand focus back to the main menu. */
             app->menu_bar_focus = true;
             app->desk_side = ui_screen_side_index(SCREEN_SETTINGS);
             audio_play(SND_BACK);
         } else if (action == IN_CANCEL || action == IN_B) {
+            if (themed_settings) {
+                audio_play(SND_BACK);
+                app_goto_screen(app, SCREEN_HOME);
+                return;
+            }
             /* Second level -> sidebar, keeping this page highlighted. */
             app->menu_bar_focus = true;
             app->desk_side = ui_screen_side_index(SCREEN_SETTINGS);
@@ -8407,6 +8733,13 @@ void app_input(App *app, InputAction action, const char *text)
         oobe_input(app, action);
         return;
     }
+    /* Flat Switch-style pages have no game-desktop main-menu preview tier:
+     * clear any page hand-off so UP/DOWN never switches the whole page. */
+    if (theme_style()->layout_ui.no_sidebar_preview &&
+        app->screen != SCREEN_HOME && app->modal == MODAL_NONE) {
+        app->menu_bar_focus = false;
+        app->side_nav = false;
+    }
     if (app->screen == SCREEN_EDITOR &&
         (action == IN_LB || action == IN_RB)) {
         editor_input(app, action, text);
@@ -8453,7 +8786,8 @@ void app_input(App *app, InputAction action, const char *text)
     if (app->status_on_bar) { app_input_status(app, action); return; }
     if (app->nav_on_bar) { app_input_nav(app, action); return; }
     if (app->screen == SCREEN_OVERVIEW) { input_overview(app, action); return; }
-    if (action == IN_UP && app_at_top_edge(app) && app->ui.nav_count > 0) {
+    if (action == IN_UP && app_at_top_edge(app) && app->ui.nav_count > 0 &&
+        !theme_style()->layout_ui.no_sidebar_preview) {
         app->nav_on_bar = true;
         app->nav_focus = nav_index_for_screen(app);
         app->status_on_bar = false;
@@ -8466,6 +8800,7 @@ void app_input(App *app, InputAction action, const char *text)
      * page build or content handler cleared menu_bar_focus. */
     if (app->side_nav && app->modal == MODAL_NONE &&
         app->screen != SCREEN_HOME &&
+        !theme_style()->layout_ui.no_sidebar_preview &&
         (action == IN_UP || action == IN_DOWN)) {
         int sides = ui_glass_home_side_count();
         int next = (app->desk_side + (action == IN_UP ? sides - 1 : 1)) % sides;
@@ -8475,7 +8810,8 @@ void app_input(App *app, InputAction action, const char *text)
     }
     /* Main-menu focus: any page can hand the focus back to the left menu with
      * LEFT at the content's left edge, then UP/DOWN walks the menu. */
-    if (app->menu_bar_focus && app->screen != SCREEN_HOME) {
+    if (app->menu_bar_focus && app->screen != SCREEN_HOME &&
+        !theme_style()->layout_ui.no_sidebar_preview) {
         if (action == IN_UP || action == IN_DOWN) {
             int sides = ui_glass_home_side_count();
             int next = (app->desk_side + (action == IN_UP ? sides - 1 : 1)) % sides;
@@ -8852,6 +9188,7 @@ void app_run(App *app)
     audio_set_enabled(app->config.sound);
     audio_set_volume(app->config.volume);
     present_set_reduce_motion(app->config.reduce_motion);
+    app_apply_focus_style(app);
     app_apply_system_scale(app);
     app_apply_gamepad_config(app);
     app_update_pad_labels(app);

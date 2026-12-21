@@ -159,6 +159,8 @@ add_executable(taiji
   src/main/ui.c
   src/main/layout.c
   src/main/layout_game_desktop.c
+  src/main/layout_home.c
+  src/main/layout_home_util.c
   src/main/ui_glass_home.c
   src/main/ui_glass_backdrop.c
   src/main/ui_glass_art.c
@@ -170,6 +172,7 @@ add_executable(taiji
   src/main/scx.c
   src/main/ui_kit.c
   src/main/ui_settings.c
+  src/main/ui_settings_layout.c
   src/main/ui_modal.c
   src/main/ui_keyboard.c
   src/main/ui_gamepad.c

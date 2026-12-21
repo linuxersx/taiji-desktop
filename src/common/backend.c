@@ -1407,7 +1407,7 @@ const char *backend_start_label(Backend *b)
     if (!b || !b->controller) return "Start";
     if (b->controller_family == 1) return "Menu";
     if (b->controller_family == 2) return "Options";
-    if (b->controller_family == 3) return "Plus";
+    if (b->controller_family == 3) return "+";
     return "Start";
 }
 
@@ -1416,7 +1416,7 @@ const char *backend_back_label(Backend *b)
     if (!b || !b->controller) return "Back";
     if (b->controller_family == 1) return "View";
     if (b->controller_family == 2) return "Create";
-    if (b->controller_family == 3) return "Minus";
+    if (b->controller_family == 3) return "-";
     return "Back";
 }
 

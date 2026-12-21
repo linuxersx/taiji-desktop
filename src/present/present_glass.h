@@ -49,6 +49,8 @@ void present_set_page_pass(bool pass);
 void present_set_glass(const PresentGlass *items, int count);
 /* Freeze focus-ring hue/motion animations when the Reduce motion option is on. */
 void present_set_reduce_motion(bool on);
+/* Two-colour focus gradient (0xRRGGBB) or classic flowing rainbow. */
+void present_set_focus_style(uint32_t rgb1, uint32_t rgb2, bool rainbow);
 
 #ifdef __cplusplus
 }

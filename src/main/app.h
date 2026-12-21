@@ -154,6 +154,8 @@ typedef enum {
     TEXT_OOBE_ROM,
     TEXT_MEDIA_DIR,     /* import media library folder path (text fallback) */
     TEXT_MEDIA_PICK,    /* import media library folder via the built-in picker */
+    TEXT_WALLPAPER,     /* custom wallpaper path (text fallback) */
+    TEXT_WALLPAPER_PICK,/* custom wallpaper image via the built-in picker */
 } TextPurpose;
 
 typedef enum {
@@ -163,6 +165,7 @@ typedef enum {
     CHOICE_SORT,
     CHOICE_FILTER,
     CHOICE_UI_SCALE,
+    CHOICE_ICON_SIZE,
     CHOICE_APP_SCALE,
     CHOICE_APP_SCALE_ITEM,
     CHOICE_RENDERER,
@@ -245,6 +248,7 @@ typedef enum {
     MENU_BACK,
     MENU_GAME_LAUNCH,
     MENU_GAME_CORE,
+    MENU_GAME_ICON_SIZE,
     MENU_GAME_FAVORITE,
     MENU_GAME_COMMAND,
     MENU_GAME_DETAIL,
@@ -547,6 +551,7 @@ typedef struct App {
     int core_item_count;
     char core_platform_id[80];
     char core_pending_game_id[80];
+    char choice_game_id[80];
     bool core_picker_launch;
     bool core_picker_all;
     bool core_scrolled;
@@ -759,6 +764,7 @@ void app_update_poll(App *app);
  * path text prompt if the picker binary is unavailable). */
 void app_open_rom_dir_picker(App *app);
 void app_open_media_dir_picker(App *app);
+void app_open_wallpaper_picker(App *app);
 void app_open_control_center_view(App *app, int view);
 void app_open_power_menu(App *app);
 void app_power_action(App *app, int action);

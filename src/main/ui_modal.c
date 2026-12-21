@@ -223,6 +223,11 @@ static void list_dlg_send(App *app)
     if (compact_form && used < 32000)
         used += (size_t)snprintf(msg + used, 32768 - used,
                                  "\x1f@actions\x1e" "1");
+    const LayoutUiStyle *lui = &theme_style()->layout_ui;
+    if (lui->dialog_flat && used < 32000)
+        used += (size_t)snprintf(msg + used, 32768 - used,
+                                 "\x1f@flat\x1e%d,%d,1",
+                                 lui->dialog_alpha, lui->dialog_row_alpha);
     for (int i = 0; i < g_list_dlg.n && used < 32000; i++)
         used += (size_t)snprintf(msg + used, 32768 - used, "\x1f%s\x1e%s",
                                  g_list_dlg.labels[i], g_list_dlg.values[i]);
@@ -919,13 +924,19 @@ void ui_build_modal_choice(App *app)
         if (n > 64) n = 64;
         for (int i = 0; i < n; i++) opts[i] = app->core_items[i].label;
     } else if (app->choice_purpose == CHOICE_THEME) {
-        n = theme_builtin_count() + 1;
-        opts[0] = "自动（深色/浅色）";
-        for (int i = 0; i < n - 1; i++) opts[i + 1] = theme_preset_name(i);
+        if (theme_allowed_count() > 0) {
+            n = theme_allowed_count();
+            if (n > 64) n = 64;
+            for (int i = 0; i < n; i++) opts[i] = theme_allowed_label(i);
+        } else {
+            n = theme_builtin_count() + 1;
+            opts[0] = "自动（深色/浅色）";
+            for (int i = 0; i < n - 1; i++) opts[i + 1] = theme_preset_name(i);
+        }
     } else if (app->choice_purpose == CHOICE_LAYOUT) {
         n = theme_layout_count() + 1;
         if (n > 64) n = 64;
-        opts[0] = "默认（跟随主题）";
+        opts[0] = "太极桌面";
         for (int i = 1; i < n; i++) opts[i] = theme_layout_name(i - 1);
     } else if (app->choice_purpose == CHOICE_COLUMNS) {
         n = 6;
@@ -977,6 +988,11 @@ void ui_build_modal_choice(App *app)
                      (double)vals[i] / 100.0, vals[i]);
             opts[i] = labels[i];
         }
+    } else if (app->choice_purpose == CHOICE_ICON_SIZE) {
+        n = 3;
+        opts[0] = "1x1";
+        opts[1] = "2x2";
+        opts[2] = "3x3";
     } else if (app->choice_purpose == CHOICE_APP_SCALE ||
                app->choice_purpose == CHOICE_APP_SCALE_ITEM) {
         static char labels[16][24];
@@ -1018,7 +1034,11 @@ void ui_build_modal_choice(App *app)
     } else if (app->choice_purpose == CHOICE_LANGUAGE) {
         current = app->config.language == 1 ? 1 : 0;
     } else if (app->choice_purpose == CHOICE_THEME) {
-        current = app->config.theme_auto ? 0 : app->config.theme + 1;
+        if (theme_allowed_count() > 0) {
+            current = theme_allowed_index_of(app->active_theme);
+        } else {
+            current = app->config.theme_auto ? 0 : app->config.theme + 1;
+        }
     } else if (app->choice_purpose == CHOICE_LAYOUT) {
         current = 0;
         for (int i = 0; i < theme_layout_count(); i++) {
@@ -1038,6 +1058,12 @@ void ui_build_modal_choice(App *app)
         else if (strstr(cfg, "software") || strstr(cfg, "Software") ||
                  strcmp(cfg, "sw") == 0 || strcmp(cfg, "sdl") == 0) current = 3;
         else if (*cfg) current = 0;
+    } else if (app->choice_purpose == CHOICE_ICON_SIZE) {
+        Game *g = app->choice_game_id[0]
+                      ? library_find_game(&app->library, app->choice_game_id)
+                      : NULL;
+        if (g && g->icon_size >= 1 && g->icon_size <= 3)
+            current = g->icon_size - 1;
     } else if (app->choice_purpose == CHOICE_SORT) {
         current = app->sort_mode;
     } else if (app->choice_purpose == CHOICE_FILTER) {
@@ -1804,6 +1830,11 @@ static void power_publish(App *app)
     size_t used = (size_t)snprintf(msg, sizeof(msg),
                                    "show\x1f电源菜单\x1f%d\x1f%d\x1f%d",
                                    app->power_focus, w, h);
+    const LayoutUiStyle *lui = &theme_style()->layout_ui;
+    if (lui->power_flat && used < sizeof(msg) - 32)
+        used += (size_t)snprintf(msg + used, sizeof(msg) - used,
+                                 "\x1f@flat\x1e%d,%d,1",
+                                 lui->dialog_alpha, lui->dialog_row_alpha);
     for (int i = 0; i < 4 && used < sizeof(msg) - 32; i++)
         used += (size_t)snprintf(msg + used, sizeof(msg) - used,
                                  "\x1f%s\x1e", labels[i]);

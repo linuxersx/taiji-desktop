@@ -9,6 +9,7 @@
 #include "theme.h"
 #include "ui.h"
 #include "util.h"
+#include "thumb.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -16,6 +17,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <pthread.h>
 
 #define GAL_MAX 256
 #define GAL_GAP 16
@@ -50,12 +52,46 @@ static int g_view_action;       /* 0 delete, 1 keep/save in the preview */
 static char g_sel_paths[GAL_MAX][PATH_MAX];
 static int g_sel_count;
 static lv_obj_t *g_confirm_overlay;
+static lv_obj_t *g_confirm_btns[2];
+static int g_confirm_focus;
 static lv_obj_t *g_viewer_overlay;
 static lv_obj_t *g_view_buttons[2];
 static lv_obj_t *g_view_labels[2];
 static time_t g_dir_mtime;
 static int64_t g_last_scan_ms;
 static void viewer_refresh(void);
+static void gallery_thumb_worker_start(void);
+
+static void *gallery_thumb_worker(void *arg)
+{
+    char **paths = arg;
+    if (!paths) return NULL;
+    for (int i = 0; paths[i]; i++) {
+        char *t = thumb_ensure_shots(paths[i]);
+        free(t);
+    }
+    for (int i = 0; paths[i]; i++) free(paths[i]);
+    free(paths);
+    return NULL;
+}
+
+static void gallery_thumb_worker_start(void)
+{
+    static bool started;
+    if (started || g_shot_count <= 1) return;
+    started = true;
+    char **paths = calloc((size_t)g_shot_count + 1, sizeof(char *));
+    if (!paths) return;
+    for (int i = 0; i < g_shot_count; i++) paths[i] = xstrdup(g_shots[i].path);
+    pthread_t th;
+    if (pthread_create(&th, NULL, gallery_thumb_worker, paths) == 0) {
+        pthread_detach(th);
+    } else {
+        for (int i = 0; i < g_shot_count; i++) free(paths[i]);
+        free(paths);
+        started = false;
+    }
+}
 
 static bool shot_selected(const char *path)
 {
@@ -190,6 +226,7 @@ static void gallery_scan(void)
     if (getenv("TGD_GALLERY_TRACE")) fprintf(stderr, "[scan] count=%d\n", g_shot_count);
     if (g_shot_count > 1)
         qsort(g_shots, (size_t)g_shot_count, sizeof(Shot), shot_cmp);
+    gallery_thumb_worker_start();
 }
 
 static void close_viewer(void)
@@ -403,6 +440,7 @@ static void delete_no_cb(lv_event_t *e)
     App *app = lv_event_get_user_data(e);
     g_confirm_delete = -1;
     g_confirm_batch = false;
+    g_confirm_focus = 0;
     if (app) app_rebuild(app);
 }
 
@@ -614,8 +652,8 @@ static void build_delete_confirm(App *app, lv_obj_t *parent, int w, int h)
     ui_glass_bar_rect(&bx, &by, &bw, &bh);
     if (bw > 100 && bh > 20 && by > 0 && by < sh) free_h = by;
     else free_h = sh * 915 / 1000;
-    int pw = ui_clamp(sw * 46 / 100, 320, 520);
-    int ph = ui_clamp(free_h * 26 / 100, 170, 230);
+    int pw = ui_clamp(sw * 42 / 100, 520, 760);
+    int ph = ui_clamp(free_h * 34 / 100, 260, 380);
 
     lv_obj_t *ov = lv_obj_create(screen);
     g_confirm_overlay = ov;
@@ -632,53 +670,99 @@ static void build_delete_confirm(App *app, lv_obj_t *parent, int w, int h)
     int px = (sw - pw) / 2;
     int py = top_inset + ((free_h - top_inset) - ph) / 2;
     if (py < top_inset) py = top_inset;
-    lv_obj_t *p = ui_comp_card(ov, px, py, pw, ph, 24);
-    if (!p) return;
-    /* Clicks inside the card must not bubble to the dismiss overlay, or
-     * pressing "确认删除" would first rebuild the page and then run the
-     * cancel callback on the deleted tree. */
+    lv_obj_t *p = lv_obj_create(ov);
+    lv_obj_remove_style_all(p);
+    lv_obj_set_pos(p, px, py);
+    lv_obj_set_size(p, pw, ph);
+    lv_obj_set_style_radius(p, 26, 0);
+    lv_obj_set_style_bg_color(p, lv_color_hex(PAL.card), 0);
+    lv_obj_set_style_bg_opa(p, theme_style()->layout_ui.dialog_flat
+                                   ? (lv_opa_t)ui_clamp(theme_style()->layout_ui.dialog_alpha, 0, 255)
+                                   : LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(p, 1, 0);
+    lv_obj_set_style_border_color(p, lv_color_hex(PAL.border), 0);
+    lv_obj_set_style_border_opa(p, 190, 0);
+    lv_obj_set_style_shadow_width(p, 0, 0);
+    lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(p, gallery_card_stop, LV_EVENT_CLICKED, NULL);
 
+    g_confirm_btns[0] = g_confirm_btns[1] = NULL;
+
+    int pad = ui_clamp(pw * 6 / 100, 26, 44);
+    int title_font_h = lv_font_get_line_height(FONT_LG);
+    int sub_font_h = lv_font_get_line_height(FONT_MD);
+    int title_y = ui_clamp(ph * 9 / 100, 22, 38);
     lv_obj_t *t = lv_label_create(p);
     lv_obj_remove_style_all(t);
+    char title[96];
     if (g_confirm_batch) {
-        char title[64];
         snprintf(title, sizeof(title), "删除选中的 %d 张截图？", g_sel_count);
-        lv_label_set_text(t, title);
     } else {
-        lv_label_set_text(t, tr("删除这张截图？"));
+        snprintf(title, sizeof(title), "%s", tr("删除这张截图？"));
     }
+    lv_label_set_text(t, title);
     lv_obj_set_style_text_font(t, FONT_LG, 0);
     lv_obj_set_style_text_color(t, lv_color_hex(PAL.text), 0);
-    lv_obj_set_pos(t, 24, 24);
+    lv_obj_set_pos(t, pad, title_y);
+    lv_obj_set_width(t, pw - pad * 2);
+    lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
 
+    int sub_y = title_y + title_font_h + 14;
     lv_obj_t *sub = lv_label_create(p);
     lv_obj_remove_style_all(sub);
     lv_label_set_text(sub, g_confirm_batch ? tr("删除后无法恢复")
                       : g_shots[g_confirm_delete].name);
-    lv_obj_set_style_text_font(sub, FONT_SM, 0);
+    lv_obj_set_style_text_font(sub, FONT_MD, 0);
     lv_obj_set_style_text_color(sub, lv_color_hex(PAL.text2), 0);
-    lv_obj_set_pos(sub, 24, 60);
-    lv_obj_set_width(sub, pw - 48);
+    lv_obj_set_pos(sub, pad, sub_y);
+    lv_obj_set_width(sub, pw - pad * 2);
     lv_label_set_long_mode(sub, LV_LABEL_LONG_DOT);
 
+    if (!g_confirm_batch) {
+        int warn_y = sub_y + sub_font_h + 10;
+        lv_obj_t *warn = lv_label_create(p);
+        lv_obj_remove_style_all(warn);
+        lv_label_set_text(warn, tr("删除后无法恢复"));
+        lv_obj_set_style_text_font(warn, FONT_SM, 0);
+        lv_obj_set_style_text_color(warn, lv_color_hex(PAL.danger), 0);
+        lv_obj_set_pos(warn, pad, warn_y);
+        lv_obj_set_width(warn, pw - pad * 2);
+        lv_label_set_long_mode(warn, LV_LABEL_LONG_DOT);
+    }
+
     const char *labels[2] = { "确认删除", "取消" };
+    int btn_h = ui_clamp(ph * 18 / 100, 52, 72);
+    int btn_gap = 18;
+    int btn_w = (pw - pad * 2 - btn_gap) / 2;
+    int btn_y = ph - pad - btn_h;
     for (int i = 0; i < 2; i++) {
-        int bw = 150, bh = 44;
-        int bx = 24 + i * (bw + 16);
-        int by = ph - bh - 24;
-        lv_obj_t *b = ui_glass_chip(p, bx, by, bw, bh, i == 0);
+        int bx0 = pad + i * (btn_w + btn_gap);
+        lv_obj_t *b = lv_obj_create(p);
+        lv_obj_remove_style_all(b);
+        lv_obj_set_pos(b, bx0, btn_y);
+        lv_obj_set_size(b, btn_w, btn_h);
+        lv_obj_set_style_radius(b, btn_h / 2, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(i == 0 ? PAL.danger : PAL.elevated), 0);
+        lv_obj_set_style_bg_opa(b, i == 0 ? 225 : 255, 0);
+        lv_obj_set_style_border_width(b, 1, 0);
+        lv_obj_set_style_border_color(b, lv_color_hex(i == 0 ? PAL.danger : PAL.border), 0);
+        lv_obj_set_style_border_opa(b, 220, 0);
         lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(b, i == 0 ? delete_yes_cb : delete_no_cb,
                             LV_EVENT_CLICKED, app);
         lv_obj_t *l = lv_label_create(b);
         lv_obj_remove_style_all(l);
         lv_label_set_text(l, tr(labels[i]));
         lv_obj_set_style_text_font(l, FONT_MD, 0);
-        lv_obj_set_style_text_color(l, lv_color_hex(i == 0 ? PAL.accent : PAL.text2), 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(i == 0 ? 0xFFFFFFFF : PAL.text), 0);
         lv_obj_center(l);
+        g_confirm_btns[i] = b;
     }
+    if (g_confirm_focus < 0 || g_confirm_focus > 1) g_confirm_focus = 0;
+    if (g_confirm_btns[g_confirm_focus])
+        ui_report_focus_widget(g_confirm_btns[g_confirm_focus]);
 }
 
 static int per_page(void) { return g_cols * g_rows; }
@@ -689,25 +773,15 @@ static void gallery_footer(App *app)
 {
     ui_set_base_scale(g_build_base);
     ui_set_draw_scale(g_build_base);
+    const char *yhint = g_sel_count <= 0 ? "Y 多选"
+                        : (g_sel_count < g_shot_count ? "Y 全选" : "Y 取消");
     ui_footer_pill(app, "截图", g_shot_count, "A 预览", "B 返回",
-                   "X 删除", "Y 多选");
+                   "X 删除", yhint);
     ui_set_base_scale(1.0f);
     ui_set_draw_scale(1.0f);
 }
 
-static int page_count(void)
-{
-    if (g_shot_count <= 0) return 1;
-    return (g_shot_count + per_page() - 1) / per_page();
-}
 
-static int visible_count(void)
-{
-    int start = g_page * per_page();
-    int left = g_shot_count - start;
-    if (left < 0) left = 0;
-    return left > per_page() ? per_page() : left;
-}
 
 static void gallery_build_content_inner(App *app)
 {
@@ -769,10 +843,11 @@ static void gallery_build_content_inner(App *app)
     }
 
     g_tile_count = 0;
+    memset(g_tiles, 0, sizeof(g_tiles));
     if (g_viewing >= g_shot_count) g_viewing = -1;
     if (g_confirm_delete >= g_shot_count) g_confirm_delete = -1;
 
-    int pad = 6;
+    int pad = ui_flat_mode() ? 0 : 6;
     int avail_w = pw - pad * 2;
     int avail_h = ph - pad * 2;
     /* At most four tiles per row; smaller panels fit fewer because the tile
@@ -787,40 +862,48 @@ static void gallery_build_content_inner(App *app)
     int rows_fit = (avail_h + GAL_GAP) / (tile_h + GAL_GAP);
     if (rows_fit < 1) rows_fit = 1;
     g_rows = rows_fit > 4 ? 4 : rows_fit;
-    if (g_page >= page_count()) g_page = page_count() - 1;
-    if (g_page < 0) g_page = 0;
+    g_page = 0;
+    g_built_page = 0;
 
-    int start = g_page * per_page();
-    int count = visible_count();
-    /* Keep the focus inside the current page after deletions or a page-size
-     * change; otherwise the frame disappears and A opens a shot that is not
-     * drawn. */
+    int count = g_shot_count;
     if (g_shot_count > 0) {
-        if (g_focus < 0 || g_focus >= g_shot_count)
-            g_focus = start < g_shot_count ? start : 0;
-        if (g_focus < start || g_focus >= start + count)
-            g_focus = start;
+        if (g_focus < 0 || g_focus >= g_shot_count) g_focus = 0;
     }
-    g_tile_start = start;
-    g_tile_count = count;
-    g_built_page = g_page;
     if (getenv("TGD_DUMP_RECT"))
         fprintf(stderr, "[gallery] cols=%d rows=%d tile=%dx%d avail=%dx%d\n",
                 g_cols, g_rows, tile_w, tile_h, avail_w, avail_h);
-    for (int i = 0; i < count; i++) {
-        int idx = start + i;
-        int col = i % g_cols;
-        int row = i / g_cols;
-        int x = pad + col * (tile_w + GAL_GAP);
-        int y = pad + row * (tile_h + GAL_GAP);
-        lv_obj_t *tile = ui_comp_card(root, x, y, tile_w, tile_h, 16);
+    /* One continuously scrolling grid: moving focus scrolls by row / tile
+     * instead of swapping whole pages. */
+    lv_obj_t *grid = lv_obj_create(root);
+    lv_obj_remove_style_all(grid);
+    lv_obj_set_pos(grid, pad, pad);
+    lv_obj_set_size(grid, avail_w, avail_h);
+    lv_obj_set_style_pad_all(grid, 0, 0);
+    lv_obj_set_style_bg_opa(grid, LV_OPA_TRANSP, 0);
+    lv_obj_set_scroll_dir(grid, LV_DIR_VER);
+    ui_scrollbar_style(grid);
+    lv_obj_add_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
+    int grid_rows = (count + g_cols - 1) / g_cols;
+    if (grid_rows < 1) grid_rows = 1;
+    int content_h = grid_rows * (tile_h + GAL_GAP) - GAL_GAP;
+    if (content_h < avail_h) content_h = avail_h;
+    lv_obj_set_style_pad_bottom(grid, 0, 0);
+    (void)content_h;
+    g_tile_start = 0;
+    g_tile_count = count;
+    for (int idx = 0; idx < count; idx++) {
+        int col = idx % g_cols;
+        int row = idx / g_cols;
+        int x = col * (tile_w + GAL_GAP);
+        int y = row * (tile_h + GAL_GAP);
+        lv_obj_t *tile = ui_comp_card(grid, x, y, tile_w, tile_h, 16);
         lv_obj_set_style_bg_opa(tile, 120, 0);
         lv_obj_set_user_data(tile, (void *)(intptr_t)idx);
         g_tiles[idx] = tile;
         lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(tile, tile_click_cb, LV_EVENT_CLICKED, app);
         bool selected = shot_selected(g_shots[idx].path);
-        if (selected) {
+        if (selected && !ui_flat_mode()) {
             lv_obj_set_style_border_width(tile, 3, 0);
             lv_obj_set_style_border_color(tile, lv_color_hex(PAL.accent), 0);
             lv_obj_set_style_border_opa(tile, 255, 0);
@@ -831,6 +914,13 @@ static void gallery_build_content_inner(App *app)
         int ih = tile_h - GAL_CAPTION - img_pad * 2;
         if (iw < 20) iw = 20;
         if (ih < 20) ih = 20;
+        if (strcmp(g_shots[idx].thumb, g_shots[idx].path) == 0) {
+            char *t = thumb_ensure_shots(g_shots[idx].path);
+            if (t) {
+                snprintf(g_shots[idx].thumb, sizeof(g_shots[idx].thumb), "%s", t);
+                free(t);
+            }
+        }
         ui_image(tile, g_shots[idx].thumb, img_pad, img_pad, iw, ih, 12, true);
 
         lv_obj_t *cap = lv_label_create(tile);
@@ -866,7 +956,8 @@ static void gallery_build_content_inner(App *app)
         g_tiles[g_focus])
         ui_focus_rainbow_animate(g_tiles[g_focus]);
 
-    if (g_confirm_delete >= 0) build_delete_confirm(app, root, pw, ph);
+    if (g_confirm_batch || g_confirm_delete >= 0)
+        build_delete_confirm(app, root, pw, ph);
     else if (g_viewing >= 0) build_viewer(app, root, pw, ph);
 
     gallery_footer(app);
@@ -927,17 +1018,14 @@ void ui_build_gallery(App *app)
 static void gallery_set_focus(App *app, int idx)
 {
     g_focus = idx;
-    /* Only touch tiles from the page that is currently built.  Iterating from
-     * zero reused stale pointers from the previous page. */
-    for (int i = g_tile_start; i < g_tile_start + g_tile_count; i++) {
+    for (int i = 0; i < g_tile_count; i++) {
         if (i < 0 || i >= g_shot_count) continue;
         lv_obj_t *t = g_tiles[i];
         if (!t || !lv_obj_is_valid(t)) continue;
         lv_obj_set_style_border_width(t, 1, 0);
         lv_obj_set_style_border_color(t, lv_color_hex(PAL.border), 0);
     }
-    if (idx >= g_tile_start && idx < g_tile_start + g_tile_count &&
-        g_tiles[idx]) {
+    if (idx >= 0 && idx < g_tile_count && g_tiles[idx]) {
         ui_scroll_into_view(g_tiles[idx], false);
         ui_focus_rainbow_animate(g_tiles[idx]);
     }
@@ -962,9 +1050,26 @@ void gallery_input(App *app, InputAction action)
         if (action == IN_CANCEL || action == IN_B || action == IN_PAD_CANCEL) {
             g_confirm_delete = -1;
             g_confirm_batch = false;
+            g_confirm_focus = 0;
             app_rebuild(app);
-        } else if (action == IN_CONFIRM || action == IN_PAD_CONFIRM) {
-            gallery_delete_apply(app);
+        } else if (action == IN_LEFT || action == IN_RIGHT ||
+                   action == IN_UP || action == IN_DOWN) {
+            g_confirm_focus = 1 - g_confirm_focus;
+            audio_play(SND_NAV);
+            if (g_confirm_btns[g_confirm_focus] &&
+                lv_obj_is_valid(g_confirm_btns[g_confirm_focus]))
+                ui_report_focus_widget(g_confirm_btns[g_confirm_focus]);
+        } else if (action == IN_CONFIRM || action == IN_PAD_CONFIRM ||
+                   action == IN_A) {
+            if (g_confirm_focus == 0) {
+                g_confirm_focus = 0;
+                gallery_delete_apply(app);
+            } else {
+                g_confirm_delete = -1;
+                g_confirm_batch = false;
+                g_confirm_focus = 0;
+                app_rebuild(app);
+            }
         }
         return;
     }
@@ -990,15 +1095,19 @@ void gallery_input(App *app, InputAction action)
             app_goto_screen(app, SCREEN_HOME);
         return;
     }
-    int page_len = per_page();
     switch (action) {
         case IN_LEFT:
             if (g_cols > 0 && (g_focus % g_cols) == 0) {
-                /* Leftmost column: hand the focus back to the main menu. */
-                app->menu_bar_focus = true;
-                app->desk_side = 3;
-                audio_play(SND_BACK);
-                return;
+                if (!ui_flat_mode()) {
+                    /* Leftmost column on desktop: hand focus back to the
+                     * main menu rail. */
+                    app->menu_bar_focus = true;
+                    app->desk_side = 3;
+                    audio_play(SND_BACK);
+                    return;
+                }
+                if (g_focus > 0) g_focus--;
+                break;
             }
             if (g_focus > 0) g_focus--;
             break;
@@ -1017,12 +1126,24 @@ void gallery_input(App *app, InputAction action)
             open_shot(app, g_focus);
             return;
         case IN_Y:
-            /* Y toggles multi-select for the focused tile. */
-            selection_toggle(g_shots[g_focus].path);
+            /* First Y enters multi-select on the focused tile; the next Y
+             * selects every screenshot; Y again clears the selection. */
+            if (g_sel_count == 0) {
+                selection_toggle(g_shots[g_focus].path);
+            } else if (g_sel_count < g_shot_count) {
+                g_sel_count = 0;
+                for (int i = 0; i < g_shot_count && i < GAL_MAX; i++)
+                    snprintf(g_sel_paths[i], sizeof(g_sel_paths[0]), "%s",
+                             g_shots[i].path);
+                g_sel_count = g_shot_count < GAL_MAX ? g_shot_count : GAL_MAX;
+            } else {
+                selection_clear();
+            }
             audio_play(SND_NAV);
             app_rebuild(app);
             return;
         case IN_X:
+            g_confirm_focus = 0;
             if (g_sel_count > 0) {
                 g_confirm_batch = true;
                 g_confirm_delete = -1;
@@ -1047,13 +1168,8 @@ void gallery_input(App *app, InputAction action)
     }
     if (g_focus >= count) g_focus = count - 1;
     if (g_focus < 0) g_focus = 0;
-    if (page_len > 0) g_page = g_focus / page_len;
-    /* Moving across a page boundary needs a rebuild; gallery_set_focus only
-     * retints tiles that are already drawn on the current page. */
-    if (g_page != g_built_page)
-        app_rebuild(app);
-    else
-        gallery_set_focus(app, g_focus);
+    g_page = 0;
+    gallery_set_focus(app, g_focus);
 }
 
 /* Poll the directory once a second while the page is visible so a shot taken

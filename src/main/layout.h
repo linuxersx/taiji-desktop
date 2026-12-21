@@ -27,6 +27,9 @@ typedef struct LayoutPlugin {
     /* Restore layout-local pointers when a cached Home page is shown again. */
     void (*resume)(struct App *app);
     void (*destroy)(struct App *app);
+    /* Optional full-screen Settings builder; NULL keeps the legacy glass
+     * Settings page.  The layout owns the whole screen styling here. */
+    void (*settings_build)(struct App *app, lv_obj_t *root);
 } LayoutPlugin;
 
 const LayoutPlugin *layout_find(const char *id);

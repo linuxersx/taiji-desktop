@@ -6,6 +6,7 @@
  */
 #include "app.h"
 #include "ui.h"
+#include "layout_home_util.h"
 #include "theme.h"
 #include "ui_glass_backdrop.h"
 #include "ui_glass_art.h"
@@ -466,6 +467,12 @@ static int home_game_cmp(const void *pa, const void *pb)
         return ia - ib;
     const Game *a = &g_app->library.games[ia];
     const Game *b = &g_app->library.games[ib];
+    /* Home order: most recently played first (pinned games are partitioned
+     * into their own leading section by home_sections_prepare). */
+    if (a->last_played != b->last_played)
+        return a->last_played > b->last_played ? -1 : 1;
+    if (a->play_count != b->play_count)
+        return a->play_count > b->play_count ? -1 : 1;
     const char *sa = a->sort_name && a->sort_name[0] ? a->sort_name : a->name;
     const char *sb = b->sort_name && b->sort_name[0] ? b->sort_name : b->name;
     return strcoll(sa ? sa : "", sb ? sb : "");
@@ -2510,7 +2517,7 @@ lv_obj_t *ui_glass_chip(lv_obj_t *parent, int x, int y, int w, int h, bool activ
      * the accent border is kept solely as the focus indicator. */
     lv_obj_set_style_border_width(c, 0, 0);
     lv_obj_set_style_shadow_width(c, 0, 0);
-    if (active) {
+    if (active && !ui_flat_mode()) {
         lv_obj_set_style_border_width(c, 2, 0);
         lv_obj_set_style_border_color(c, lv_color_hex(PAL.accent), 0);
         lv_obj_set_style_border_opa(c, 255, 0);
@@ -2567,6 +2574,20 @@ void ui_page_glass_backdrop(App *app)
     backdrop_draw(app->ui.root);
 }
 
+static void ov_dock_clicked(lv_event_t *e)
+{
+    App *app = lv_event_get_user_data(e);
+    lv_obj_t *t = lv_event_get_target(e);
+    if (!app || !t) return;
+    int idx = (int)(intptr_t)lv_obj_get_user_data(t);
+    static const Screen scr[7] = {
+        SCREEN_HOME, SCREEN_APPS, SCREEN_FAVORITES, SCREEN_GALLERY,
+        SCREEN_STORE, SCREEN_FILES, SCREEN_SETTINGS
+    };
+    if (idx < 0 || idx >= 7) return;
+    app_goto_screen(app, scr[idx]);
+}
+
 lv_obj_t *ui_overview_frame(App *app)
 {
     if (!app) return NULL;
@@ -2585,9 +2606,123 @@ lv_obj_t *ui_overview_frame(App *app)
     lv_obj_clean(ROOT);
     ui_overview_forget_widgets();
     ui_focus_forget_all();
+    g_side_focus_obj = NULL;
+    g_bar_rect[0] = g_bar_rect[1] = g_bar_rect[2] = g_bar_rect[3] = 0;
     /* Always keep the root transparent.  Reading the compositor-wallpaper
      * marker per build could race with overview/scale helpers and leave an
      * opaque black root permanently covering the wallpaper and its glass. */
+    const LayoutUiStyle *lui = &theme_style()->layout_ui;
+    if (lui->page_flat || lui->flat_ui) {
+        /* Flat full-screen overview chrome (Switch / iiSU / Desktop): use the
+         * flat solid desktop background, never the Game Desktop wallpaper. */
+        lv_obj_set_style_bg_color(ROOT, lv_color_hex(PAL.bg), 0);
+        lv_obj_set_style_bg_opa(ROOT, LV_OPA_COVER, 0);
+        app->ui.desk_side_count = 0;
+        app->desk_on_side = false;
+        int cfg_inset = lui->page_inset > 0 ? lui->page_inset : 42;
+        int cfg_top = lui->page_top_h > 0 ? lui->page_top_h : 112;
+        int pad = px(FS * (float)cfg_inset);
+        if (pad < 12) pad = 12;
+        int top_h = px(FS * (float)cfg_top);
+        if (top_h < 56) top_h = 56;
+        bool switch_style = strcmp(lui->home_engine, "switch") == 0;
+        if (switch_style) {
+            /* Switch overview: multitask icon top-left, key hints at the very
+             * top-right, and the home category dock pinned to the bottom edge
+             * as a semicircle-ended bar. */
+            int hdr_h = px(FS * 78.0f);
+            if (hdr_h < 46) hdr_h = 46;
+            if (hdr_h > top_h) hdr_h = top_h;
+            int title_w = W / 2;
+            if (title_w < 140) title_w = 140;
+            label_raw(ROOT, "多任务", FONT_XL, PAL.text, 255,
+                      pad, 0, title_w, hdr_h, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_t *hint = label_raw(ROOT, "", FONT_MD, PAL.text2, 230,
+                                       W / 2, 0, W - pad - W / 2, hdr_h,
+                                       LV_TEXT_ALIGN_RIGHT, 0);
+            app->ui.flat_hint_label = hint;
+            lv_obj_t *hline = plain(ROOT, pad, top_h - 1, W - pad * 2, 1, 0,
+                                    PAL.border);
+            lv_obj_set_style_bg_opa(hline, 160, 0);
+            if (lui->home_dock_panel) {
+                int cfg_circle = lui->home_dock_circle > 60 ? lui->home_dock_circle : 126;
+                int cfg_gap = lui->home_dock_gap > 4 ? lui->home_dock_gap : 22;
+                int circle_px = px(FS * (float)cfg_circle);
+                int gap_px = px(FS * (float)cfg_gap);
+                int pad_y = px(FS * 14.0f);
+                int dock_h = circle_px + pad_y * 2;
+                int total_w = 7 * circle_px + 6 * gap_px;
+                int side_pad = px(FS * 30.0f);
+                if (total_w + side_pad * 2 > W - pad * 2) side_pad = px(FS * 12.0f);
+                int panel_w = total_w + side_pad * 2;
+                if (panel_w > W - px(FS * 16.0f)) panel_w = W - px(FS * 16.0f);
+                int panel_x = (W - panel_w) / 2;
+                int dx = panel_x + side_pad;
+                int final_y = H - dock_h;
+                lv_obj_t *dock = lv_obj_create(ROOT);
+                lv_obj_remove_style_all(dock);
+                lv_obj_set_pos(dock, 0, final_y);
+                lv_obj_set_size(dock, W, dock_h);
+                lv_obj_set_style_bg_opa(dock, LV_OPA_TRANSP, 0);
+                lv_obj_remove_flag(dock, LV_OBJ_FLAG_SCROLLABLE);
+                lv_obj_remove_flag(dock, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_t *bar = plain(dock, panel_x, 0, panel_w, dock_h,
+                                      dock_h / 2, PAL.surface);
+                lv_obj_set_style_border_width(bar, 1, 0);
+                lv_obj_set_style_border_color(bar, lv_color_hex(PAL.border), 0);
+                lv_obj_set_style_border_opa(bar, 130, 0);
+                lv_obj_set_style_shadow_width(bar, px(FS * 18.0f), 0);
+                lv_obj_set_style_shadow_color(bar, lv_color_hex(0x000000), 0);
+                lv_obj_set_style_shadow_opa(bar, 70, 0);
+                lv_obj_set_style_shadow_offset_y(bar, px(FS * 6.0f), 0);
+                lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+                static const int dock_icons[7] = {
+                    ICON_HOME, ICON_BAG, ICON_HEART, ICON_CAMERA, ICON_BAG,
+                    ICON_FOLDER, ICON_GEAR
+                };
+                for (int i = 0; i < 7; i++) {
+                    lv_obj_t *circle = plain(dock, dx, pad_y, circle_px,
+                                             circle_px, circle_px / 2,
+                                             PAL.card);
+                    lv_obj_set_style_shadow_width(circle, px(FS * 8.0f), 0);
+                    lv_obj_set_style_shadow_color(circle, lv_color_hex(0x000000), 0);
+                    lv_obj_set_style_shadow_opa(circle, 70, 0);
+                    lv_obj_set_style_shadow_offset_y(circle, px(FS * 4.0f), 0);
+                    lv_obj_add_flag(circle, LV_OBJ_FLAG_CLICKABLE);
+                    lv_obj_set_user_data(circle, (void *)(intptr_t)i);
+                    lv_obj_add_event_cb(circle, ov_dock_clicked,
+                                        LV_EVENT_CLICKED, app);
+                    int isz2 = circle_px * 47 / 100;
+                    lv_obj_t *im = art_icon(circle, isz2, dock_icons[i]);
+                    if (im) {
+                        lv_obj_set_pos(im, (circle_px - isz2) / 2,
+                                       (circle_px - isz2) / 2);
+                        uint32_t ic = i == 2 ? 0xFFE8272A : PAL.text2;
+                        lv_obj_set_style_image_recolor(im, lv_color_hex(ic), 0);
+                        lv_obj_set_style_image_recolor_opa(im, LV_OPA_COVER, 0);
+                    }
+                    dx += circle_px + gap_px;
+                }
+                /* Pinned flush to the bottom edge.  The dock is static here
+                 * so the overview's GPU card shrink/slide runs without a
+                 * concurrent full-width LVGL redraw every frame. */
+                lv_obj_set_y(dock, final_y);
+            }
+            return ROOT;
+        }
+        int title_w = W / 2;
+        if (title_w < 100) title_w = 100;
+        label_raw(ROOT, "多任务", FONT_XL, PAL.text, 255,
+                  pad, 0, title_w, top_h, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_t *hint = label_raw(ROOT, "", FONT_MD, PAL.text2, 230,
+                                   W / 2, 0, W - pad - W / 2, top_h,
+                                   LV_TEXT_ALIGN_RIGHT, 0);
+        app->ui.flat_hint_label = hint;
+        lv_obj_t *hline = plain(ROOT, pad, top_h - 1, W - pad * 2, 1, 0,
+                                PAL.border);
+        lv_obj_set_style_bg_opa(hline, 160, 0);
+        return ROOT;
+    }
     lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
     ui_page_glass_backdrop(app);
     compute_layout();
@@ -2600,9 +2735,81 @@ lv_obj_t *ui_overview_frame(App *app)
     return ROOT;
 }
 
+/* Flat Switch-style page frame used by the new layout presets: full-screen
+ * flat background, a page header, a rounded category sidebar and a rounded
+ * content panel.  Embedded page builders keep working unchanged. */
+static lv_obj_t *ui_page_frame_flat(App *app, const char *title)
+{
+    g_app = app;
+    g_frame_title = title;
+    W = app->backend.width > 0 ? app->backend.width : app->layout.w;
+    H = app->backend.height > 0 ? app->backend.height : app->layout.h;
+    {
+        float zoom = app ? (float)app_effective_ui_scale(app) / 150.0f : 1.0f;
+        if (zoom < 0.60f) zoom = 0.60f;
+        if (zoom > 2.0f) zoom = 2.0f;
+        FS = clamp_f(fmaxf((float)H / 1080.0f, 0.25f), 0.60f, 2.6f) * zoom;
+    }
+    ROOT = app->ui.root;
+    ui_focus_forget_all();
+    lv_obj_clean(ROOT);
+    ui_overview_forget_widgets();
+    ui_focus_forget_all();
+    g_side_focus_obj = NULL;
+    g_bar_rect[0] = g_bar_rect[1] = g_bar_rect[2] = g_bar_rect[3] = 0;
+    /* Switch layout pages do not repeat the game-desktop main sidebar: the
+     * home dock is the only first-level navigation.  Pages keep only their
+     * own secondary menu inside the content panel. */
+    app->ui.desk_side_count = 0;
+    app->desk_on_side = false;
+    lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
+    ui_page_glass_backdrop(app);
+    bool iisu_theme = strcmp(theme_style()->layout_ui.home_engine, "iisu") == 0;
+    lh_draw_wallpaper(app, ROOT, W, H,
+                      app ? app->config.bg_dim : 40, iisu_theme);
+
+    /* Match the themed full-screen Settings geometry: 42 px page inset,
+     * 112 px title bar, content from just below the title to the bottom
+     * inset.  Pages fill the whole screen instead of a nested rounded card. */
+    const ThemeStyle *ts = theme_style();
+    int cfg_inset = ts->layout_ui.page_inset > 0 ? ts->layout_ui.page_inset : 42;
+    int cfg_top = ts->layout_ui.page_top_h > 0 ? ts->layout_ui.page_top_h : 112;
+    int cfg_gap = ts->layout_ui.page_gap >= 0 ? ts->layout_ui.page_gap : 14;
+    int pad = px(FS * (float)cfg_inset);
+    if (pad < 12) pad = 12;
+    int top_h = px(FS * (float)cfg_top);
+    if (top_h < 56) top_h = 56;
+
+    /* Top header: page title on the left, key hints on the right. */
+    int title_w = W / 2;
+    if (title_w < 100) title_w = 100;
+    label_raw(ROOT, title ? title : "", FONT_XL, PAL.text, 255,
+              pad, 0, title_w, top_h, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_t *hint = label_raw(ROOT, "", FONT_SM, PAL.text2, 230,
+                               W / 2, 0, W - pad - W / 2, top_h,
+                               LV_TEXT_ALIGN_RIGHT, 0);
+    app->ui.flat_hint_label = hint;
+    lv_obj_t *hline = plain(ROOT, pad, top_h - 1, W - pad * 2, 1, 0, PAL.border);
+    lv_obj_set_style_bg_opa(hline, 160, 0);
+
+    int content_y = top_h + px(FS * (float)cfg_gap);
+    int content_bottom = H - px(FS * (float)cfg_gap);
+    int content_h = content_bottom - content_y;
+    if (content_h < 120) content_h = 120;
+    lv_obj_t *panel = plain(ROOT, pad, content_y, W - pad * 2, content_h, 0, PAL.bg);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(panel, 0, 0);
+    lv_obj_set_style_clip_corner(panel, false, 0);
+    lv_obj_set_style_shadow_width(panel, 0, 0);
+    return panel;
+}
+
 lv_obj_t *ui_page_frame(App *app, const char *title)
 {
     if (!app) return NULL;
+    const LayoutUiStyle *lui = &theme_style()->layout_ui;
+    if ((lui->page_flat || lui->flat_ui) && app->screen != SCREEN_OVERVIEW)
+        return ui_page_frame_flat(app, title);
     g_app = app;
     g_frame_title = title;
     W = app->backend.width > 0 ? app->backend.width : app->layout.w;

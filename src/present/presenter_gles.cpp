@@ -51,6 +51,9 @@ uniform vec4 u_focus;
 uniform float u_focus_on;
 uniform float u_phase;
 uniform float u_focus_r;
+uniform vec3 u_focus_c1;
+uniform vec3 u_focus_c2;
+uniform float u_focus_rainbow;
 uniform float u_slide_on;
 uniform float u_slide_t;
 uniform float u_slide_px;
@@ -114,8 +117,15 @@ void main()
         float band = cov * 0.25;
         if (band > 0.001) {
             float ang = atan(p.y - ctr.y, p.x - ctr.x);
-            float hue = fract(ang / 6.2831853 + u_phase);
-            c = mix(c, hsv2rgb(vec3(hue, 0.9, 1.0)) * band, 0.97);
+            vec3 ring_col;
+            if (u_focus_rainbow > 0.5) {
+                float hue = fract(ang / 6.2831853 + u_phase);
+                ring_col = hsv2rgb(vec3(hue, 0.9, 1.0));
+            } else {
+                float t = 0.5 + 0.5 * sin(ang + u_phase * 6.2831853);
+                ring_col = mix(u_focus_c1, u_focus_c2, t);
+            }
+            c = mix(c, ring_col * band, 0.97);
             /* The ring must stay visible even when it wraps a transparent
              * region of the desktop. */
             out_a = max(out_a, band * 0.97);
@@ -527,6 +537,16 @@ public:
         reduce_motion_ = on;
         if (on) focus_anim_ = false;
     }
+    void set_focus_style(uint32_t rgb1, uint32_t rgb2, bool rainbow) override
+    {
+        focus_c1_[0] = (float)((rgb1 >> 16) & 0xFF) / 255.0f;
+        focus_c1_[1] = (float)((rgb1 >> 8) & 0xFF) / 255.0f;
+        focus_c1_[2] = (float)(rgb1 & 0xFF) / 255.0f;
+        focus_c2_[0] = (float)((rgb2 >> 16) & 0xFF) / 255.0f;
+        focus_c2_[1] = (float)((rgb2 >> 8) & 0xFF) / 255.0f;
+        focus_c2_[2] = (float)(rgb2 & 0xFF) / 255.0f;
+        focus_rainbow_ = rainbow;
+    }
     bool resize(int w, int h) override { w_ = w; h_ = h; return true; }
 
     void begin_frame() override {}
@@ -586,6 +606,58 @@ public:
     bool glass_supported() const override { return glass_ok_; }
 
     bool zoom_supported() const override { return zoom_ok_; }
+    bool capture_zoom_from_overlay() override
+    {
+        if (!zoom_ok_ || !tex_ || tex_w_ <= 0 || tex_h_ <= 0 || !has_overlay_)
+            return false;
+        if (!zoom_tex_) {
+            glGenTextures(1, &zoom_tex_);
+            glBindTexture(GL_TEXTURE_2D, zoom_tex_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+        glBindTexture(GL_TEXTURE_2D, zoom_tex_);
+        /* The overlay texture stores raw B,G,R,A bytes with a red/blue
+         * swizzle; the FBO blit copies raw texels, so give zoom_tex_ the same
+         * swizzle or the shrinking screenshot turns red. */
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+        if (zoom_img_w_ != tex_w_ || zoom_img_h_ != tex_h_) {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tex_w_, tex_h_, 0,
+                         GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            zoom_img_w_ = tex_w_;
+            zoom_img_h_ = tex_h_;
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+        GLint prev_fbo = 0, prev_read = 0, prev_draw = 0;
+        GLint prev_vp[4] = {0, 0, 0, 0};
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_read);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_draw);
+        glGetIntegerv(GL_VIEWPORT, prev_vp);
+        GLuint src = 0, dst = 0;
+        glGenFramebuffers(1, &src);
+        glGenFramebuffers(1, &dst);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, src);
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D, tex_, 0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D, zoom_tex_, 0);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        glBlitFramebuffer(0, 0, tex_w_, tex_h_, 0, 0, tex_w_, tex_h_,
+                          GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prev_read);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prev_draw);
+        glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+        glDeleteFramebuffers(1, &src);
+        glDeleteFramebuffers(1, &dst);
+        return true;
+    }
     bool zoom_active() const override { return zoom_ok_ && zoom_on_ && zoom_tex_; }
 
     void set_zoom_image(const uint8_t* rgba, int w, int h) override
@@ -605,6 +677,9 @@ public:
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         }
         glBindTexture(GL_TEXTURE_2D, zoom_tex_);
+        /* PNG pixels are already straight R,G,B,A. */
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_BLUE);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA,
                      GL_UNSIGNED_BYTE, rgba);
@@ -1015,6 +1090,12 @@ public:
             glUniform1f(glGetUniformLocation(prog_, "u_phase"),
                         reduce_motion_ ? 0.0f
                             : (float)(now * 0.35 - (long)(now * 0.35)));
+            glUniform3f(glGetUniformLocation(prog_, "u_focus_c1"),
+                        focus_c1_[0], focus_c1_[1], focus_c1_[2]);
+            glUniform3f(glGetUniformLocation(prog_, "u_focus_c2"),
+                        focus_c2_[0], focus_c2_[1], focus_c2_[2]);
+            glUniform1f(glGetUniformLocation(prog_, "u_focus_rainbow"),
+                        focus_rainbow_ ? 1.0f : 0.0f);
             glBindVertexArray(vao_);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             glBindVertexArray(0);
@@ -1130,6 +1211,9 @@ private:
     uint32_t focus_anim_ms_ = 0;
     bool focus_anim_ = false;
     bool reduce_motion_ = false;
+    float focus_c1_[3] = {0.388f, 0.847f, 1.0f};
+    float focus_c2_[3] = {0.698f, 0.482f, 1.0f};
+    bool focus_rainbow_ = true;
     float focus_target_r_ = 8.0f;
     GLuint zoom_prog_ = 0, zoom_tex_ = 0;
     GLint zoom_loc_img_ = -1, zoom_loc_sz_ = -1, zoom_loc_radius_ = -1,

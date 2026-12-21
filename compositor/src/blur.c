@@ -268,7 +268,9 @@ static const char *glass_fs =
 	"uniform vec3 u_tint;\n"
 	"uniform float u_tint_amt;\n"
 	"uniform float u_rim;\n"
+	"uniform float u_left_only;\n"
 	"float sdRound(vec2 p, vec2 b, float r) {\n"
+	"  if (u_left_only > 0.5) r = p.x < 0.0 ? r : 0.0;\n"
 	"  vec2 q = abs(p) - b + vec2(r);\n"
 	"  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;\n"
 	"}\n"
@@ -389,7 +391,7 @@ struct glass_gpu {
 	int blur_w, blur_h;
 	int out_w, out_h;
 	GLint loc_size, loc_card, loc_radius, loc_scale, loc_tint, loc_tint_amt;
-	GLint loc_rim, loc_sharp, loc_blur;
+	GLint loc_rim, loc_left_only, loc_sharp, loc_blur;
 	GLint loc_blur_tex, loc_blur_step;
 };
 
@@ -558,6 +560,7 @@ void taiji_blur_gpu_init(struct taiji_server *server) {
 	g_gpu.loc_tint = glGetUniformLocation(g_gpu.prog, "u_tint");
 	g_gpu.loc_tint_amt = glGetUniformLocation(g_gpu.prog, "u_tint_amt");
 	g_gpu.loc_rim = glGetUniformLocation(g_gpu.prog, "u_rim");
+	g_gpu.loc_left_only = glGetUniformLocation(g_gpu.prog, "u_left_only");
 	g_gpu.loc_sharp = glGetUniformLocation(g_gpu.prog, "u_sharp");
 	g_gpu.loc_blur = glGetUniformLocation(g_gpu.prog, "u_blur");
 	g_gpu.loc_blur_tex = glGetUniformLocation(g_gpu.blur_prog, "u_tex");
@@ -738,6 +741,7 @@ struct glass_card_px {
 	float x, y, w, h;   /* capture-local pixel rect */
 	float radius;       /* pixel radius; <= 0 selects the default */
 	float rim;          /* 0 = flat backdrop plate, 1 = full liquid glass */
+	int left_only;      /* round only the left corners (side panel) */
 };
 
 static struct taiji_blur_buffer *glass_gpu_render(uint8_t *rgba, int uw, int uh,
@@ -872,6 +876,8 @@ static struct taiji_blur_buffer *glass_gpu_render(uint8_t *rgba, int uw, int uh,
 		if (radius > cmin * 0.5f) radius = cmin * 0.5f;
 		glUniform1f(g_gpu.loc_radius, radius);
 		if (g_gpu.loc_rim >= 0) glUniform1f(g_gpu.loc_rim, c->rim);
+		if (g_gpu.loc_left_only >= 0)
+			glUniform1f(g_gpu.loc_left_only, c->left_only ? 1.0f : 0.0f);
 		glDrawArrays(GL_TRIANGLES, 0, 3);
 	}
 	glDisable(GL_BLEND);
@@ -1023,8 +1029,9 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 	int radius_override = 0;
 	bool dialog = surface->namespace != NULL &&
 		strcmp(surface->namespace, "taiji-dialog") == 0;
-	bool control = surface->namespace != NULL &&
-		(strcmp(surface->namespace, "taiji-control") == 0) || dialog;
+	bool control_only = surface->namespace != NULL &&
+		strcmp(surface->namespace, "taiji-control") == 0;
+	bool control = control_only || dialog;
 	if (control) {
 		/* The control-centre and dialog layers are sized to the panel itself:
 		 * blur the whole surface and give it the panel's rounded corners.
@@ -1197,6 +1204,7 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 			/* Both the frosted body and the sharp refracted rim are
 			 * computed on the GPU inside glass_gpu_render(). */
 			struct glass_card_px gcards[TAIJI_DIALOG_CARDS_MAX + 1];
+			memset(gcards, 0, sizeof(gcards));
 			int gcard_count = 0;
 			bool multi_card = dialog && server->dialog_card_count > 0;
 			int cpx = (int)lround((double)(card_lx - lx) * eff_scale);
@@ -1218,6 +1226,7 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 				gcards[0].h = (float)cph;
 				gcards[0].radius = (float)radius_override * eff_scale;
 				gcards[0].rim = 0.0f;
+				gcards[0].left_only = control_only ? 1 : 0;
 				gcard_count = 1;
 				int layer_x = layer->scene_layer->tree->node.x;
 				int layer_y = layer->scene_layer->tree->node.y;
@@ -1246,7 +1255,8 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 				gcards[0].h = (float)cph;
 				gcards[0].radius = radius_override > 0
 					? (float)radius_override * eff_scale : 0.0f;
-				gcards[0].rim = plate ? 0.0f : 1.0f;
+				gcards[0].rim = (control_only || plate) ? 0.0f : 1.0f;
+				gcards[0].left_only = control_only ? 1 : 0;
 				gcard_count = 1;
 			}
 			/* Dialog sheets (including the power menu) are pure

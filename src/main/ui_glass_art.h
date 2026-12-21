@@ -20,6 +20,9 @@ enum {
     ICON_SPEAKER,
     ICON_BOLT,
     ICON_LOCK,
+    ICON_CLOCK,
+    ICON_GAMEPAD,
+    ICON_GRID,
     ICON_COUNT
 };
 

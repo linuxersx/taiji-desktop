@@ -22,6 +22,9 @@ typedef struct {
     /* Unpacked Pocket Museum media pack root (empty = none). */
     char *media_dir;
 
+    /* Custom wallpaper image (empty = layout/theme default). */
+    char *wallpaper_path;
+
     bool swap_ab;
     bool swap_xy;
     bool swap_ps;
@@ -48,6 +51,12 @@ typedef struct {
     int render_scale;   /* 50..100, internal render resolution percent */
     char renderer[16];  /* opengl, opengles2, vulkan */
     bool reduce_motion;
+    int glass_opacity;  /* 20..100 percent, iiSU/flat glass panels */
+    int bg_dim;         /* 0..100 percent, home art backdrop dimming */
+    int glass_tint;     /* 0 default, 1 ice blue, 2 violet, 3 sakura, 4 emerald, 5 warm gold */
+    bool glass_outline; /* draw glass panel outlines */
+    int focus_gradient; /* 0 aurora, 1 neon, 2 sunset, 3 emerald, 4 rainbow */
+    int icon_border;    /* 0 simple, 1 glass gradient, 2 borderless */
     int grid_columns;   /* 0 = automatic */
     bool scan_on_start;
     bool show_cover_panel;

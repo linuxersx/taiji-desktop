@@ -105,6 +105,11 @@ extern "C" void present_set_reduce_motion(bool on)
     if (g_presenter) g_presenter->set_reduce_motion(on);
 }
 
+extern "C" void present_set_focus_style(uint32_t rgb1, uint32_t rgb2, bool rainbow)
+{
+    if (g_presenter) g_presenter->set_focus_style(rgb1, rgb2, rainbow);
+}
+
 extern "C" void present_set_focus_rect(int x, int y, int w, int h, int radius, int on)
 {
     static int n;
@@ -167,6 +172,11 @@ extern "C" void present_set_glass(const PresentGlass *items, int count)
 extern "C" bool present_zoom_supported(void)
 {
     return g_presenter && g_presenter->zoom_supported();
+}
+
+extern "C" bool present_zoom_capture_overlay(void)
+{
+    return g_presenter && g_presenter->capture_zoom_from_overlay();
 }
 
 extern "C" void present_zoom_set_image(const uint8_t *rgba, int w, int h)

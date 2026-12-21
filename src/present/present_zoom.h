@@ -13,6 +13,7 @@ extern "C" {
  * draws a GPU textured rounded quad above the UI (no LVGL resize/redraw per
  * frame), so shrink/grow transitions stay smooth at display refresh rate. */
 bool present_zoom_supported(void);
+bool present_zoom_capture_overlay(void);
 /* Upload a top-down RGBA8 image (w*h*4 bytes, straight alpha). */
 void present_zoom_set_image(const uint8_t *rgba, int w, int h);
 /* Set the on-screen quad in LVGL/UI coordinates; on=false hides it. */

@@ -260,9 +260,10 @@ if [ -x "$CAPTURE" ]; then
     if [ "$FOCUS_PID" -gt 0 ] 2>/dev/null; then
         CAP_PID=$(run_capture_bounded "$CAPTURE" "$FOCUS_PID" "$FX" "$FY" "$FW" "$FH")
     else
-        # Taiji itself is current: refresh both the card thumb and the
-        # full-resolution frame used by the task-open zoom.
-        CAP_PID=$(run_capture_bounded "$CAPTURE" --self)
+        # Taiji itself is current.  Its in-app Guide handler already refreshed
+        # the self preview as soon as the button went down; running another
+        # 400 ms PNG capture here made the shrink animation start late.
+        CAP_PID=""
     fi
     case "$CAP_PID" in
         ''|*[!0-9]*) : ;;

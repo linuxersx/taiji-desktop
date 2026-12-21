@@ -215,6 +215,24 @@ lv_obj_t *uik_badge(lv_obj_t *parent, int x, int y, int size, uint32_t color,
     return b;
 }
 
+lv_obj_t *uik_gradient_badge(lv_obj_t *parent, int x, int y, int size,
+                             uint32_t c1, uint32_t c2, const char *symbol,
+                             const lv_font_t *font)
+{
+    int r = size * 28 / 100;
+    if (r < 4) r = 4;
+    lv_obj_t *b = uik_box(parent, x, y, size, size, r, c1, 255);
+    lv_obj_set_style_bg_grad_color(b, lv_color_hex(c2), 0);
+    lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_VER, 0);
+    if (symbol && *symbol) {
+        int lh = lv_font_get_line_height(font);
+        lv_obj_t *l = uik_label(b, symbol, font, 0xFFFFFF, 0, 0, size, lh);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(l, LV_ALIGN_CENTER, 0, 0);
+    }
+    return b;
+}
+
 lv_obj_t *uik_chevron(lv_obj_t *parent, int x, int y, const lv_font_t *font)
 {
     lv_obj_t *l = uik_label(parent, LV_SYMBOL_RIGHT, font, uik.text, x, y,

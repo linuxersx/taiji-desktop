@@ -602,7 +602,7 @@ static lv_obj_t *side_row(App *app, lv_obj_t *panel, int x, int y, int w, int h,
      * panel; no per-option glass boxes. */
     lv_obj_t *row = ui_rect(panel, x, y, w, h, 4, PAL.surface);
     lv_obj_set_style_bg_opa(row, 0, 0);
-    if (active && !app->store_on_sidebar && !app->menu_bar_focus) {
+    if (active && !app->store_on_sidebar && !app->menu_bar_focus && !ui_flat_mode()) {
         lv_obj_t *mark = lv_obj_create(row);
         lv_obj_remove_style_all(mark);
         lv_obj_set_pos(mark, 0, ui_scale_y(6));
@@ -697,10 +697,11 @@ static void build_store_row(App *app, lv_obj_t *list, int idx, int y, int w, int
                             PAL.surface);
     /* Third-level option: flat on the list panel, no glass box. */
     lv_obj_set_style_bg_opa(row, 0, 0);
-    lv_obj_set_style_border_width(row, sel ? 3 : 0, 0);
+    bool dk_sel_border = sel && !ui_flat_mode();
+    lv_obj_set_style_border_width(row, dk_sel_border ? 3 : 0, 0);
     lv_obj_set_style_border_side(row, LV_BORDER_SIDE_LEFT, 0);
     lv_obj_set_style_border_color(row, lv_color_hex(PAL.accent), 0);
-    lv_obj_set_style_border_opa(row, sel ? 255 : 0, 0);
+    lv_obj_set_style_border_opa(row, dk_sel_border ? 255 : 0, 0);
     int icon = h - 18;
     if (icon > 40) icon = 40;
     int iy = (h - icon) / 2;
@@ -1200,9 +1201,24 @@ void ui_build_store(App *app)
     int side_phys_h = app->backend.height > 0 ? app->backend.height
                                                : ui_scale_y(side_h);
     int side_x = 0;
+    bool flat = ui_flat_mode();
+    int side_rgap = 4;
+    if (flat) {
+        /* Fit all secondary items (8 views + settings) without scrolling. */
+        int fit = (side_h - 12 - side_rgap * (STORE_SIDE_COUNT - 1)) /
+                  STORE_SIDE_COUNT;
+        if (fit < 30) fit = 30;
+        rh = fit;
+    }
 
     lv_obj_t *side = ui_comp_card(app->ui.root, side_x, L->rail_y, side_w, side_h, 18);
-    lv_obj_set_style_bg_opa(side, LV_OPA_TRANSP, 0);
+    if (flat) {
+        lv_obj_set_style_bg_color(side, lv_color_hex(PAL.card), 0);
+        lv_obj_set_style_bg_opa(side, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(side, 28, 0);
+    } else {
+        lv_obj_set_style_bg_opa(side, LV_OPA_TRANSP, 0);
+    }
     lv_obj_set_style_border_width(side, 1, 0);
     lv_obj_set_style_border_color(side, lv_color_hex(PAL.border), 0);
     lv_obj_remove_flag(side, LV_OBJ_FLAG_SCROLLABLE);
@@ -1210,7 +1226,9 @@ void ui_build_store(App *app)
     lv_obj_t *side_sc = lv_obj_create(side);
     lv_obj_remove_style_all(side_sc);
     lv_obj_set_pos(side_sc, 0, 0);
-    {
+    if (flat) {
+        lv_obj_set_size(side_sc, ui_scale_x(side_w), ui_scale_y(side_h));
+    } else {
         /* Whole rows only: no half-cut label on the rail's bottom edge. */
         int top = ui_scale_y(4);
         int pitch = ui_scale_y(rh + 4);
@@ -1224,13 +1242,23 @@ void ui_build_store(App *app)
     lv_obj_set_style_radius(side_sc, 14, 0);
     lv_obj_set_style_clip_corner(side_sc, true, 0);
     lv_obj_set_style_pad_bottom(side_sc, 14, 0);
-    lv_obj_set_scroll_dir(side_sc, LV_DIR_VER);
-    ui_scrollbar_style(side_sc);
-    lv_obj_add_flag(side_sc, LV_OBJ_FLAG_SCROLLABLE);
+    if (!flat) {
+        lv_obj_set_scroll_dir(side_sc, LV_DIR_VER);
+        ui_scrollbar_style(side_sc);
+        lv_obj_add_flag(side_sc, LV_OBJ_FLAG_SCROLLABLE);
+    } else {
+        lv_obj_set_scrollbar_mode(side_sc, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_remove_flag(side_sc, LV_OBJ_FLAG_SCROLLABLE);
+    }
     /* One uniform scrolling column.  Every item is drawn; the viewport clips
      * the next row mid-glyph, and scrolling still reaches 设置 as a whole row
      * at the bottom instead of pinning it into a half-clipped slot. */
     int sy = 4;
+    if (flat) {
+        int used = STORE_SIDE_COUNT * rh + (STORE_SIDE_COUNT - 1) * side_rgap;
+        sy = (side_h - used) / 2;
+        if (sy < 4) sy = 4;
+    }
     if (getenv("TGD_RAIL_PROBE"))
         fprintf(stderr, "[rail] store h=%d row_h=%d gap=4 visible=%d rows=%d\n",
                 side_h, rh, (side_h - 16 + 4) / (rh + 4),
@@ -1239,7 +1267,7 @@ void ui_build_store(App *app)
     int side_row_w = side_w - 8 - side_gutter;
     if (side_row_w < 64) side_row_w = side_w - 8;
     lv_obj_t *side_focus_row = NULL;
-    for (int i = 0; i < STORE_SIDE_VIEWS; i++, sy += rh + 4) {
+    for (int i = 0; i < STORE_SIDE_VIEWS; i++, sy += rh + side_rgap) {
         lv_obj_t *row = side_row(app, side_sc, 4, sy, side_row_w, rh, i,
                                  side_views[i]);
         if (app->store_on_sidebar && app->store_side_focus == i)
@@ -1297,14 +1325,21 @@ void ui_build_store(App *app)
     }
 
     if (app->store_settings) {
-        int py = top + head_h;
+        bool flat = ui_flat_mode();
+        int py = flat ? top + db + 14 : top + head_h;
         int ph = bottom - py;
         if (ph < 80) ph = 80;
         lv_obj_t *panel = ui_rect(app->ui.root, x, py, w, ph, 14, PAL.surface);
-        lv_obj_set_style_bg_opa(panel, 120, 0);
-        lv_obj_set_style_border_width(panel, 1, 0);
-        lv_obj_set_style_border_color(panel, lv_color_hex(PAL.border), 0);
-        lv_obj_set_style_border_opa(panel, 80, 0);
+        if (flat) {
+            /* Fill the whole content area like the Switch settings page. */
+            lv_obj_set_style_bg_opa(panel, 0, 0);
+            lv_obj_set_style_border_width(panel, 0, 0);
+        } else {
+            lv_obj_set_style_bg_opa(panel, 120, 0);
+            lv_obj_set_style_border_width(panel, 1, 0);
+            lv_obj_set_style_border_color(panel, lv_color_hex(PAL.border), 0);
+            lv_obj_set_style_border_opa(panel, 80, 0);
+        }
         lv_obj_set_scroll_dir(panel, LV_DIR_VER);
         ui_scrollbar_style(panel);
         lv_obj_add_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
@@ -1621,13 +1656,13 @@ void ui_build_store(App *app)
     if (app->store_settings) {
         if (app->store_dropdown_open)
             ui_footer_pill(app, "商店设置", 2,
-                           "A 选择", "", "", "B 关闭");
+                           "A 选择", "B 关闭", "", "");
         else
             ui_footer_pill(app, "商店设置", store_source_count(app) + 1,
-                           "A 选择", "", "", "B 返回");
+                           "A 选择", "B 返回", "", "");
     } else
         ui_footer_pill(app, "应用商店", app->store_filter_count,
-                       "A 打开", "", "X 搜索", "B 返回");
+                       "A 打开", "B 返回", "X 搜索", "");
 
     if (app->store_detail && app->store_detail_index >= 0 &&
         app->store_detail_index < app->store_filter_count) {
@@ -1980,12 +2015,18 @@ void input_store(App *app, InputAction action, const char *text)
             app_rebuild(app);
             return;
         }
-        /* 右栏为空时 B 返回左栏，避免只能停在一个空页面。 */
-        if (!app->store_on_sidebar && app->store_filter_count == 0) {
+        /* 右栏按 B 返回左栏；左栏再按 B 在无桌面侧栏的 flat 布局回主页。 */
+        if (!app->store_on_sidebar) {
             audio_play(SND_BACK);
             app->store_on_sidebar = true;
             app->store_side_focus = side_index_for_category(app->store_category);
             app_rebuild(app);
+            return;
+        }
+        if (theme_style()->layout_ui.no_sidebar_preview) {
+            audio_play(SND_BACK);
+            app_goto_screen(app, SCREEN_HOME);
+            return;
         }
         return;
     }

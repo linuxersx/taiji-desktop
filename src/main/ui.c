@@ -2,6 +2,7 @@
 #include "app.h"
 #include <unistd.h>
 #include "layout.h"
+#include "catalog.h"
 
 bool g_embedded_page = false;
 
@@ -159,6 +160,7 @@ static void glass_timer_cb(lv_timer_t *t)
 
 static void queue_glass(lv_obj_t *o, int w, int h, int radius, uint32_t color)
 {
+    if (ui_flat_mode()) return;
     if (!o || color == 0x000000u || radius <= 0 || w < 12 || h < 12 ||
         w > 1500 || h > 800) {
         return;
@@ -177,6 +179,7 @@ static void queue_glass(lv_obj_t *o, int w, int h, int radius, uint32_t color)
 
 void ui_glassify_pending(void)
 {
+    if (ui_flat_mode()) return;
     if (!g_pending_glass) return;
     int qn = 0;
     for (PendingGlass *q = g_pending_glass; q; q = q->next) qn++;
@@ -658,13 +661,22 @@ int ui_clip_viewport(int h, int pitch)
 void ui_scroll_into_view(lv_obj_t *obj, bool allow_anim)
 {
     if (!obj) return;
-    lv_obj_t *parent = lv_obj_get_parent(obj);
+    /* Walk up to the nearest scrollable ancestor.  Some pages (e.g. the game
+     * library) keep the focusable cover inside a clickable card, whose parent
+     * is the scrolling grid; LVGL's scroll_to_view only inspects the direct
+     * parent, so scrolling to the inner cover silently did nothing. */
+    lv_obj_t *target = obj;
+    lv_obj_t *parent = lv_obj_get_parent(target);
+    while (parent && !lv_obj_has_flag(parent, LV_OBJ_FLAG_SCROLLABLE)) {
+        target = parent;
+        parent = lv_obj_get_parent(parent);
+    }
     if (!parent) return;
     /* Resolve positions first: rows created in this build have not been laid
      * out yet, and scrolling with stale coordinates jumps the viewport. */
-    lv_obj_update_layout(obj);
+    lv_obj_update_layout(target);
     lv_area_t oa, pa;
-    lv_obj_get_coords(obj, &oa);
+    lv_obj_get_coords(target, &oa);
     lv_obj_get_coords(parent, &pa);
     if (oa.x1 >= pa.x1 && oa.x2 <= pa.x2 &&
         oa.y1 >= pa.y1 && oa.y2 <= pa.y2)
@@ -676,7 +688,7 @@ void ui_scroll_into_view(lv_obj_t *obj, bool allow_anim)
     /* Upload the complete overlay for a short window after the step, so a
      * partial damage rect can never show one stale row for a frame. */
     g_scroll_present_until = lv_tick_get() + 120;
-    lv_obj_scroll_to_view(obj, LV_ANIM_OFF);
+    lv_obj_scroll_to_view(target, LV_ANIM_OFF);
 }
 
 void ui_init(Ui *ui)
@@ -721,6 +733,13 @@ void ui_real_layout_size(int *w, int *h)
     if (h) *h = g_real_layout_h;
 }
 float ui_draw_scale(void) { return g_sx; }
+bool ui_flat_mode(void)
+{
+    const ThemeStyle *st = theme_style();
+    return st && (st->layout_ui.flat_ui ||
+                  (st->layout[0] && strcmp(st->layout, "game_desktop") != 0 &&
+                   st->layout_ui.page_flat));
+}
 int ui_scale_y(int v) { return syv(v); }
 int ui_text_width(const char *text, size_t len, const lv_font_t *font,
                   int32_t letter_space)
@@ -1718,19 +1737,23 @@ void ui_footer_pill(App *app, const char *title, int count,
      * strings and the connected family (or TAIJI_PAD_KIND override) decides
      * the glyph.  Applies to the embedded shared bar as well. */
     char ba[96], bb[96], bx[96], by[96];
-    a = footer_button_hint(app, a, ba, sizeof(ba));
-    b = footer_button_hint(app, b, bb, sizeof(bb));
-    x = footer_button_hint(app, x, bx, sizeof(bx));
-    y = footer_button_hint(app, y, by, sizeof(by));
-    /* tr() returns shared static buffers; copy each translated hint before
-     * translating the next one so the pointers stay independent. */
-    char t_a[128], t_b[128], t_x[128], t_y[128];
-    snprintf(t_a, sizeof(t_a), "%s", tr(a));
-    snprintf(t_b, sizeof(t_b), "%s", tr(b));
-    snprintf(t_x, sizeof(t_x), "%s", tr(x));
-    snprintf(t_y, sizeof(t_y), "%s", tr(y));
-    a = t_a; b = t_b; x = t_x; y = t_y;
-    if (g_embedded_page) {
+    if (!b || !*b) b = "B 返回";
+    /* Translate the semantic hint first, then substitute the connected
+     * controller's glyphs.  Doing it the other way round broke English
+     * translations for PlayStation symbols and Switch +/-.  tr() returns
+     * shared static buffers, so copy each translated hint before translating
+     * the next one. */
+    char sa[128], sb[128], sx[128], sy[128];
+    snprintf(sa, sizeof(sa), "%s", tr(a));
+    snprintf(sb, sizeof(sb), "%s", tr(b));
+    snprintf(sx, sizeof(sx), "%s", tr(x));
+    snprintf(sy, sizeof(sy), "%s", tr(y));
+    a = footer_button_hint(app, sa, ba, sizeof(ba));
+    b = footer_button_hint(app, sb, bb, sizeof(bb));
+    x = footer_button_hint(app, sx, bx, sizeof(bx));
+    y = footer_button_hint(app, sy, by, sizeof(by));
+    if (g_embedded_page ||
+        (ui_flat_mode() && app && app->screen == SCREEN_OVERVIEW)) {
         /* Remember what this page wants and let ui_build draw the bar at the
          * window bottom (same place as the home action bar). */
         snprintf(g_bar.title, sizeof(g_bar.title), "%s", title ? title : "");
@@ -1850,11 +1873,12 @@ void ui_embed_page(App *app, lv_obj_t *panel, void (*build)(App *app))
      * the one place that owns the gap. */
     /* One inset for every embedded page: panels must not hug the glass
      * border.  Physical pixels, Shared with the rails that snap themselves. */
-    g_embed_pad = embed_inset_for(pw, ph);
+    bool flat = ui_flat_mode();
+    g_embed_pad = flat ? 0 : embed_inset_for(pw, ph);
     int pad = g_embed_pad;
     /* Symmetric gutter: the top, bottom, left and right distance from the
      * glass border are all `pad`.  The child shadows draw into that gutter. */
-    int shadow_room = ui_clamp(pad, 10, 30);
+    int shadow_room = flat ? 0 : ui_clamp(pad, 10, 30);
     lv_obj_t *inner = lv_obj_create(panel);
     lv_obj_remove_style_all(inner);
     lv_obj_set_pos(inner, pad, pad);
@@ -1880,6 +1904,7 @@ void ui_embed_page(App *app, lv_obj_t *panel, void (*build)(App *app))
     g_embedded_page = true;
     ui_layout_update(app);
     g_layout_skip_fonts = false;
+    if (flat) app->layout.pad = 0;
     app->layout.top_y = 0;
     app->layout.top_h = 0;
     app->layout.content_y = 0;
@@ -1931,6 +1956,9 @@ void ui_embed_page(App *app, lv_obj_t *panel, void (*build)(App *app))
     int ecols = app->layout.app_cols;
     int epage = app->layout.app_page;
     int erows = app->layout.app_rows;
+    int gcols = app->layout.game_cols;
+    int gpage = app->layout.game_page;
+    int grows = app->layout.game_rows;
     app->backend.width = bw;
     app->backend.height = bh;
     ui_layout_update(app);     /* restore global draw scale */
@@ -1938,10 +1966,16 @@ void ui_embed_page(App *app, lv_obj_t *panel, void (*build)(App *app))
     app->layout.app_cols = ecols;
     app->layout.app_page = epage;
     app->layout.app_rows = erows;
+    app->layout.game_cols = gcols;
+    app->layout.game_page = gpage;
+    app->layout.game_rows = grows;
     app->ui.root = saved_root;
 }
 
-static void embed_games_all(App *a) { ui_build_games(a, "all"); }
+static void embed_games_current(App *a)
+{
+    ui_build_games(a, a && a->collection_id[0] ? a->collection_id : "all");
+}
 static void embed_games_fav(App *a) { ui_build_games(a, "favorites"); }
 static void embed_games_recent(App *a) { ui_build_games(a, "recent"); }
 
@@ -1957,6 +1991,14 @@ static void ui_draw_bottom_bar(App *app)
     UiLayout *L = &app->layout;
     int W = app->backend.width > 0 ? app->backend.width : ui_scale_x(L->w);
     int H = app->backend.height > 0 ? app->backend.height : ui_scale_y(L->h);
+    if (theme_style()->layout_ui.hide_bottom_bar) {
+        /* Layout pages have no bottom action bar; the page header
+         * carries the key hints instead. */
+        if (app->ui.flat_hint_label &&
+            lv_obj_is_valid(app->ui.flat_hint_label) && g_bar.hints[0])
+            lv_label_set_text(app->ui.flat_hint_label, g_bar.hints);
+        return;
+    }
     int x = ui_scale_x(L->pad);
     int w = ui_scale_x(L->w) - x * 2;
     int h = ui_clamp((int)((float)H * 0.080f), 40, 96);
@@ -2442,8 +2484,17 @@ void ui_build(App *app)
 
     switch (app->screen) {
         case SCREEN_GAMES: {
-            lv_obj_t *c = ui_page_frame(app, "游戏库");
-            ui_embed_page(app, c, embed_games_all);
+            const char *cid = app->collection_id[0] ? app->collection_id : "all";
+            const char *title = "全部游戏";
+            if (strcmp(cid, "all") != 0 && strcmp(cid, "favorites") != 0 &&
+                strcmp(cid, "recent") != 0) {
+                Platform *p = library_find_platform(&app->library, cid);
+                if (p && p->name && p->name[0]) title = p->name;
+                else if (p && p->id && p->id[0]) title = catalog_zh_name(p->id);
+                else if (app->collection_name[0]) title = app->collection_name;
+            }
+            lv_obj_t *c = ui_page_frame(app, title);
+            ui_embed_page(app, c, embed_games_current);
             break;
         }
         case SCREEN_FAVORITES: {
@@ -2462,8 +2513,13 @@ void ui_build(App *app)
             break;
         }
         case SCREEN_SETTINGS: {
-            lv_obj_t *c = ui_page_frame(app, "设置");
-            ui_embed_page(app, c, ui_build_settings);
+            const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+            if (plugin && plugin->settings_build) {
+                plugin->settings_build(app, app->ui.root);
+            } else {
+                lv_obj_t *c = ui_page_frame(app, "设置");
+                ui_embed_page(app, c, ui_build_settings);
+            }
             break;
         }
         case SCREEN_STORE: {
@@ -3092,6 +3148,10 @@ void ui_tick(App *app)
             last_status = lv_tick_get();
             ui_glass_status_tick(app);
         }
+    }
+    if (app && app->screen == SCREEN_HOME) {
+        const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+        if (plugin && plugin->update) plugin->update(app);
     }
     if (g_ui_app && app == g_ui_app) {
         /* A modal owns focus: never let the page behind it steal the ring.
@@ -3901,7 +3961,11 @@ void ui_draw_spinner_overlay(struct App *app, const char *title, const char *det
 void ui_footer_update(App *app, const char *title, int count)
 {
     if (!app) return;
-    if (app->ui.footer) ui_comp_bar_glow(app->ui.footer, title && title[0]);
+    if (app->ui.footer && !theme_style()->layout_ui.hide_bottom_bar)
+        ui_comp_bar_glow(app->ui.footer, title && title[0]);
+    if (theme_style()->layout_ui.hide_bottom_bar && app->ui.flat_hint_label &&
+        lv_obj_is_valid(app->ui.flat_hint_label) && g_bar.hints[0])
+        lv_label_set_text(app->ui.flat_hint_label, g_bar.hints);
     if (app->ui.footer_title_label) {
         lv_label_set_text(app->ui.footer_title_label, title ? title : "");
     }

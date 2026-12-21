@@ -326,4 +326,5 @@ const LayoutPlugin layout_game_desktop = {
     gd_at_top_edge,
     gd_resume,
     gd_destroy,
+    NULL,
 };

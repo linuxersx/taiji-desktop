@@ -181,6 +181,17 @@ char *expand_home(const char *path)
     return xstrdup(path);
 }
 
+bool util_is_image_path(const char *path)
+{
+    if (!path || !*path) return false;
+    const char *dot = strrchr(path, '.');
+    if (!dot || !dot[1]) return false;
+    dot++;
+    return str_ieq(dot, "png") || str_ieq(dot, "jpg") ||
+           str_ieq(dot, "jpeg") || str_ieq(dot, "webp") ||
+           str_ieq(dot, "bmp");
+}
+
 bool file_exists(const char *path)
 {
     struct stat st;

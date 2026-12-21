@@ -220,33 +220,44 @@ static lv_obj_t *build_category_nav(App *app, int x, int w, const char *label, b
     UiLayout *L = &app->layout;
     int navd = ui_min(L->app_cat_h, w) - 4;
     if (navd < 20) navd = 20;
+    (void)label;
+    bool flat = ui_flat_mode();
+    int nav_r = navd / 2;
     /* Live translucent circle: category chips can slide underneath it and
      * remain visible. */
     lv_obj_t *nav = ui_rect(app->ui.root, x + (w - navd) / 2,
-                            L->app_cat_y + 2, navd, navd, navd / 2,
-                            PAL.surface);
-    /* Floating glass disc: keep a translucent fill and a stronger shadow so
-     * it separates from the long category bar underneath. */
-    lv_obj_set_style_bg_opa(nav, 115, 0);
-    lv_obj_set_style_border_width(nav, 1, 0);
-    lv_obj_set_style_border_color(nav, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(nav, 150, 0);
-    lv_obj_set_style_shadow_width(nav, 8, 0);
-    lv_obj_set_style_shadow_offset_y(nav, 2, 0);
-    lv_obj_set_style_shadow_color(nav, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_shadow_opa(nav, 28, 0);
-    lv_obj_set_style_shadow_spread(nav, 0, 0);
-    /* This is a hand-built floating disc, not another flat deferred-glass
-     * rectangle; keep its fill/shadow intact. */
-    lv_obj_add_flag(nav, LV_OBJ_FLAG_USER_1);
+                            L->app_cat_y + 2, navd, navd, nav_r,
+                            flat ? PAL.card : PAL.surface);
+    if (flat) {
+        /* Same circular card style as the bottom dock categories on home. */
+        lv_obj_set_style_bg_opa(nav, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(nav, 0, 0);
+        lv_obj_set_style_shadow_width(nav, ui_scale_y(8), 0);
+        lv_obj_set_style_shadow_offset_y(nav, ui_scale_y(4), 0);
+        lv_obj_set_style_shadow_color(nav, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_shadow_opa(nav, 70, 0);
+    } else {
+        /* Floating glass disc: keep a translucent fill and a stronger shadow so
+         * it separates from the long category bar underneath. */
+        lv_obj_set_style_bg_opa(nav, 115, 0);
+        lv_obj_set_style_border_width(nav, 1, 0);
+        lv_obj_set_style_border_color(nav, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_set_style_border_opa(nav, 150, 0);
+        lv_obj_set_style_shadow_width(nav, 8, 0);
+        lv_obj_set_style_shadow_offset_y(nav, 2, 0);
+        lv_obj_set_style_shadow_color(nav, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_shadow_opa(nav, 28, 0);
+        lv_obj_set_style_shadow_spread(nav, 0, 0);
+        /* This is a hand-built floating disc, not another flat deferred-glass
+         * rectangle; keep its fill/shadow intact. */
+        lv_obj_add_flag(nav, LV_OBJ_FLAG_USER_1);
+    }
     if (right) app->ui.app_nav_right = nav;
     else app->ui.app_nav_left = nav;
-    char hint[32];
-    if (right) snprintf(hint, sizeof(hint), "%s " LV_SYMBOL_RIGHT, label);
-    else snprintf(hint, sizeof(hint), LV_SYMBOL_LEFT " %s", label);
-    int nav_lh = ui_text_height(FONT_SM);
+    lv_font_t *nav_font = flat ? FONT_MD : FONT_SM;
+    int nav_lh = ui_text_height(nav_font);
     ui_label_center(nav, right ? LV_SYMBOL_RIGHT : LV_SYMBOL_LEFT,
-                    FONT_SM, PAL.accent, 0, (navd - nav_lh) / 2,
+                    nav_font, PAL.accent, 0, (navd - nav_lh) / 2,
                     navd, nav_lh);
     lv_obj_add_flag(nav, LV_OBJ_FLAG_CLICKABLE);
     AppCatNavCtx *ctx = xmalloc(sizeof(*ctx));
@@ -943,6 +954,11 @@ static void app_edit_publish(App *app)
     used += (size_t)snprintf(msg + used, 8192 - used,
                              "show\x1f应用设置\x1f%d\x1f%d\x1f%d",
                              app->app_edit_row, w, h);
+    const LayoutUiStyle *lui = &theme_style()->layout_ui;
+    if (lui->dialog_flat && used < 8000)
+        used += (size_t)snprintf(msg + used, 8192 - used,
+                                 "\x1f@flat\x1e%d,%d,1",
+                                 lui->dialog_alpha, lui->dialog_row_alpha);
     for (int i = 0; i < 12 && used < 8000; i++) {
         used += (size_t)snprintf(msg + used, 8192 - used,
                                  "\x1f%s\x1e%s", labels[i], values[i]);

@@ -98,6 +98,7 @@ static lv_obj_t *g_zoom_card;
 static lv_obj_t *g_zoom_curtain;
 static lv_obj_t *g_hold_curtain;
 static bool g_zoom_started;
+static int64_t g_last_shrink_ms;
 static uint32_t g_zoom_start_ms;
 /* Kept so the transition can be rebuilt if the compositor resized Taiji
  * between building the overview and revealing it (output scale change). */
@@ -213,6 +214,10 @@ static const char *zoom_image_path(App *app, int focus)
         const char *rt = getenv("XDG_RUNTIME_DIR");
         static char full[1024];
         if (rt && *rt) {
+            /* Prefer the 960x540 preview: uploading/decode cost is 4x lower
+             * than the 1080p frame and the 320 ms shrink stays smooth. */
+            snprintf(full, sizeof(full), "%s/taiji/thumbs/taiji.png", rt);
+            if (file_exists(full)) return full;
             snprintf(full, sizeof(full), "%s/taiji/thumbs/taiji-full.png", rt);
             if (file_exists(full)) return full;
         }
@@ -284,7 +289,9 @@ static void pzoom_done(lv_anim_t *a)
         g_pzoom.active = false;
         g_pzoom.mode = 0;
         g_zoom_presenter = false;
-        g_zoom_started = false;
+        /* Keep g_zoom_started set: a late helper overview_play must not
+         * launch the fallback LVGL shrink a second time. */
+        g_zoom_started = true;
         if (overview_card_known(card)) ui_report_focus_widget(card);
         if (app) app->backend.needs_present = true;
         return;
@@ -312,6 +319,22 @@ static void pzoom_start_shrink(App *app)
     if (!app || !g_pzoom.active || g_pzoom.mode != 1 || g_pzoom.started)
         return;
     if (!present_zoom_supported()) return;
+    int64_t shrink_now = lv_tick_get();
+    if (g_last_shrink_ms && shrink_now - g_last_shrink_ms < 900) {
+        /* A rebuild (scale change / second trigger) while the shrink already
+         * ran must not replay the animation. */
+        g_pzoom.active = false;
+        g_pzoom.mode = 0;
+        g_pzoom.started = true;
+        g_zoom_started = true;
+        g_zoom_presenter = false;
+        present_zoom_set_quad(0, 0, 0, 0, 0, 0, false);
+        present_zoom_clear();
+        if (overview_card_known(g_pzoom.card)) ui_report_focus_widget(g_pzoom.card);
+        if (app) app->backend.needs_present = true;
+        return;
+    }
+    g_last_shrink_ms = shrink_now;
     int screen_w = lv_obj_get_width(lv_screen_active());
     int screen_h = lv_obj_get_height(lv_screen_active());
     int x = 0, y = 0, w = 0, h = 0, r = 0;
@@ -646,15 +669,22 @@ static lv_obj_t *zoom_overlay_create(const char *thumb, int w, int h,
 
 static void overview_zoom_begin(App *app)
 {
+    if (g_zoom_started) return;
     if (g_zoom_presenter) {
         pzoom_start_shrink(app);
         return;
     }
-    if (g_zoom_started) return;
     if (g_zoom_overlay) {
         ZoomRect *z = lv_obj_get_user_data(g_zoom_overlay);
         lv_obj_t *card = g_zoom_card;
         if (!z || !card) return;
+        if (g_last_shrink_ms && lv_tick_get() - g_last_shrink_ms < 1500) {
+            g_zoom_started = true;
+            g_zoom_overlay = NULL;
+            if (lv_obj_is_valid((lv_obj_t *)z->img)) lv_obj_del((lv_obj_t *)z->img);
+            return;
+        }
+        g_last_shrink_ms = lv_tick_get();
         g_zoom_started = true;
         g_zoom_start_ms = lv_tick_get();
         if (!g_zoom_curtain) {
@@ -854,6 +884,13 @@ void ui_overview_play_zoom(App *app)
         g_zoom_started = true;
         return;
     }
+    /* play the shrink exactly once: ignore a late helper overview_play that
+     * races the in-app long-press trigger */
+    if (g_zoom_started) return;
+    if (g_last_shrink_ms && lv_tick_get() - g_last_shrink_ms < 1500) {
+        g_zoom_started = true;
+        return;
+    }
     if (g_zoom_presenter && g_pzoom.active && g_pzoom.mode == 1) {
         pzoom_start_shrink(app);
         return;
@@ -1014,6 +1051,13 @@ static void overview_drop_transients(void)
     g_zoom_overlay = NULL;
 }
 
+static bool overview_switch_flat(void)
+{
+    const ThemeStyle *ts = theme_style();
+    return ts && (ts->layout_ui.page_flat || ts->layout_ui.flat_ui) &&
+           strcmp(ts->layout_ui.home_engine, "switch") == 0;
+}
+
 void ui_build_overview(App *app)
 {
     /* The screen clean in ui_build() removed any previous overlay. */
@@ -1023,6 +1067,7 @@ void ui_build_overview(App *app)
     g_zoom_thumb[0] = '\0';
     g_zoom_app = app;
     UiLayout *L = &app->layout;
+    bool switch_flat = overview_switch_flat();
     lv_obj_t *reused_stage = NULL;
     if (g_focus_only) {
         /* A page change only rebuilds the cards inside the existing stage:
@@ -1040,7 +1085,7 @@ void ui_build_overview(App *app)
         if (g_overview_counter && lv_obj_is_valid(g_overview_counter))
             lv_obj_del(g_overview_counter);
         g_overview_counter = NULL;
-    } else {
+    } else if (!switch_flat) {
         ui_screen_background(app, NULL, PAL.accent);
     }
     g_overview_stage = NULL;
@@ -1106,9 +1151,9 @@ void ui_build_overview(App *app)
          * top/bottom bars readable; a fully opaque stage turned the overview
          * into a black screen and hid the desktop identity. */
         lv_obj_set_style_bg_color(stage, lv_color_hex(PAL.bg), 0);
-        /* Light scrim only: keep the theme wallpaper clearly visible instead
-         * of washing it out with an almost opaque sheet. */
-        lv_obj_set_style_bg_opa(stage, PAL.is_light ? 72 : 84, 0);
+        /* Switch overview uses the flat solid home background directly. */
+        lv_obj_set_style_bg_opa(stage, switch_flat ? 0
+                               : (PAL.is_light ? 72 : 84), 0);
         /* Tapping empty space acts like Android's back gesture. */
         lv_obj_add_flag(stage, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(stage, overview_background_clicked, LV_EVENT_CLICKED, app);
@@ -1119,12 +1164,37 @@ void ui_build_overview(App *app)
     }
     g_overview_stage = stage;
     app->ui.overview_stage = stage;
+    /* Flat layouts draw their page title/hints on the root before the stage;
+     * keep the dim scrim + cards behind that header chrome. */
+    {
+        const LayoutUiStyle *lui = &theme_style()->layout_ui;
+        if (lui->page_flat || lui->flat_ui)
+            lv_obj_move_to_index(stage, 0);
+    }
 
     int content_w = L->w - L->pad * 2;
+    int area_top = L->content_y;
+    int area_bottom = L->content_y + L->content_h;
+    int sw_dock_h = 0;
+    if (switch_flat) {
+        /* Cards sit in the middle of the screen where the home cover row
+         * lives, between the top hints bar and the bottom category dock. */
+        float u = (float)L->h / 1080.0f;
+        int top_h = (int)lroundf((float)(theme_style()->layout_ui.page_top_h > 0
+                                             ? theme_style()->layout_ui.page_top_h
+                                             : 112) * u);
+        int circle = theme_style()->layout_ui.home_dock_circle > 60
+                         ? theme_style()->layout_ui.home_dock_circle : 126;
+        sw_dock_h = (int)lroundf((float)(circle + 28) * u);
+        area_top = top_h + (int)lroundf(12.0f * u);
+        area_bottom = L->h - sw_dock_h - (int)lroundf(12.0f * u);
+        if (area_bottom < area_top + 120) area_bottom = area_top + 120;
+    }
+    int area_h = area_bottom - area_top;
     /* Fixed task-card size, independent of how many tasks exist.  Use the
      * same geometry as the old enlarged (focused) card so adding or removing
      * a task never makes the cards shrink or grow. */
-    int card_h = L->content_h * 72 / 100;
+    int card_h = area_h * (switch_flat ? 70 : 72) / 100;
     int card_w = card_h * 16 / 9;
     int max_w = content_w * 58 / 100;
     if (card_w > max_w) {
@@ -1136,7 +1206,9 @@ void ui_build_overview(App *app)
         card_h = 68;
     }
     int gap = ui_clamp(card_w * 8 / 100, 8, 26);
-    int center_y = L->content_y + (L->content_h - card_h) / 2;
+    int center_y = switch_flat
+                       ? area_top + (area_h - card_h) / 2
+                       : L->content_y + (L->content_h - card_h) / 2;
     int radius = ui_clamp(ui_min(card_w, card_h) * 6 / 100, 10, 22);
     g_overview_radius = radius;
     int row_w = total * card_w + (total - 1) * gap;
@@ -1178,8 +1250,9 @@ void ui_build_overview(App *app)
 
     char count_buf[32];
     snprintf(count_buf, sizeof(count_buf), "%d / %d", focus + 1, total);
+    int indicator_y = switch_flat ? (L->h - sw_dock_h - 32) : (L->footer_y - 24);
     lv_obj_t *indicator = ui_label(app->ui.root, count_buf, FONT_XS, PAL.text2,
-                                   L->w - L->pad - 80, L->footer_y - 24, 80, 20);
+                                   L->w - L->pad - 80, indicator_y, 80, 20);
     lv_obj_set_style_text_align(indicator, LV_TEXT_ALIGN_RIGHT, 0);
     g_overview_counter = indicator;
 
@@ -1283,7 +1356,23 @@ void ui_build_overview(App *app)
         const char *zpath = zoom_image_path(app, focus);
         lv_obj_set_style_opa(stage, 255, 0);
         bool started_presenter = false;
-        if (present_zoom_supported() && zpath && file_exists(zpath)) {
+        if (present_zoom_supported() && !app->overview_zoom_pending && main_card) {
+            int sw = lv_obj_get_width(lv_screen_active());
+            int sh = lv_obj_get_height(lv_screen_active());
+            if (sw > 0 && sh > 0 && present_zoom_capture_overlay()) {
+                g_zoom_presenter = true;
+                g_pzoom.app = app;
+                g_pzoom.card = main_card;
+                g_pzoom.mode = 1;
+                g_pzoom.index = focus;
+                g_pzoom.active = true;
+                g_pzoom.started = false;
+                present_zoom_set_quad(0, 0, (float)sw, (float)sh,
+                                      0.0f, 1.0f, true);
+                started_presenter = true;
+            }
+        }
+        if (!started_presenter && present_zoom_supported() && zpath && file_exists(zpath)) {
             int iw = 0, ih = 0;
             uint8_t *px = zoom_decode_png(zpath, &iw, &ih);
             int sw = lv_obj_get_width(lv_screen_active());
@@ -1398,6 +1487,7 @@ void ui_overview_cleanup(void)
     g_overview_stage = NULL;
     g_zoom_card = NULL;
     g_zoom_started = false;
+    g_last_shrink_ms = 0;
 }
 
 void ui_build_overview_focus(struct App *app)

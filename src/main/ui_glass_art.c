@@ -426,6 +426,32 @@ static void icon_draw(Mask *m, int id, float k)
             mask_fill_poly(m, bolt, 6);
             break;
         }
+        case ICON_CLOCK: {
+            mask_ring(m, K(12.0f), K(12.0f), K(8.1f), w);
+            mask_line(m, K(12.0f), K(12.0f), K(12.0f), K(7.0f), w);
+            mask_line(m, K(12.0f), K(12.0f), K(16.1f), K(14.3f), w);
+            break;
+        }
+        case ICON_GAMEPAD: {
+            /* Rounded controller body with a d-pad and two face buttons. */
+            mask_roundrect(m, K(2.6f), K(7.0f), K(18.8f), K(11.0f), K(4.4f), w);
+            mask_line(m, K(7.0f), K(10.4f), K(7.0f), K(14.6f), w * 0.95f);
+            mask_line(m, K(4.9f), K(12.5f), K(9.1f), K(12.5f), w * 0.95f);
+            mask_disc(m, K(15.8f), K(11.0f), K(1.25f));
+            mask_disc(m, K(18.0f), K(13.4f), K(1.25f));
+            break;
+        }
+        case ICON_GRID: {
+            /* 3x3 app-grid tiles, matching the iiSU dock glyph. */
+            for (int gy = 0; gy < 3; ++gy) {
+                for (int gx = 0; gx < 3; ++gx) {
+                    mask_fill_roundrect(m, K(4.4f + (float)gx * 5.4f),
+                                        K(4.4f + (float)gy * 5.4f),
+                                        K(3.8f), K(3.8f), K(1.0f));
+                }
+            }
+            break;
+        }
         default: break;
     }
 #undef K

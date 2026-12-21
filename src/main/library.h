@@ -32,6 +32,8 @@ Platform *library_find_platform(Library *lib, const char *id);
 GameList library_query(Library *lib, const char *platform_id, SortMode sort,
                        FilterMode filter, const char *query);
 void game_list_free(GameList *list);
+/* Stable-partition pinned ("固定到首页") games to the front. */
+void game_list_fixed_first(GameList *list);
 
 void library_note_play(Library *lib, Game *game, int64_t seconds);
 void library_toggle_favorite(Library *lib, Game *game);

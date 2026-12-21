@@ -230,9 +230,17 @@ static void build_card(App *app, lv_obj_t *parent, GameList *list, int idx,
     lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
 
-    int ix = (cell_w - img) / 2;
+    /* Keep the cover's original aspect ratio (width / height) instead of
+     * forcing every cover into a square. */
+    float ar = g->cover_aspect > 0.01f ? g->cover_aspect : 1.0f;
+    if (ar < 0.55f) ar = 0.55f;
+    if (ar > 1.85f) ar = 1.85f;
+    int cover_w = (int)lroundf((float)img * ar);
+    if (cover_w > cell_w - 4) cover_w = cell_w - 4;
+    if (cover_w < 24) cover_w = 24;
+    int ix = (cell_w - cover_w) / 2;
     int cr = glass_radius();
-    lv_obj_t *wrap = ui_rect(card, ix, 0, img, img, cr, PAL.surface);
+    lv_obj_t *wrap = ui_rect(card, ix, 0, cover_w, img, cr, PAL.surface);
     lv_obj_set_style_bg_opa(wrap, PAL.is_light ? 165 : 110, 0);
     /* Covers are their own frame; a themed blue-gray hairline read as a
      * stray blue border around every game tile. */
@@ -243,7 +251,7 @@ static void build_card(App *app, lv_obj_t *parent, GameList *list, int idx,
     lv_obj_set_style_shadow_spread(wrap, 0, 0);
     lv_obj_set_style_clip_corner(wrap, true, 0);
     if (game_cover_path(g) && g->cover_path && file_exists(g->cover_path)) {
-        lv_obj_t *im = ui_image(wrap, game_cover_path(g), 0, 0, img, img, 14, false);
+        lv_obj_t *im = ui_image(wrap, game_cover_path(g), 0, 0, cover_w, img, 14, false);
         lv_obj_set_style_bg_opa(im, LV_OPA_TRANSP, 0);
     } else {
         char glyph[8] = {0};
@@ -298,6 +306,61 @@ static void build_card(App *app, lv_obj_t *parent, GameList *list, int idx,
     lv_obj_add_event_cb(card, game_released, LV_EVENT_RELEASED, ctx);
     lv_obj_add_event_cb(card, game_clicked, LV_EVENT_CLICKED, ctx);
     lv_obj_add_event_cb(card, game_ctx_free, LV_EVENT_DELETE, ctx);
+}
+
+/* Flat Switch-style library header: the page frame already shows the
+ * collection/platform title, so keep only a compact count line and the
+ * filter/sort/search pills, and start the grid right below them. */
+static void build_header_flat(App *app, const char *collection_id, int count)
+{
+    (void)collection_id;
+    UiLayout *L = &app->layout;
+    bool compact = L->w < 520;
+    int cw = ui_clamp(L->w * 75 / 1000, 44, 100);
+    int cgap = ui_clamp(L->w * 8 / 1000, 4, 8);
+    int chips_total = compact ? cw : cw * 3 + cgap * 2;
+    int chips_h = ui_clamp(L->header_h * 50 / 100, 28, 38);
+    int chips_y = L->content_y;
+    int chips_x = L->w - chips_total;
+    int sub_line = ui_unscale_y(lv_font_get_line_height(FONT_XS));
+    int sub_w = chips_x - 16;
+    if (sub_w < 80) sub_w = 80;
+    char sub[256];
+    snprintf(sub, sizeof(sub), "%d 个游戏  /  %s  /  %s", count,
+             g_sort_names[app->sort_mode % 4], g_filter_names[app->filter_mode % 4]);
+    ui_label(app->ui.root, sub, FONT_XS, PAL.text2, 0,
+             chips_y + (chips_h - sub_line) / 2, sub_w, sub_line + 2);
+    int gap = ui_clamp(L->w * 10 / 1000, 4, 12);
+    L->game_grid_y = chips_y + chips_h + gap;
+    L->game_grid_h = L->footer_y - L->game_grid_y - gap;
+    if (L->game_grid_h < 60) L->game_grid_h = 60;
+    if (L->panel_w > 0) {
+        L->panel_y = L->game_grid_y;
+        L->panel_h = L->footer_y - L->panel_y - 24;
+        if (L->panel_h < 80) L->panel_h = 80;
+    }
+
+    const char *chips[3] = {"筛选", "排序", "搜索"};
+    void (*cbs[3])(lv_event_t *) = {filter_clicked, sort_clicked, search_clicked};
+    for (int i = 0; i < 3; i++) {
+        if (compact && i != 2) continue;
+        int chip_x = compact ? chips_x : chips_x + i * (cw + cgap);
+        lv_obj_t *chip = ui_comp_pill(app->ui.root, chip_x, chips_y, cw, chips_h);
+        lv_obj_set_style_bg_opa(chip, 150, 0);
+        lv_obj_add_flag(chip, LV_OBJ_FLAG_CLICKABLE);
+        char label[64];
+        if (i == 0) snprintf(label, sizeof(label), "%s", g_filter_names[app->filter_mode % 4]);
+        else if (i == 1) snprintf(label, sizeof(label), "%s", g_sort_names[app->sort_mode % 4]);
+        else snprintf(label, sizeof(label), "%s", chips[i]);
+        int chip_text_h = ui_text_height(FONT_XS);
+        ui_label_center(chip, label, FONT_XS,
+                        i == 0 ? PAL.accent2 : PAL.text2,
+                        0, (chips_h - chip_text_h) / 2, cw, chip_text_h);
+        lv_obj_add_event_cb(chip, cbs[i], LV_EVENT_CLICKED, app);
+    }
+    app->ui.game_header_logo = NULL;
+    app->ui.game_header_title = NULL;
+    app->ui.game_header_count = NULL;
 }
 
 static void build_header(App *app, const char *collection_id, int count)
@@ -558,7 +621,12 @@ void ui_build_games(App *app, const char *collection_id)
         accent);
 
     bool fav_page = strcmp(cid, "favorites") == 0;
-    if (!fav_page) build_header(app, cid, list.count);
+    if (!fav_page) {
+        if (theme_style()->layout_ui.compact_game_header)
+            build_header_flat(app, cid, list.count);
+        else
+            build_header(app, cid, list.count);
+    }
     if (list.count > 0 && !fav_page) build_cover_panel(app);
 
     UiLayout *L = &app->layout;
@@ -574,12 +642,16 @@ void ui_build_games(App *app, const char *collection_id)
         L->game_grid_h = L->footer_y - L->game_grid_y - gap0;
         fav_sizing_h = L->game_grid_h;
         if (app->config.app_favorites[0])
-            L->game_grid_h = (L->game_grid_h * 55) / 100;
+            L->game_grid_h = (L->game_grid_h * 60) / 100;
         if (L->game_grid_h < 60) L->game_grid_h = 60;
-        /* The favourites sheet uses the full width: games, then apps. */
+        /* Favourites prioritise larger game covers: fewer columns so each
+         * cover stays close to its original aspect ratio and readable. */
         L->game_grid_w = L->w;
-        int fmin = L->w < 600 ? 64 : L->w < 900 ? 78 : L->w < 1400 ? 110 : 140;
-        int fcols = ui_clamp(L->game_grid_w / (fmin + gap0), 2, 8);
+        int grid_gutter0 = ui_clamp((int)((float)L->game_grid_w * 0.020f), 16, 32);
+        int content_w0 = L->game_grid_w - grid_gutter0;
+        if (content_w0 < 80) content_w0 = L->game_grid_w;
+        int fav_min_w = ui_clamp((int)((float)L->w * 0.20f), 120, 320);
+        int fcols = ui_clamp(content_w0 / (fav_min_w + gap0), 2, 6);
         if (app->grid_columns >= 2 && app->grid_columns <= 8)
             fcols = app->grid_columns;
         L->game_cols = fcols;
@@ -592,9 +664,9 @@ void ui_build_games(App *app, const char *collection_id)
     int grid_content_w = L->game_grid_w - grid_gutter;
     if (grid_content_w < 80) grid_content_w = L->game_grid_w;
     if (fav_page) {
-        int fmin2 = L->w < 600 ? 64 : L->w < 900 ? 78 : L->w < 1400 ? 110 : 140;
-        int gap0b = ui_clamp(L->w * 10 / 1000, 4, 12);
-        int fcols2 = ui_clamp(grid_content_w / (fmin2 + gap0b), 2, 8);
+        L->game_grid_w = L->w;
+        int fav_min_w2 = ui_clamp((int)((float)L->w * 0.20f), 120, 320);
+        int fcols2 = ui_clamp(grid_content_w / (fav_min_w2 + gap), 2, 6);
         if (app->grid_columns >= 2 && app->grid_columns <= 8)
             fcols2 = app->grid_columns;
         if (fcols2 != cols) {
@@ -605,10 +677,18 @@ void ui_build_games(App *app, const char *collection_id)
     int cell_w = (grid_content_w - gap * (cols - 1)) / cols;
     /* Card size is the standard-tier size: it is not recomputed from the
      * item count.  The viewport below clips the last row. */
-    int img = ui_min(cell_w - 6,
+    int img;
+    if (fav_page) {
+        int avail_h = L->game_grid_h - L->game_title_h - gap;
+        if (avail_h < 80) avail_h = 80;
+        img = ui_min(cell_w - 6, avail_h);
+        if (img < 80) img = 80;
+    } else {
+        img = ui_min(cell_w - 6,
                      ((fav_sizing_h > 0 ? fav_sizing_h : L->game_grid_h) -
                       rows * L->game_title_h - (rows - 1) * gap) / rows);
-    if (img < 28) img = 28;
+        if (img < 28) img = 28;
+    }
     int row_h = img + L->game_title_h + gap;
     /* All items are children of the scroller; the viewport ends inside the
      * next card row so a partial cover hints at more content. */
@@ -699,9 +779,18 @@ void ui_build_games(App *app, const char *collection_id)
         }
     }
 
-    ui_footer_pill(app, app->collection_name, list.count,
-                    list.count == 0 ? "A 添加目录" : "A 开始",
-                    "B 返回", "X 详情", "Y 收藏");
+    if (theme_style()->layout_ui.game_x_menu ||
+        theme_style()->layout_ui.game_y_search) {
+        ui_footer_pill(app, app->collection_name, list.count,
+                       list.count == 0 ? "A 添加目录" : "A 开始",
+                       "B 返回",
+                       theme_style()->layout_ui.game_x_menu ? "X 选项" : "X 详情",
+                       theme_style()->layout_ui.game_y_search ? "Y 搜索" : "Y 收藏");
+    } else {
+        ui_footer_pill(app, app->collection_name, list.count,
+                       list.count == 0 ? "A 添加目录" : "A 开始",
+                       "B 返回", "X 详情", "Y 收藏");
+    }
     app->ui.game_page_label = NULL;
 
     if (strcmp(cid, "favorites") == 0) {

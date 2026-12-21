@@ -901,6 +901,7 @@ bool library_scan(Library *lib, const Config *cfg, ScanProgressCb cb, void *ud)
             if (strcmp(fresh.games[i].rom_path, lib->games[j].rom_path) == 0) {
                 fresh.games[i].favorite = lib->games[j].favorite;
                 fresh.games[i].fixed = lib->games[j].fixed;
+                fresh.games[i].icon_size = lib->games[j].icon_size;
                 if (fresh.games[i].cover_aspect <= 0.0f &&
                     lib->games[j].cover_aspect > 0.0f)
                     fresh.games[i].cover_aspect = lib->games[j].cover_aspect;
@@ -988,6 +989,21 @@ void game_list_free(GameList *list)
     list->count = 0;
 }
 
+void game_list_fixed_first(GameList *list)
+{
+    if (!list || !list->items || list->count < 2) return;
+    int write = 0;
+    for (int i = 0; i < list->count; i++) {
+        if (list->items[i] && list->items[i]->fixed) {
+            Game *g = list->items[i];
+            for (int j = i; j > write; j--)
+                list->items[j] = list->items[j - 1];
+            list->items[write] = g;
+            write++;
+        }
+    }
+}
+
 void library_note_play(Library *lib, Game *game, int64_t seconds)
 {
     if (!game) return;
@@ -1066,7 +1082,7 @@ static sqlite3 *db_open(void)
         " description TEXT, developer TEXT, publisher TEXT, genre TEXT,"
         " release_date TEXT, command TEXT, players INTEGER, favorite INTEGER,"
         " fixed INTEGER, hidden INTEGER, last_played INTEGER, play_count INTEGER,"
-        " play_seconds INTEGER, cover_aspect REAL);"
+        " play_seconds INTEGER, cover_aspect REAL, icon_size INTEGER DEFAULT 0);"
         "CREATE INDEX IF NOT EXISTS idx_games_platform ON games(platform_id);"
         "CREATE INDEX IF NOT EXISTS idx_games_sort ON games(sort_name);"
         "CREATE INDEX IF NOT EXISTS idx_games_rom ON games(rom_path);"
@@ -1076,6 +1092,10 @@ static sqlite3 *db_open(void)
         " PRIMARY KEY (norm, platform));"
         "CREATE INDEX IF NOT EXISTS idx_media_path ON media_assets(path);";
     sqlite3_exec(db, schema, NULL, NULL, NULL);
+    /* Older databases lack the iiSU tile-size column; the duplicate-column
+     * error on current databases is harmless and ignored. */
+    sqlite3_exec(db, "ALTER TABLE games ADD COLUMN icon_size INTEGER DEFAULT 0;",
+                 NULL, NULL, NULL);
     return db;
 }
 
@@ -1120,7 +1140,7 @@ static bool library_save_db(const Library *lib)
             "INSERT INTO games(id,platform_id,name,sort_name,rom_path,cover_path,"
             "thumb_path,logo_path,description,developer,publisher,genre,release_date,"
             "command,players,favorite,fixed,hidden,last_played,play_count,play_seconds,"
-            "cover_aspect) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);",
+            "cover_aspect,icon_size) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);",
             -1, &st, NULL) == SQLITE_OK) {
         for (int i = 0; i < lib->game_count; i++) {
             const Game *g = &lib->games[i];
@@ -1148,6 +1168,7 @@ static bool library_save_db(const Library *lib)
             sqlite3_bind_int(st, 20, g->play_count);
             sqlite3_bind_int64(st, 21, g->play_seconds);
             sqlite3_bind_double(st, 22, g->cover_aspect);
+            sqlite3_bind_int(st, 23, g->icon_size);
             if (sqlite3_step(st) != SQLITE_DONE) { ok = false; break; }
         }
         sqlite3_finalize(st);
@@ -1200,7 +1221,7 @@ static bool library_load_db(Library *lib)
             "SELECT id,platform_id,name,sort_name,rom_path,cover_path,thumb_path,"
             "logo_path,description,developer,publisher,genre,release_date,command,"
             "players,favorite,fixed,hidden,last_played,play_count,play_seconds,"
-            "cover_aspect FROM games ORDER BY rowid;", -1, &st, NULL) == SQLITE_OK) {
+            "cover_aspect,icon_size FROM games ORDER BY rowid;", -1, &st, NULL) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             Game *g = game_add(&fresh);
             g->id = xstrdup(col_text(st, 0));
@@ -1228,6 +1249,8 @@ static bool library_load_db(Library *lib)
             g->play_count = sqlite3_column_int(st, 19);
             g->play_seconds = sqlite3_column_int64(st, 20);
             g->cover_aspect = (float)sqlite3_column_double(st, 21);
+            g->icon_size = sqlite3_column_int(st, 22);
+            if (g->icon_size < 0 || g->icon_size > 3) g->icon_size = 0;
         }
         sqlite3_finalize(st);
     }
@@ -1299,6 +1322,7 @@ static bool library_load_tsv(Library *lib)
                 g->players = atoi(v[13]);
                 g->favorite = atoi(v[14]) != 0;
                 g->fixed = fixed;
+                g->icon_size = 0;
                 g->cover_aspect = 0.0f;
                 g->hidden = atoi(v[15]) != 0;
                 g->last_played = atoll(v[16]);
@@ -1423,7 +1447,7 @@ void library_save_game(const Game *g)
     if (sqlite3_prepare_v2(db,
             "UPDATE games SET favorite=?,fixed=?,hidden=?,last_played=?,"
             "play_count=?,play_seconds=?,command=?,cover_aspect=?,"
-            "thumb_path=?,cover_path=? WHERE rom_path=?;",
+            "thumb_path=?,cover_path=?,icon_size=? WHERE rom_path=?;",
             -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int(st, 1, g->favorite ? 1 : 0);
         sqlite3_bind_int(st, 2, g->fixed ? 1 : 0);
@@ -1435,7 +1459,8 @@ void library_save_game(const Game *g)
         sqlite3_bind_double(st, 8, g->cover_aspect);
         bind_text(st, 9, g->thumb_path);
         bind_text(st, 10, g->cover_path);
-        bind_text(st, 11, g->rom_path);
+        sqlite3_bind_int(st, 11, g->icon_size);
+        bind_text(st, 12, g->rom_path);
         sqlite3_step(st);
         sqlite3_finalize(st);
     }

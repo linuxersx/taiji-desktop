@@ -48,6 +48,9 @@ uniform vec4 u_focus;
 uniform float u_focus_on;
 uniform float u_phase;
 uniform float u_focus_r;
+uniform vec3 u_focus_c1;
+uniform vec3 u_focus_c2;
+uniform float u_focus_rainbow;
 out vec4 o_color;
 
 vec3 hsv2rgb(vec3 c)
@@ -85,8 +88,15 @@ void main()
         float band = cov * 0.25;
         if (band > 0.001) {
             float ang = atan(p.y - ctr.y, p.x - ctr.x);
-            float hue = fract(ang / 6.2831853 + u_phase);
-            c = mix(c, hsv2rgb(vec3(hue, 0.9, 1.0)), band * 0.97);
+            vec3 ring_col;
+            if (u_focus_rainbow > 0.5) {
+                float hue = fract(ang / 6.2831853 + u_phase);
+                ring_col = hsv2rgb(vec3(hue, 0.9, 1.0));
+            } else {
+                float t = 0.5 + 0.5 * sin(ang + u_phase * 6.2831853);
+                ring_col = mix(u_focus_c1, u_focus_c2, t);
+            }
+            c = mix(c, ring_col, band * 0.97);
             /* The ring must stay visible even when it wraps a transparent
              * region of the desktop. */
             out_a = max(out_a, band * 0.97);
@@ -217,6 +227,16 @@ public:
     void set_fade(float f) override { fade_ = std::max(0.0f, std::min(1.0f, f)); }
 
     void set_reduce_motion(bool on) override { reduce_motion_ = on; }
+    void set_focus_style(uint32_t rgb1, uint32_t rgb2, bool rainbow) override
+    {
+        focus_c1_[0] = (float)((rgb1 >> 16) & 0xFF) / 255.0f;
+        focus_c1_[1] = (float)((rgb1 >> 8) & 0xFF) / 255.0f;
+        focus_c1_[2] = (float)(rgb1 & 0xFF) / 255.0f;
+        focus_c2_[0] = (float)((rgb2 >> 16) & 0xFF) / 255.0f;
+        focus_c2_[1] = (float)((rgb2 >> 8) & 0xFF) / 255.0f;
+        focus_c2_[2] = (float)(rgb2 & 0xFF) / 255.0f;
+        focus_rainbow_ = rainbow;
+    }
     void set_focus_rect(int x, int y, int w, int h, int radius, bool on) override
     {
         focus_target_[0] = (float)x; focus_target_[1] = (float)y;
@@ -288,6 +308,12 @@ public:
             glUniform1f(glGetUniformLocation(prog_, "u_phase"),
                         reduce_motion_ ? 0.0f
                             : (float)(now * 0.35 - (long)(now * 0.35)));
+            glUniform3f(glGetUniformLocation(prog_, "u_focus_c1"),
+                        focus_c1_[0], focus_c1_[1], focus_c1_[2]);
+            glUniform3f(glGetUniformLocation(prog_, "u_focus_c2"),
+                        focus_c2_[0], focus_c2_[1], focus_c2_[2]);
+            glUniform1f(glGetUniformLocation(prog_, "u_focus_rainbow"),
+                        focus_rainbow_ ? 1.0f : 0.0f);
             glBindVertexArray(vao_);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             glBindVertexArray(0);
@@ -324,6 +350,9 @@ private:
     bool focus_on_ = false;
     bool focus_target_on_ = false;
     bool reduce_motion_ = false;
+    float focus_c1_[3] = {0.388f, 0.847f, 1.0f};
+    float focus_c2_[3] = {0.698f, 0.482f, 1.0f};
+    bool focus_rainbow_ = true;
     uint32_t last_anim_ms_ = 0;
     double last_ms_ = 0.0;
     std::string name_;

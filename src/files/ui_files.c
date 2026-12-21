@@ -9,6 +9,7 @@
 #include "util.h"
 #include "smb.h"
 #include "star_icon.h"
+#include "layout_home_util.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -177,6 +178,7 @@ bool app_files_pick_supported(App *app)
     return app->text_purpose == TEXT_ROOT ||
            app->text_purpose == TEXT_ROOT_PICK ||
            app->text_purpose == TEXT_MEDIA_PICK ||
+           app->text_purpose == TEXT_WALLPAPER_PICK ||
            app->text_purpose == TEXT_APP_ICON ||
            app->text_purpose == TEXT_EXTRACT_DIR ||
            app->text_purpose == TEXT_SMB_SHARE_PATH ||
@@ -186,7 +188,8 @@ bool app_files_pick_supported(App *app)
 void app_files_pick_start(App *app)
 {
     if (!app_files_pick_supported(app)) return;
-    bool pick_file = app->text_purpose == TEXT_APP_ICON;
+    bool pick_file = app->text_purpose == TEXT_APP_ICON ||
+                     app->text_purpose == TEXT_WALLPAPER_PICK;
     char start[PATH_MAX];
     char *expanded = app->input_buf[0] ? path_absolute(app->input_buf) : NULL;
     if (expanded && fs_is_dir(expanded)) {
@@ -224,7 +227,8 @@ static void files_pick_restore_text(App *app)
     Screen screen = app->files_pick_return;
     bool extract = app->text_purpose == TEXT_EXTRACT_DIR;
     bool root_pick = app->text_purpose == TEXT_ROOT_PICK ||
-                      app->text_purpose == TEXT_MEDIA_PICK;
+                      app->text_purpose == TEXT_MEDIA_PICK ||
+                      app->text_purpose == TEXT_WALLPAPER_PICK;
     app->files_pick = FILES_PICK_NONE;
     app->screen = extract ? SCREEN_FILES : screen;
     app->status_on_bar = false;
@@ -289,6 +293,28 @@ static void files_pick_accept(App *app, const char *path)
         app_rebuild(app);
         ui_toast(app, "媒体库已导入，正在刷新封面...");
         app_rescan(app);
+        return;
+    }
+    if (app->text_purpose == TEXT_WALLPAPER_PICK) {
+        char *abs = path_absolute(path);
+        if (!abs || !file_exists(abs) || !util_is_image_path(abs)) {
+            free(abs);
+            ui_toast(app, "请选择 PNG/JPG/WebP/BMP 图片");
+            return;
+        }
+        Screen ret = app->files_pick_return;
+        app->files_pick = FILES_PICK_NONE;
+        app->modal = MODAL_NONE;
+        app->status_on_bar = false;
+        app->nav_on_bar = false;
+        app->menu_bar_focus = false;
+        app->side_nav = false;
+        app->screen = ret;
+        free(app->config.wallpaper_path);
+        app->config.wallpaper_path = abs;
+        app_save_settings(app);
+        app_rebuild(app);
+        ui_toast(app, "壁纸已更新");
         return;
     }
     if (app->text_purpose == TEXT_EXTRACT_DIR) {
@@ -2106,8 +2132,17 @@ static void input_files_sidebar(App *app, InputAction action)
         return;
     }
     if (action == IN_CANCEL || action == IN_B) {
-        /* Second level -> sidebar, keeping this page highlighted. */
+        /* Flat layouts (Switch / iiSU / Desktop) have no persistent desktop
+         * sidebar to fall back to: leaving the location rail returns Home. */
         audio_play(SND_BACK);
+        if (theme_style()->layout_ui.no_sidebar_preview) {
+            app->files_on_sidebar = false;
+            app->files_mtp_panel = false;
+            app->files_panel = FILES_PANEL_LIST;
+            app_goto_screen(app, SCREEN_HOME);
+            return;
+        }
+        /* Desktop second level -> sidebar, keeping this page highlighted. */
         app->menu_bar_focus = true;
         app->desk_side = ui_screen_side_index(SCREEN_FILES);
         return;
@@ -2632,16 +2667,76 @@ static void side_row_free(lv_event_t *e)
     free(lv_event_get_user_data(e));
 }
 
+static bool files_iisu_layout(void)
+{
+    const ThemeStyle *st = theme_style();
+    if (!st) return false;
+    const char *engine = st->layout_ui.home_engine;
+    if (engine && *engine) return strcmp(engine, "iisu") == 0;
+    return st->layout[0] && strcmp(st->layout, "iisu_home") == 0;
+}
+
+/* Both iiSU and Switch use the translucent wallpaper-backed shell for the
+ * file manager rail and the MTP/share cards; Desktop keeps its flat panels. */
+static bool files_glass_layout(void)
+{
+    const ThemeStyle *st = theme_style();
+    if (!st) return false;
+    const char *engine = st->layout_ui.home_engine;
+    if (engine && *engine)
+        return strcmp(engine, "iisu") == 0 || strcmp(engine, "switch") == 0;
+    const char *id = st->layout;
+    return id && (strcmp(id, "iisu_home") == 0 ||
+                  strcmp(id, "switch_home") == 0);
+}
+
+static void files_apply_glass_panel(App *app, lv_obj_t *panel, int radius,
+                                    bool shadow)
+{
+    bool light = PAL.is_light;
+    int opacity = app ? app->config.glass_opacity : 70;
+    int tint = app ? app->config.glass_tint : 0;
+    bool outline = app ? app->config.glass_outline : true;
+    uint32_t base = light ? 0xFFFFFFFF
+                          : (files_iisu_layout() ? 0xFF111A31 : PAL.card);
+    uint32_t col = lh_glass_tint_panel(base, tint, light);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(col), 0);
+    lv_obj_set_style_bg_opa(panel, (lv_opa_t)lh_glass_alpha(opacity), 0);
+    lv_obj_set_style_radius(panel, radius, 0);
+    lv_obj_set_style_border_width(panel, 2, 0);
+    lv_obj_set_style_border_color(panel, lv_color_hex(0xFFFFFFFF), 0);
+    lv_obj_set_style_border_opa(panel, outline ? (light ? 235 : 64) : 0, 0);
+    if (shadow) {
+        lv_obj_set_style_shadow_width(panel, 26, 0);
+        lv_obj_set_style_shadow_color(panel, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_shadow_opa(panel, light ? 45 : 90, 0);
+        lv_obj_set_style_shadow_offset_y(panel, 6, 0);
+    }
+}
+
 static void files_build_sidebar(App *app, int x, int y, int w, int h, bool overlay)
 {
     /* Frame matches the 设置 rail (18 px corners, hairline rim, default glass
      * shadow); the rows keep their original icon/section layout. */
     int pr = 18;
     lv_obj_t *panel = ui_comp_card(app->ui.root, x, y, w, h, pr);
-    lv_obj_set_style_bg_opa(panel, overlay ? 245 : LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(panel, 1, 0);
-    lv_obj_set_style_border_color(panel, lv_color_hex(PAL.border), 0);
-    lv_obj_set_style_border_opa(panel, overlay ? 170 : 255, 0);
+    bool glass = files_glass_layout();
+    if (glass) {
+        /* Translucent tinted panel following the user's glass opacity / tint /
+         * outline settings, shared by iiSU and Switch layouts. */
+        files_apply_glass_panel(app, panel, 28, true);
+    } else {
+        if (ui_flat_mode()) {
+            lv_obj_set_style_bg_color(panel, lv_color_hex(PAL.card), 0);
+            lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+            lv_obj_set_style_radius(panel, 28, 0);
+        } else {
+            lv_obj_set_style_bg_opa(panel, overlay ? 245 : LV_OPA_TRANSP, 0);
+        }
+        lv_obj_set_style_border_width(panel, 1, 0);
+        lv_obj_set_style_border_color(panel, lv_color_hex(PAL.border), 0);
+        lv_obj_set_style_border_opa(panel, overlay ? 170 : 255, 0);
+    }
     lv_obj_set_style_pad_all(panel, 0, 0);
     lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
     /* The frosted background must stay still: scroll only an inner viewport.
@@ -2806,6 +2901,8 @@ static void files_build_mtp_panel(App *app, int x, int y, int w, int h)
      * backdrop + translucent rim, not an opaque legacy panel. */
     lv_obj_t *panel = ui_comp_card(app->ui.root, x, y, w, card_h, 18);
     if (!panel) return;
+    if (files_glass_layout())
+        files_apply_glass_panel(app, panel, 28, true);
 
     int title_h = ui_text_height(FONT_XL);
     ui_label(panel, "MTP", FONT_XL, PAL.text, inner, 12, w - inner * 2,
@@ -3771,6 +3868,7 @@ void ui_update_files(App *app)
         lv_obj_set_style_bg_color(row, lv_color_hex(PAL.card), 0);
         lv_obj_set_style_bg_opa(row, 0, 0);
         /* Current location: a blue bar on the left, no frame. */
+        if (ui_flat_mode()) here = false;
         lv_obj_set_style_border_width(row, here ? 3 : 0, 0);
         lv_obj_set_style_border_side(row, LV_BORDER_SIDE_LEFT, 0);
         lv_obj_set_style_border_color(row,

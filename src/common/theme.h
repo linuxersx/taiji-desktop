@@ -103,6 +103,43 @@ typedef struct {
     int min_height;
 } ResponsiveStyle;
 
+/* Declarative layout presentation tokens loaded from the layout preset's
+ * [layout] section.  Layout plugins, shared pages and the overlay clients all
+ * read these instead of hard-coding Switch/iiSU/Desktop behaviour. */
+typedef struct {
+    bool flat_ui;             /* flat shell: pages / popups / no liquid glass */
+    bool page_flat;           /* full-screen flat page frame */
+    bool dialog_flat;         /* semi-transparent flat dialogs */
+    bool power_flat;          /* power menu uses the flat dialog skin */
+    bool compact_game_header; /* game library: compact header, no inner title */
+    bool game_x_menu;         /* game library X opens the game options menu */
+    bool game_y_search;       /* game library Y opens search */
+    bool game_lr_collections; /* game library LB/RB cycles collections */
+    bool home_show_tabs;      /* home top platform tab strip */
+    bool home_dock_panel;     /* home dock inside one rounded panel */
+    bool home_show_names;     /* show selected game title above cover */
+    bool no_sidebar_preview;  /* pages have no desktop main-menu preview tier */
+    bool hide_bottom_bar;     /* page hints live in header, no bottom bar */
+    int home_tab_h;
+    int home_tab_dot;
+    int home_dock_circle;
+    int home_dock_gap;
+    int page_inset;           /* page corner inset at 1080p */
+    int page_top_h;           /* page title bar height at 1080p */
+    int page_gap;             /* gap below page title bar */
+    int page_radius;          /* panel corner radius */
+    int home_cols;            /* covers visible per row */
+    int home_max_games;       /* max games listed before all-games tile */
+    int home_cover_gap;       /* minimum cover gap */
+    int home_dock_radius;     /* dock rounded panel radius */
+    int dialog_alpha;         /* flat dialog panel opacity 0..255 */
+    int dialog_row_alpha;     /* flat dialog row opacity 0..255 */
+    int control_alpha;        /* flat control-centre panel opacity */
+    char home_engine[24];     /* declarative home profile: switch | iisu | desktop */
+    int theme_count;          /* allowed colour themes for this layout (0 = legacy all) */
+    char themes[8][16];       /* tokens: dark, light, sunset, forest */
+} LayoutUiStyle;
+
 /* Named layout slots: fractions of the window with optional px clamps. */
 typedef enum { SLOT_ANCHOR_LEFT = 0, SLOT_ANCHOR_CENTER, SLOT_ANCHOR_RIGHT } SlotAnchor;
 typedef enum { SLOT_VALIGN_TOP = 0, SLOT_VALIGN_MIDDLE, SLOT_VALIGN_BOTTOM } SlotValign;
@@ -130,6 +167,7 @@ typedef struct {
     TypeStyle type;
     ResponsiveStyle responsive;
     ComponentStyle comp;
+    LayoutUiStyle layout_ui;
     ThemeSlot slots[THEME_MAX_SLOTS];
     int slot_count;
     ThemeSlot slots_compact[THEME_MAX_SLOTS];
@@ -158,6 +196,7 @@ int theme_builtin_count(void);
 /* Layout presets are the .ini themes that define [slots]. */
 int theme_layout_count(void);
 const char *theme_layout_name(int index);
+bool theme_layout_valid(const char *name);
 /* Overlay only the layout fields of a preset, keeping the colour theme. */
 void theme_apply_layout(const char *name);
 void theme_preview_colors(int preset, uint32_t *bg, uint32_t *card, uint32_t *accent);
@@ -171,5 +210,11 @@ const ThemeStyle *theme_theme_at(int index);
 /* Resolve config.ini theme= (index 0..3 for built-ins, or a name / ini path). */
 int theme_find(const char *name_or_index);
 void theme_reload_files(void);
+/* Layout-scoped colour theme list (from [layout] themes=dark,light). */
+int theme_allowed_count(void);
+int theme_allowed_preset(int index);
+const char *theme_allowed_label(int index);
+int theme_allowed_index_of(int preset);
+int theme_allowed_preset_for(int preset);
 
 #endif

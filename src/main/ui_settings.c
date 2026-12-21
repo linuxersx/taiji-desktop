@@ -4,6 +4,7 @@
 #include "ui_glass_backdrop.h"
 #include "i18n.h"
 #include "theme.h"
+#include "ui_settings_layout.h"
 #include "util.h"
 
 #include <stdio.h>
@@ -118,7 +119,7 @@ static bool fs_space(const char *path, char *used, size_t used_n,
     return true;
 }
 
-static const char *settings_license_text(void)
+const char *ui_settings_license_text(void)
 {
     return
         "本项目代码与自有素材以 GPL-3.0-or-later 分发。\n"
@@ -144,7 +145,7 @@ static const char *settings_license_text(void)
         "third_party/umtp-responder\n";
 }
 
-static void settings_sysinfo_text(App *app, char *out, size_t out_size)
+void ui_settings_sysinfo_text(App *app, char *out, size_t out_size)
 {
     unsigned long mem_total = 0, mem_avail = 0;
     FILE *f = fopen("/proc/meminfo", "r");
@@ -480,7 +481,7 @@ void ui_build_settings(App *app)
         lv_obj_add_flag(body, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(body, scroll_settled, LV_EVENT_SCROLL, NULL);
         lv_obj_add_event_cb(body, scroll_settled, LV_EVENT_SCROLL_END, NULL);
-        lv_obj_t *text = ui_label(body, settings_license_text(),
+        lv_obj_t *text = ui_label(body, ui_settings_license_text(),
                                   L->settings_panel_w < 480 ? FONT_XS : FONT_SM,
                                   PAL.text2, 0, 0,
                                   L->settings_panel_w - inner * 2 - panel_gutter,
@@ -491,7 +492,7 @@ void ui_build_settings(App *app)
         app->ui.settings_license_body = body;
     } else if (app->settings_about) {
         char text[4096];
-        settings_sysinfo_text(app, text, sizeof(text));
+        ui_settings_sysinfo_text(app, text, sizeof(text));
         int body_y = L->settings_header_h;
         int body_h = L->settings_panel_h - body_y - 12;
         if (body_h < 40) body_h = 40;
@@ -643,6 +644,10 @@ void ui_update_settings(App *app)
         app->config.volume = app->config.volume < 0 ? 0 : 100;
         audio_set_volume(app->config.volume);
         app_save_settings(app);
+    }
+    if (ui_settings_layout_active(app)) {
+        ui_settings_layout_update(app);
+        return;
     }
     if (app->ui.settings_hint_label) {
         char hintbuf[160];

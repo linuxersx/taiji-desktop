@@ -41,6 +41,12 @@ void config_init(Config *c)
     c->refresh_hz = 0;
     c->render_scale = 100;
     snprintf(c->renderer, sizeof(c->renderer), "opengles2");
+    c->glass_opacity = 70;
+    c->bg_dim = 40;
+    c->glass_tint = 0;
+    c->glass_outline = true;
+    c->focus_gradient = 0;
+    c->icon_border = 0;
     c->grid_columns = 0;
     c->scan_on_start = true;
     c->show_cover_panel = true;
@@ -64,6 +70,7 @@ void config_init(Config *c)
     c->last_platform = xstrdup("all");
     c->last_game = xstrdup("");
     c->media_dir = xstrdup("");
+    c->wallpaper_path = xstrdup("");
 }
 
 static void free_commands(Config *c)
@@ -86,6 +93,8 @@ void config_free(Config *c)
     free(c->last_game);
     free(c->media_dir);
     c->media_dir = NULL;
+    free(c->wallpaper_path);
+    c->wallpaper_path = NULL;
     memset(c, 0, sizeof(*c));
 }
 
@@ -223,6 +232,10 @@ void config_load(Config *c)
             free(c->media_dir);
             c->media_dir = xstrdup(val);
         }
+        else if (strcmp(key, "wallpaper") == 0) {
+            free(c->wallpaper_path);
+            c->wallpaper_path = xstrdup(val);
+        }
         else if (strcmp(key, "last_platform") == 0) { free(c->last_platform); c->last_platform = xstrdup(val); }
         else if (strcmp(key, "last_game") == 0) { free(c->last_game); c->last_game = xstrdup(val); }
         else if (strcmp(key, "swap_ab") == 0) c->swap_ab = atoi(val) != 0;
@@ -288,6 +301,32 @@ void config_load(Config *c)
                 snprintf(c->renderer, sizeof(c->renderer), "opengl");
         }
         else if (strcmp(key, "reduce_motion") == 0) c->reduce_motion = atoi(val) != 0;
+        else if (strcmp(key, "glass_opacity") == 0) {
+            c->glass_opacity = atoi(val);
+            if (c->glass_opacity < 20) c->glass_opacity = 20;
+            if (c->glass_opacity > 100) c->glass_opacity = 100;
+        }
+        else if (strcmp(key, "bg_dim") == 0) {
+            c->bg_dim = atoi(val);
+            if (c->bg_dim < 0) c->bg_dim = 0;
+            if (c->bg_dim > 100) c->bg_dim = 100;
+        }
+        else if (strcmp(key, "glass_tint") == 0) {
+            c->glass_tint = atoi(val);
+            if (c->glass_tint < 0) c->glass_tint = 0;
+            if (c->glass_tint > 5) c->glass_tint = 5;
+        }
+        else if (strcmp(key, "glass_outline") == 0) c->glass_outline = atoi(val) != 0;
+        else if (strcmp(key, "focus_gradient") == 0) {
+            c->focus_gradient = atoi(val);
+            if (c->focus_gradient < 0) c->focus_gradient = 0;
+            if (c->focus_gradient > 4) c->focus_gradient = 4;
+        }
+        else if (strcmp(key, "icon_border") == 0) {
+            c->icon_border = atoi(val);
+            if (c->icon_border < 0) c->icon_border = 0;
+            if (c->icon_border > 2) c->icon_border = 2;
+        }
         else if (strcmp(key, "grid_columns") == 0) c->grid_columns = atoi(val);
         else if (strcmp(key, "scan_on_start") == 0) c->scan_on_start = atoi(val) != 0;
         else if (strcmp(key, "show_cover_panel") == 0) c->show_cover_panel = atoi(val) != 0;
@@ -362,6 +401,12 @@ void config_save(const Config *c)
     APPEND("render_scale=%d\n", c->render_scale);
     APPEND("renderer=%s\n", c->renderer[0] ? c->renderer : "opengles2");
     APPEND("reduce_motion=%d\n", c->reduce_motion ? 1 : 0);
+    APPEND("glass_opacity=%d\n", c->glass_opacity);
+    APPEND("bg_dim=%d\n", c->bg_dim);
+    APPEND("glass_tint=%d\n", c->glass_tint);
+    APPEND("glass_outline=%d\n", c->glass_outline ? 1 : 0);
+    APPEND("focus_gradient=%d\n", c->focus_gradient);
+    APPEND("icon_border=%d\n", c->icon_border);
     APPEND("grid_columns=%d\n", c->grid_columns);
     APPEND("scan_on_start=%d\n", c->scan_on_start ? 1 : 0);
     APPEND("show_cover_panel=%d\n", c->show_cover_panel ? 1 : 0);
@@ -377,6 +422,7 @@ void config_save(const Config *c)
     APPEND("fan_auto=%d\n", c->fan_auto ? 1 : 0);
     APPEND("fan_percent=%d\n", c->fan_percent);
     if (c->media_dir && *c->media_dir) APPEND("media_dir=%s\n", c->media_dir);
+    if (c->wallpaper_path && *c->wallpaper_path) APPEND("wallpaper=%s\n", c->wallpaper_path);
     for (int i = 0; i < c->root_count; i++) APPEND("root=%s\n", c->roots[i]);
     for (int i = 0; i < c->command_count; i++) {
         char *esc = escape_field(c->commands[i].command);

@@ -75,6 +75,10 @@ lv_obj_t *uik_pane(lv_obj_t *parent, int x, int y, int w, int h, int radius,
 lv_obj_t *uik_detail_pane(lv_obj_t *parent, int x, int y, int w, int h);
 lv_obj_t *uik_badge(lv_obj_t *parent, int x, int y, int size, uint32_t color,
                     const char *symbol, const lv_font_t *font);
+/* Rounded-square icon tile with a two-colour gradient (iiSU style). */
+lv_obj_t *uik_gradient_badge(lv_obj_t *parent, int x, int y, int size,
+                             uint32_t c1, uint32_t c2, const char *symbol,
+                             const lv_font_t *font);
 lv_obj_t *uik_chevron(lv_obj_t *parent, int x, int y, const lv_font_t *font);
 
 lv_obj_t *uik_list(lv_obj_t *parent, int x, int y, int w, int h);

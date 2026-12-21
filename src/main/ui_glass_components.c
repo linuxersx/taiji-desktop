@@ -158,7 +158,7 @@ lv_obj_t *ui_comp_tab(lv_obj_t *parent, int x, int y, int w, int h,
     (void)ui_label_center(tab, text, (lv_font_t *)font,
                           selected ? PAL.accent2 : PAL.text2,
                           0, (h - line_h) / 2 + 2, w, line_h);
-    if (selected) {
+    if (selected && !ui_flat_mode()) {
         int uw = w / 2 < 64 ? w / 2 : 64;
         ui_rect(tab, (w - uw) / 2, h - 3, uw, 2, 1, PAL.accent2);
     }

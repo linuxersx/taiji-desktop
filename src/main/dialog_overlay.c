@@ -46,6 +46,7 @@
 #include "config.h"
 #include "theme.h"
 #include "theme_auto.h"
+#include "pad_hints.h"
 #include "i18n.h"
 
 #define DLG_MAX_W 3000
@@ -72,6 +73,9 @@ static int g_touch_id = -1;
 static int g_touch_x, g_touch_y, g_touch_last_y;
 static bool g_power;                       /* full-screen four-button menu */
 static bool g_confirm;                     /* two-button liquid-glass confirm */
+static bool g_flat;                        /* non-glass skin for new layouts */
+static int g_flat_alpha = 228;
+static int g_flat_row_alpha = 225;
 static int g_power_row_w;                  /* width set by fit_panel */
 static bool g_touch_drag;
 static const struct wl_seat_listener seat_listener;
@@ -87,6 +91,7 @@ static int g_h = 640;
 static float g_ui_scale = 1.0f;
 static float g_built_scale;
 static int g_theme_preset = -1;
+static char g_layout_name[128];
 static int g_ui_lang = -1;
 static inline int SC(int v) { return (int)lround((double)v * (double)g_ui_scale); }
 static size_t g_buf_cap;
@@ -642,6 +647,8 @@ static void power_metrics(int *rh, int *gap)
     if (gap) *gap = g;
 }
 
+static void style_flat_row(lv_obj_t *r, int radius);
+
 static void layout_rows(void)
 {
     int lh = lv_font_get_line_height(g_power ? g_font_power : g_font_row);
@@ -662,7 +669,8 @@ static void layout_rows(void)
             }
             lv_obj_set_pos(r, margin + i * (bw + gap), by);
             lv_obj_set_size(r, bw, btn_h);
-            uik_style_glass_pill(r, btn_h / 2);
+            if (g_flat) style_flat_row(r, btn_h / 2);
+            else uik_style_glass_pill(r, btn_h / 2);
             if (g_row_labels[i]) {
                 lv_obj_set_pos(g_row_labels[i], 0, (btn_h - lh) / 2);
                 lv_obj_set_size(g_row_labels[i], bw, lh);
@@ -713,14 +721,18 @@ static void layout_rows(void)
         if (g_power) {
             /* Pure glass: transparent body + a faint neutral rim, no tinted
              * gradient fill; the compositor supplies the blur/refraction. */
-            uik_style_glass_pill(r, rh / 2);
-            lv_obj_set_style_bg_opa(r, LV_OPA_TRANSP, 0);
-            lv_obj_set_style_bg_grad_dir(r, LV_GRAD_DIR_NONE, 0);
-            lv_obj_set_style_border_width(r, 1, 0);
-            lv_obj_set_style_border_color(r, lv_color_hex(uik.line), 0);
-            lv_obj_set_style_border_opa(r, 26, 0);
-            lv_obj_set_style_shadow_width(r, 0, 0);
-            lv_obj_set_style_shadow_opa(r, 0, 0);
+            if (g_flat) {
+                style_flat_row(r, rh / 2);
+            } else {
+                uik_style_glass_pill(r, rh / 2);
+                lv_obj_set_style_bg_opa(r, LV_OPA_TRANSP, 0);
+                lv_obj_set_style_bg_grad_dir(r, LV_GRAD_DIR_NONE, 0);
+                lv_obj_set_style_border_width(r, 1, 0);
+                lv_obj_set_style_border_color(r, lv_color_hex(uik.line), 0);
+                lv_obj_set_style_border_opa(r, 26, 0);
+                lv_obj_set_style_shadow_width(r, 0, 0);
+                lv_obj_set_style_shadow_opa(r, 0, 0);
+            }
         }
         if (g_row_labels[i]) {
             if (g_power) {
@@ -809,11 +821,16 @@ static bool refresh_theme(void)
     int preset = overlay_theme_preset(&cfg);
     int lang = cfg.language == 1 ? 1 : 0;
     g_reduce_motion = cfg.reduce_motion;
+    char lname[128];
+    snprintf(lname, sizeof(lname), "%s", cfg.layout_name);
     config_free(&cfg);
     bool changed = false;
-    if (preset != g_theme_preset) {
+    bool layout_changed = strcmp(lname, g_layout_name) != 0;
+    if (preset != g_theme_preset || layout_changed) {
         g_theme_preset = preset;
+        snprintf(g_layout_name, sizeof(g_layout_name), "%s", lname);
         theme_set_preset(preset);
+        if (lname[0]) theme_apply_layout(lname);
         uik_apply_palette(&PAL);
         changed = true;
     }
@@ -851,10 +868,15 @@ static void build_ui(void)
     g_title = uik_label(g_panel, tr("应用设置"), g_font_title, uik.white,
                         SC(22), SC(12), g_w - SC(44),
                         lv_font_get_line_height(g_font_title));
-    g_hint = uik_label(g_panel, tr("A 编辑 / B 取消"), g_font_small,
+    char dthint[128], dphint[160];
+    snprintf(dthint, sizeof(dthint), "%s", tr("A 编辑 / B 取消"));
+    pad_hints_apply(pad_hints_read_family(), dthint, dphint, sizeof(dphint));
+    g_hint = uik_label(g_panel, dphint, g_font_small,
                        uik.white, SC(22), 0, g_w - SC(44),
                        lv_font_get_line_height(g_font_small));
-    g_foot = uik_label(g_panel, tr("A 编辑 / B 保存"), g_font_small,
+    snprintf(dthint, sizeof(dthint), "%s", tr("A 编辑 / B 保存"));
+    pad_hints_apply(pad_hints_read_family(), dthint, dphint, sizeof(dphint));
+    g_foot = uik_label(g_panel, dphint, g_font_small,
                        uik.white, SC(22), 0, g_w - SC(44),
                        lv_font_get_line_height(g_font_small));
 
@@ -942,6 +964,19 @@ static void restyle_rows(void)
     /* Dialog text is white for legibility over the heavy frost; the flowing
      * ring is the only selection cue.  A destructive action keeps the
      * semantic danger colour: "delete app" is red, never white/grey. */
+    if (g_flat && !g_power && !g_confirm) {
+        for (int i = 0; i < DLG_ROWS; i++) {
+            lv_obj_t *r = g_rows[i];
+            if (!r) continue;
+            if (i == g_selected && i < g_row_count) {
+                lv_obj_set_style_bg_color(r, lv_color_hex(uik.accent), 0);
+                lv_obj_set_style_bg_opa(r, 44, 0);
+                lv_obj_set_style_radius(r, SC(uik.radius_row), 0);
+            } else {
+                lv_obj_set_style_bg_opa(r, 0, 0);
+            }
+        }
+    }
     for (int i = 0; i < DLG_ROWS; i++) {
         uint32_t col = uik.white;
         const char *t = g_row_labels[i] ? lv_label_get_text(g_row_labels[i])
@@ -955,6 +990,38 @@ static void restyle_rows(void)
             lv_obj_set_style_text_color(g_row_values[i],
                                         lv_color_hex(col), 0);
     }
+}
+
+static void style_flat_row(lv_obj_t *r, int radius)
+{
+    if (!r) return;
+    lv_obj_set_style_radius(r, radius, 0);
+    lv_obj_set_style_bg_color(r, lv_color_hex(uik.card_top), 0);
+    lv_obj_set_style_bg_opa(r, (lv_opa_t)g_flat_row_alpha, 0);
+    lv_obj_set_style_bg_grad_dir(r, LV_GRAD_DIR_NONE, 0);
+    lv_obj_set_style_border_width(r, 1, 0);
+    lv_obj_set_style_border_color(r, lv_color_hex(uik.line), 0);
+    lv_obj_set_style_border_opa(r, 150, 0);
+    lv_obj_set_style_shadow_width(r, 0, 0);
+}
+
+static void apply_flat_panel(void)
+{
+    if (!g_panel || !g_flat) return;
+    if (g_power) {
+        lv_obj_set_style_bg_color(g_panel, lv_color_hex(uik.bg), 0);
+        lv_obj_set_style_bg_opa(g_panel, (lv_opa_t)g_flat_alpha, 0);
+        lv_obj_set_style_border_width(g_panel, 0, 0);
+        return;
+    }
+    lv_obj_set_style_bg_color(g_panel, lv_color_hex(uik.bg), 0);
+    /* Layout-driven semi-transparent sheet, not liquid glass. */
+    lv_obj_set_style_bg_opa(g_panel, (lv_opa_t)g_flat_alpha, 0);
+    lv_obj_set_style_bg_grad_dir(g_panel, LV_GRAD_DIR_NONE, 0);
+    lv_obj_set_style_border_width(g_panel, 1, 0);
+    lv_obj_set_style_border_color(g_panel, lv_color_hex(uik.line), 0);
+    lv_obj_set_style_border_opa(g_panel, 200, 0);
+    lv_obj_set_style_shadow_width(g_panel, 0, 0);
 }
 
 static void fit_panel(void)
@@ -1162,6 +1229,7 @@ static void apply_state(char *msg)
     bool foot_set = false;
     bool hint_set = false;
     g_confirm = false;
+    g_flat = false;
     g_has_input = false;
     g_has_actions = false;
     g_has_progress = false;
@@ -1184,6 +1252,20 @@ static void apply_state(char *msg)
             /* Optional metadata rows, not list entries. */
             if (lab && strcmp(lab, "@confirm") == 0) {
                 g_confirm = true;
+                break;
+            }
+            if (lab && strcmp(lab, "@flat") == 0) {
+                int a = 228, ra = 225, flag = 1;
+                int got = val ? sscanf(val, "%d,%d,%d", &a, &ra, &flag) : 0;
+                if (got >= 3) {
+                    g_flat = flag != 0;
+                    g_flat_alpha = a;
+                    g_flat_row_alpha = ra;
+                } else if (got == 1) {
+                    g_flat = a != 0;
+                } else {
+                    g_flat = true;
+                }
                 break;
             }
             if (lab && strcmp(lab, "@body") == 0) {
@@ -1424,6 +1506,7 @@ static void apply_size(void)
                            LV_DISPLAY_RENDER_MODE_FULL);
     lv_obj_set_size(lv_screen_active(), g_w, g_h);
     fit_panel();
+    apply_flat_panel();
     struct wl_region *input = wl_compositor_create_region(g_comp);
     wl_region_add(input, 0, 0, g_w, g_h);
     wl_surface_set_input_region(g_surface, input);
@@ -1537,6 +1620,7 @@ static void show_panel(void)
     lv_display_set_buffers(g_disp, g_buf, NULL, (uint32_t)g_buf_size,
                            LV_DISPLAY_RENDER_MODE_FULL);
     fit_panel();
+    apply_flat_panel();
     lv_obj_set_size(lv_screen_active(), g_w, g_h);
     /* Create/rebuild the layer at the sheet size the app reported.  It is
      * re-created only when the size changed so the compositor re-runs its
@@ -1753,6 +1837,7 @@ int main(void)
                     } else {
                         apply_state(msg);
                     }
+                    apply_flat_panel();
                     /* Focus-only updates (D-pad / tap on the power menu)
                      * arrive as a full show datagram every key press.  The
                      * layer, shm buffers and the compositor glass rects have
@@ -1764,6 +1849,7 @@ int main(void)
                         prev_power == g_power && !g_need_resize) {
                         lv_obj_set_size(lv_screen_active(), g_w, g_h);
                         fit_panel();
+                        apply_flat_panel();
                         present();
                         next = now_rcv + 33;
                     } else {

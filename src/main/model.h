@@ -22,6 +22,7 @@ typedef struct {
     int players;
     bool favorite;
     bool fixed;          /* pinned to the home screen */
+    int icon_size;       /* iiSU tile span: 0 auto, 1..3 = 1x1..3x3 */
     float cover_aspect;  /* lazy UI cache: cover width / height */
     bool hidden;
     int64_t last_played;

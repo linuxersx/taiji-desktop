@@ -19,6 +19,8 @@
 #include "glass_gpu.h"
 #include "../present/present_glass.h"
 #include "theme.h"
+#include "backend.h"
+#include "ui.h"
 extern int ui_overview_slide_band_dx(int y, int h);
 #include "util.h"
 
@@ -878,6 +880,7 @@ void backdrop_set_live_backdrop(bool on) { g_live_backdrop_next = on; }
 
 void backdrop_rebake_all(void)
 {
+    if (ui_flat_mode()) return;
     if (g_gpu_live) {
         g_live_dirty = true;
         backdrop_live_invalidate();
@@ -1014,11 +1017,13 @@ static bool presenter_glass_active(void)
 
 bool backdrop_presenter_glass_active(void)
 {
+    if (ui_flat_mode()) return false;
     return presenter_glass_active();
 }
 
 void backdrop_push_glass(void)
 {
+    if (ui_flat_mode()) return;
     if (!presenter_glass_active()) return;
     /* The glass shader does its own blur/refraction on the GPU from the
      * sharp wallpaper (mip chain generated on the GPU), so hand it the
@@ -1285,6 +1290,7 @@ static void live_timer_cb(lv_timer_t *timer)
 
 void backdrop_live_flush(void)
 {
+    if (ui_flat_mode()) return;
     if (!g_gpu_live || !g_live_dirty || g_live_refreshing) return;
     backdrop_live_refresh();
 }
@@ -1294,6 +1300,7 @@ void backdrop_live_flush(void)
  * with the card and the background appears to scroll. */
 void backdrop_reposition_all(void)
 {
+    if (ui_flat_mode()) return;
     if (!g_blur) return;
     int ng = 0, nb = 0;
     for (GlassSurface *s = g_surfaces; s; s = s->next) {
@@ -1366,6 +1373,7 @@ void backdrop_schedule_reposition(void)
  * appeared to scroll with the content. */
 void backdrop_live_track_motion(void)
 {
+    if (ui_flat_mode()) return;
     if (!g_gpu_live || g_live_refreshing) return;
     bool moved = false;
     for (GlassSurface *s = g_surfaces; s; s = s->next) {
@@ -1382,6 +1390,7 @@ void backdrop_live_track_motion(void)
 
 void backdrop_live_reposition(void)
 {
+    if (ui_flat_mode()) return;
     if (!g_gpu_live) return;
     /* The scroll event can run before LVGL has committed the new child
      * coordinates; resolve layout first so the GPU job rects reflect the
@@ -1393,6 +1402,7 @@ void backdrop_live_reposition(void)
 
 void backdrop_live_invalidate(void)
 {
+    if (ui_flat_mode()) return;
     if (!live_backend_enable()) return;
     if (presenter_glass_active()) {
         g_live_dirty = false;
@@ -1412,6 +1422,7 @@ void backdrop_live_invalidate(void)
 
 bool backdrop_gpu_live_active(void)
 {
+    if (ui_flat_mode()) return false;
     return g_gpu_live;
 }
 
@@ -1885,6 +1896,7 @@ static void bake_surface(GlassSurface *s)
 
 int backdrop_surface_luma(lv_obj_t *panel)
 {
+    if (ui_flat_mode()) return PAL.is_light ? 230 : 28;
     for (GlassSurface *s = g_surfaces; s; s = s->next)
         if (s->panel == panel) return s->mean_luma;
     return 128;
@@ -1892,6 +1904,7 @@ int backdrop_surface_luma(lv_obj_t *panel)
 
 int backdrop_luma_at(int x, int y, int w, int h, bool sharp)
 {
+    if (ui_flat_mode()) return PAL.is_light ? 230 : 28;
     const uint32_t *src = sharp ? g_sharp : g_blur;
     if (!src || w <= 0 || h <= 0) return 128;
     long sum = 0;
@@ -1915,6 +1928,13 @@ int backdrop_luma_at(int x, int y, int w, int h, bool sharp)
 
 void backdrop_wallpaper_rgb(int x, int y, uint8_t *r, uint8_t *g, uint8_t *b)
 {
+    if (ui_flat_mode()) {
+        uint32_t c = PAL.bg;
+        if (r) *r = (uint8_t)((c >> 16) & 0xFF);
+        if (g) *g = (uint8_t)((c >> 8) & 0xFF);
+        if (b) *b = (uint8_t)(c & 0xFF);
+        return;
+    }
     const uint32_t *src = g_sharp;
     uint32_t c = 0;
     if (src && x >= 0 && y >= 0 && x < BW && y < BH)
@@ -1933,6 +1953,11 @@ bool backdrop_wallpaper_state_changed(void)
 
 void backdrop_build(int w, int h)
 {
+    if (ui_flat_mode()) {
+        backdrop_destroy();
+        g_built_compositor_wallpaper = true;
+        return;
+    }
     g_built_compositor_wallpaper = backdrop_compositor_wallpaper();
     backdrop_invalidate_bakes();
     backdrop_destroy();
@@ -2117,6 +2142,7 @@ void backdrop_destroy(void)
 
 void backdrop_refresh(void)
 {
+    if (ui_flat_mode()) return;
     if (!g_blur || !g_small) return;
     backdrop_invalidate_bakes();
     struct timespec t0, t1, a, b, c;
@@ -2185,6 +2211,15 @@ bool backdrop_compositor_wallpaper(void)
 
 void backdrop_draw(lv_obj_t *root)
 {
+    if (ui_flat_mode()) {
+        if (!root) return;
+        lv_obj_set_style_bg_color(root, lv_color_hex(PAL.bg), 0);
+        lv_obj_set_style_bg_grad_color(root, lv_color_hex(PAL.bg_bottom), 0);
+        lv_obj_set_style_bg_grad_dir(root, LV_GRAD_DIR_VER, 0);
+        lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+        g_wall_img = NULL;
+        return;
+    }
     /* The presenter draws glass quads *under* the LVGL overlay texture.  An
      * opaque wallpaper copy inside that overlay therefore covers every glass
      * rect, which is exactly the "all the liquid glass vanished" regression.
@@ -2205,6 +2240,17 @@ void backdrop_draw(lv_obj_t *root)
 
 lv_obj_t *backdrop_snapshot_wallpaper(lv_obj_t *root)
 {
+    if (ui_flat_mode() && root) {
+        lv_obj_t *bg = lv_obj_create(root);
+        lv_obj_remove_style_all(bg);
+        lv_obj_set_pos(bg, 0, 0);
+        lv_obj_set_size(bg, 1920, 1080);
+        lv_obj_set_style_bg_color(bg, lv_color_hex(PAL.bg), 0);
+        lv_obj_set_style_bg_opa(bg, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(bg, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_move_background(bg);
+        return bg;
+    }
     if (!root || !g_sharp) return NULL;
     lv_obj_t *img = lv_image_create(root);
     lv_image_set_src(img, &g_sharp_dsc);
@@ -2437,9 +2483,32 @@ static GlassSurface *create_surface(lv_obj_t *p, int x, int y, int w, int h,
     return s;
 }
 
+static void flat_surface_style(lv_obj_t *p, int radius, int kind, bool liquid)
+{
+    uint32_t fill = liquid ? PAL.card : (kind == GLASS_CARD || kind == GLASS_ITEM
+                                             ? PAL.card : PAL.surface);
+    if (kind == GLASS_PILL || kind == GLASS_PILL_BAR) fill = PAL.card;
+    lv_obj_set_style_radius(p, radius, 0);
+    lv_obj_set_style_bg_color(p, lv_color_hex(fill), 0);
+    lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(p, 1, 0);
+    lv_obj_set_style_border_color(p, lv_color_hex(PAL.border), 0);
+    lv_obj_set_style_border_opa(p, PAL.is_light ? 220 : 180, 0);
+    lv_obj_set_style_shadow_width(p, 0, 0);
+}
+
 lv_obj_t *backdrop_glass(lv_obj_t *parent, int x, int y, int w, int h,
                          int radius, int tint_opa, int kind)
 {
+    if (ui_flat_mode()) {
+        lv_obj_t *p = lv_obj_create(parent);
+        lv_obj_remove_style_all(p);
+        lv_obj_set_pos(p, x, y);
+        lv_obj_set_size(p, w, h);
+        flat_surface_style(p, radius, kind, false);
+        lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
+        return p;
+    }
     lv_obj_t *p = lv_obj_create(parent);
     lv_obj_remove_style_all(p);
     lv_obj_set_pos(p, x, y);
@@ -2467,6 +2536,16 @@ lv_obj_t *backdrop_liquid(lv_obj_t *parent, int x, int y, int w, int h,
                           int radius, bool active)
 {
     if (radius <= 0) radius = h / 2;
+    if (ui_flat_mode()) {
+        lv_obj_t *p = lv_obj_create(parent);
+        lv_obj_remove_style_all(p);
+        lv_obj_set_pos(p, x, y);
+        lv_obj_set_size(p, w, h);
+        (void)active;
+        flat_surface_style(p, radius, GLASS_PILL, true);
+        lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
+        return p;
+    }
     lv_obj_t *p = lv_obj_create(parent);
     lv_obj_remove_style_all(p);
     lv_obj_set_pos(p, x, y);
@@ -2507,6 +2586,15 @@ lv_obj_t *ui_glass_attach_kind(lv_obj_t *o, int radius, bool active, int kind)
 {
     (void)active;
     if (!o) return NULL;
+    if (ui_flat_mode()) {
+        if (radius <= 0) radius = 10;
+        lv_obj_set_style_radius(o, radius, 0);
+        lv_obj_set_style_border_width(o, 1, 0);
+        lv_obj_set_style_border_color(o, lv_color_hex(PAL.border), 0);
+        lv_obj_set_style_border_opa(o, 180, 0);
+        lv_obj_set_style_shadow_width(o, 0, 0);
+        return o;
+    }
     lv_obj_t *parent = lv_obj_get_parent(o);
     if (!parent) return NULL;
     lv_obj_update_layout(parent);
