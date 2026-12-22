@@ -25,16 +25,73 @@
 #include "taiji-compositor/view.h"
 #include "taiji-compositor/xwayland.h"
 
-void taiji_seat_update_capabilities(struct taiji_server *server) {
-	uint32_t caps = 0;
+struct taiji_input_tracker {
+	struct wl_list link; /* server.input_trackers */
+	struct taiji_server *server;
+	struct wlr_input_device *device;
+	bool touch;
+	struct wl_listener destroy;
+};
 
-	/* wlr_cursor exists even without a physical pointer, and advertising the
-	 * pointer capability keeps nested/virtual input working. */
-	caps |= WL_SEAT_CAPABILITY_POINTER;
+static void input_device_tracker_destroy(struct wl_listener *listener,
+		void *data);
+
+static void track_input_device(struct taiji_server *server,
+		struct wlr_input_device *device, bool touch) {
+	if (server == NULL || device == NULL) {
+		return;
+	}
+	struct taiji_input_tracker *tracker = calloc(1, sizeof(*tracker));
+	if (tracker == NULL) {
+		return;
+	}
+	tracker->server = server;
+	tracker->device = device;
+	tracker->touch = touch;
+	wl_list_init(&tracker->link);
+	wl_list_init(&tracker->destroy.link);
+	tracker->destroy.notify = input_device_tracker_destroy;
+	wl_signal_add(&device->events.destroy, &tracker->destroy);
+	wl_list_insert(&server->input_trackers, &tracker->link);
+}
+
+static void input_device_tracker_destroy(struct wl_listener *listener,
+		void *data) {
+	struct taiji_input_tracker *tracker =
+		wl_container_of(listener, tracker, destroy);
+	struct taiji_server *server = tracker->server;
+	(void)data;
+	if (server != NULL) {
+		if (tracker->touch) {
+			if (server->touch_count > 0) {
+				server->touch_count--;
+			}
+			server->has_touch = server->touch_count > 0;
+		} else {
+			if (server->pointer_count > 0) {
+				server->pointer_count--;
+			}
+			server->has_pointer = server->pointer_count > 0;
+		}
+		taiji_seat_update_capabilities(server);
+	}
+	taiji_list_remove_safe(&tracker->link);
+	taiji_list_remove_safe(&tracker->destroy.link);
+	free(tracker);
+}
+
+void taiji_seat_update_capabilities(struct taiji_server *server) {
+	if (server == NULL || server->seat == NULL) {
+		return;
+	}
+	uint32_t caps = 0;
+	if (server->pointer_count > 0 || server->has_pointer) {
+		caps |= WL_SEAT_CAPABILITY_POINTER;
+	}
 	if (!wl_list_empty(&server->keyboards)) {
 		caps |= WL_SEAT_CAPABILITY_KEYBOARD;
 	}
-	if (server->has_touch) {
+	if (server->touch_count > 0 || server->has_touch) {
 		caps |= WL_SEAT_CAPABILITY_TOUCH;
 	}
 	wlr_seat_set_capabilities(server->seat, caps);
@@ -203,7 +260,9 @@ static void server_new_keyboard(struct taiji_server *server,
 static void server_new_pointer(struct taiji_server *server,
 		struct wlr_input_device *device) {
 	server->has_pointer = true;
+	server->pointer_count++;
 	wlr_cursor_attach_input_device(server->cursor, device);
+	track_input_device(server, device, false);
 	taiji_seat_update_capabilities(server);
 }
 
@@ -223,8 +282,10 @@ static void server_new_virtual_pointer(struct wl_listener *listener,
 	struct wlr_virtual_pointer_v1_new_pointer_event *event = data;
 	wlr_log(WLR_INFO, "new virtual pointer");
 	server->has_pointer = true;
+	server->pointer_count++;
 	wlr_cursor_attach_input_device(server->cursor,
 		&event->new_pointer->pointer.base);
+	track_input_device(server, &event->new_pointer->pointer.base, false);
 	taiji_seat_update_capabilities(server);
 }
 
@@ -242,8 +303,10 @@ static void server_new_input(struct wl_listener *listener, void *data) {
 		break;
 	case WLR_INPUT_DEVICE_TOUCH:
 		server->has_touch = true;
+		server->touch_count++;
 		/* wlr_cursor aggregates touch events only for attached devices. */
 		wlr_cursor_attach_input_device(server->cursor, device);
+		track_input_device(server, device, true);
 		taiji_seat_update_capabilities(server);
 		wlr_log(WLR_INFO, "touch device attached");
 		break;
@@ -337,6 +400,14 @@ static void process_cursor_resize(struct taiji_server *server) {
 }
 
 static void focus_surface_at(struct taiji_server *server, double lx, double ly) {
+	struct wlr_output *output = server->output_layout != NULL ?
+		wlr_output_layout_output_at(server->output_layout, lx, ly) : NULL;
+	if (taiji_layer_exclusive_keyboard_active(server, output)) {
+		/* A TOP/OVERLAY exclusive-keyboard layer keeps keyboard focus
+		 * regardless of what is underneath it. */
+		taiji_layer_focus_exclusive_keyboard(server, output);
+		return;
+	}
 	struct taiji_scene_tag *tag = NULL;
 	double sx, sy;
 	struct wlr_surface *surface =
@@ -354,6 +425,9 @@ static void focus_surface_at(struct taiji_server *server, double lx, double ly) 
 	}
 	if (tag->type == TAIJI_NODE_LAYER) {
 		struct taiji_layer_surface *layer = tag->data;
+		if (layer == NULL || layer->layer_surface == NULL) {
+			return;
+		}
 		if (layer->layer_surface->current.keyboard_interactive ==
 				ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE) {
 			return;
@@ -455,18 +529,30 @@ static void server_cursor_frame(struct wl_listener *listener, void *data) {
  * tap miss after a rotation. */
 /* Read the digitizer's raw X/Y range from its evdev node.  The device name is
  * matched because wlroots does not expose the absinfo through wlr_touch; the
- * result is cached per name (one touchscreen per handheld). */
+ * result is cached per device name so multiple touchscreens do not evict each
+ * other. */
+#define TOUCH_RANGE_CACHE_MAX 8
+struct touch_range_cache_entry {
+	char name[128];
+	int rx;
+	int ry;
+	bool valid;
+};
+static struct touch_range_cache_entry g_touch_ranges[TOUCH_RANGE_CACHE_MAX];
+static int g_touch_range_next = 0;
+
 static bool touch_abs_range(const char *name, int *rx, int *ry) {
-	static char cached_name[128];
-	static int cached_rx;
-	static int cached_ry;
 	if (name == NULL || *name == '\0') {
 		return false;
 	}
-	if (strcmp(cached_name, name) == 0 && cached_rx > 0 && cached_ry > 0) {
-		* rx = cached_rx;
-		*ry = cached_ry;
-		return true;
+	for (int i = 0; i < TOUCH_RANGE_CACHE_MAX; i++) {
+		if (g_touch_ranges[i].valid &&
+				strcmp(g_touch_ranges[i].name, name) == 0 &&
+				g_touch_ranges[i].rx > 0 && g_touch_ranges[i].ry > 0) {
+			*rx = g_touch_ranges[i].rx;
+			*ry = g_touch_ranges[i].ry;
+			return true;
+		}
 	}
 	for (int i = 0; i < 64; i++) {
 		char path[64];
@@ -489,36 +575,59 @@ static bool touch_abs_range(const char *name, int *rx, int *ry) {
 		if (!ok) {
 			return false;
 		}
-		snprintf(cached_name, sizeof(cached_name), "%s", name);
-		cached_rx = ax.maximum;
-		cached_ry = ay.maximum;
-		* rx = cached_rx;
-		*ry = cached_ry;
+		int slot = -1;
+		for (int j = 0; j < TOUCH_RANGE_CACHE_MAX; j++) {
+			if (!g_touch_ranges[j].valid) {
+				slot = j;
+				break;
+			}
+		}
+		if (slot < 0) {
+			slot = g_touch_range_next++ % TOUCH_RANGE_CACHE_MAX;
+		}
+		snprintf(g_touch_ranges[slot].name,
+			sizeof(g_touch_ranges[slot].name), "%s", name);
+		g_touch_ranges[slot].rx = ax.maximum;
+		g_touch_ranges[slot].ry = ay.maximum;
+		g_touch_ranges[slot].valid = true;
+		*rx = ax.maximum;
+		*ry = ay.maximum;
 		return true;
 	}
 	return false;
 }
 
-/* The digitizer's raw grid may or may not be aligned with the panel's native
- * buffer.  When the two orientations agree (the normal case: both portrait or
- * both landscape), the logical layout is the panel rotated by the output
- * transform, so map the raw axes through that transform.  When they differ the
- * digitizer is mounted 90 degrees relative to the panel and the required flip
- * is panel-specific, so leave the raw mapping alone. */
+/* Map a normalized touch coordinate to layout coordinates.  The output under
+ * the point is used so each output's own transform and layout offset are
+ * respected, instead of always assuming the first output. */
 static void touch_map_coords(struct taiji_server *server,
-		struct wlr_touch *touch, double *x, double *y) {
+		struct wlr_touch *touch, double nx, double ny,
+		double *lx, double *ly) {
+	*lx = nx;
+	*ly = ny;
+	if (server == NULL || server->cursor == NULL ||
+			server->output_layout == NULL) {
+		return;
+	}
+	double alx = nx, aly = ny;
+	wlr_cursor_absolute_to_layout_coords(server->cursor,
+		touch != NULL ? &touch->base : NULL, nx, ny, &alx, &aly);
+	*lx = alx;
+	*ly = aly;
+
+	struct wlr_output *output =
+		wlr_output_layout_output_at(server->output_layout, alx, aly);
+	if (output == NULL) {
+		return;
+	}
+	struct wlr_box box = {0};
+	wlr_output_layout_get_box(server->output_layout, output, &box);
+	if (box.width <= 0 || box.height <= 0) {
+		return;
+	}
 	const char *name = touch != NULL ? touch->base.name : NULL;
 	int rx = 0, ry = 0;
 	if (!touch_abs_range(name, &rx, &ry) || rx == ry) {
-		return;
-	}
-	struct wlr_output *output = NULL;
-	if (server != NULL && !wl_list_empty(&server->outputs)) {
-		struct taiji_output *out =
-			wl_container_of(server->outputs.next, out, link);
-		output = out->wlr_output;
-	}
-	if (output == NULL) {
 		return;
 	}
 	bool raw_portrait = ry > rx;
@@ -528,6 +637,12 @@ static void touch_map_coords(struct taiji_server *server,
 	if (raw_portrait != panel_portrait) {
 		return;
 	}
+	double u = (alx - box.x) / (double)box.width;
+	double v = (aly - box.y) / (double)box.height;
+	if (u < 0.0) u = 0.0;
+	if (u > 1.0) u = 1.0;
+	if (v < 0.0) v = 0.0;
+	if (v > 1.0) v = 1.0;
 	/* One 90-degree CCW step per transform quarter: no per-rotation table. */
 	int steps = 0;
 	switch (output->transform) {
@@ -537,10 +652,26 @@ static void touch_map_coords(struct taiji_server *server,
 	default: steps = 0; break;
 	}
 	for (int i = 0; i < steps; i++) {
-		double nx = 1.0 - *y;
-		double ny = *x;
-		*x = nx;
-		*y = ny;
+		double nu = 1.0 - v;
+		double nv = u;
+		u = nu;
+		v = nv;
+	}
+	*lx = box.x + u * (double)box.width;
+	*ly = box.y + v * (double)box.height;
+}
+
+static void touch_warp(struct taiji_server *server, struct wlr_touch *touch,
+		double nx, double ny) {
+	if (server == NULL || server->cursor == NULL) {
+		return;
+	}
+	double lx, ly;
+	touch_map_coords(server, touch, nx, ny, &lx, &ly);
+	if (!wlr_cursor_warp(server->cursor,
+			touch != NULL ? &touch->base : NULL, lx, ly)) {
+		wlr_cursor_warp_absolute(server->cursor,
+			touch != NULL ? &touch->base : NULL, nx, ny);
 	}
 }
 
@@ -549,15 +680,18 @@ static void server_touch_down(struct wl_listener *listener, void *data) {
 		wl_container_of(listener, server, cursor_touch_down);
 	struct wlr_touch_down_event *event = data;
 
-	double tx = event->x, ty = event->y;
-	touch_map_coords(server, event->touch, &tx, &ty);
-	wlr_cursor_warp_absolute(server->cursor, &event->touch->base, tx, ty);
+	touch_warp(server, event->touch, event->x, event->y);
 
 	double sx, sy;
 	struct taiji_scene_tag *tag = NULL;
 	struct wlr_surface *surface = taiji_surface_at(server,
 		server->cursor->x, server->cursor->y, &sx, &sy, &tag);
-	if (tag != NULL && tag->type == TAIJI_NODE_VIEW) {
+	struct wlr_output *output = server->output_layout != NULL ?
+		wlr_output_layout_output_at(server->output_layout,
+			server->cursor->x, server->cursor->y) : NULL;
+	if (taiji_layer_exclusive_keyboard_active(server, output)) {
+		taiji_layer_focus_exclusive_keyboard(server, output);
+	} else if (tag != NULL && tag->type == TAIJI_NODE_VIEW) {
 		taiji_focus_view(tag->data);
 	} else if (tag != NULL && tag->type == TAIJI_NODE_X11_VIEW) {
 		taiji_x11_focus(tag->data);
@@ -581,9 +715,7 @@ static void server_touch_motion(struct wl_listener *listener, void *data) {
 		wl_container_of(listener, server, cursor_touch_motion);
 	struct wlr_touch_motion_event *event = data;
 
-	double tx = event->x, ty = event->y;
-	touch_map_coords(server, event->touch, &tx, &ty);
-	wlr_cursor_warp_absolute(server->cursor, &event->touch->base, tx, ty);
+	touch_warp(server, event->touch, event->x, event->y);
 
 	double sx, sy;
 	struct taiji_scene_tag *tag = NULL;
@@ -597,12 +729,38 @@ static void server_touch_motion(struct wl_listener *listener, void *data) {
 }
 
 static void server_touch_cancel(struct wl_listener *listener, void *data) {
-	(void)listener;
-	(void)data;
-	/*
-	 * wlroots 0.20's cancel API targets one seat client. Phase 1 does not
-	 * track touch points, so there is nothing meaningful to cancel here yet.
-	 */
+	struct taiji_server *server =
+		wl_container_of(listener, server, cursor_touch_cancel);
+	struct wlr_touch_cancel_event *event = data;
+	if (server->seat == NULL) {
+		return;
+	}
+	/* wlroots' cancel API targets one seat client, so notify every client
+	 * that currently owns a touch point. */
+	struct wlr_seat_client *client;
+	wl_list_for_each(client, &server->seat->clients, link) {
+		bool has_point = false;
+		struct wlr_touch_point *point;
+		wl_list_for_each(point, &server->seat->touch_state.touch_points,
+				link) {
+			if (point->client == client) {
+				has_point = true;
+				break;
+			}
+		}
+		if (has_point) {
+			wlr_seat_touch_notify_cancel(server->seat, client);
+		}
+	}
+	/* Defensively clear focus on any points that remain after cancellation. */
+	struct wlr_touch_point *point, *tmp;
+	uint32_t time_msec = event != NULL ? event->time_msec : 0;
+	wl_list_for_each_safe(point, tmp,
+			&server->seat->touch_state.touch_points, link) {
+		wlr_seat_touch_notify_clear_focus(server->seat, time_msec,
+			point->touch_id);
+	}
+	wlr_seat_touch_notify_frame(server->seat);
 }
 
 static void server_touch_frame(struct wl_listener *listener, void *data) {
@@ -683,4 +841,31 @@ void taiji_input_init(struct taiji_server *server) {
 	}
 
 	taiji_seat_update_capabilities(server);
+}
+
+void taiji_input_fini(struct taiji_server *server) {
+	if (server == NULL) {
+		return;
+	}
+	struct taiji_input_tracker *tracker, *tmp;
+	wl_list_for_each_safe(tracker, tmp, &server->input_trackers, link) {
+		taiji_list_remove_safe(&tracker->link);
+		taiji_list_remove_safe(&tracker->destroy.link);
+		free(tracker);
+	}
+	struct taiji_keyboard *keyboard, *ktmp;
+	wl_list_for_each_safe(keyboard, ktmp, &server->keyboards, link) {
+		taiji_list_remove_safe(&keyboard->link);
+		taiji_list_remove_safe(&keyboard->modifiers.link);
+		taiji_list_remove_safe(&keyboard->key.link);
+		taiji_list_remove_safe(&keyboard->destroy.link);
+		free(keyboard);
+	}
+	if (server->seat != NULL) {
+		wlr_seat_set_keyboard(server->seat, NULL);
+	}
+	server->pointer_count = 0;
+	server->touch_count = 0;
+	server->has_pointer = false;
+	server->has_touch = false;
 }

@@ -2576,7 +2576,7 @@ void app_control_overlay_update(App *app)
             unit = "mhz";
         }
         off = overlay_append(msg, sizeof(msg), off,
-            "A\x1f" "1\x1f0\x1f%s\x1f%d\x1f%d\x1f%d\x1f%s\n",
+            "A\x1f" "1\x1f" "0\x1f%s\x1f%d\x1f%d\x1f%d\x1f%s\n",
             "GPU 最高", gidx, gc - 1, disp, unit);
     }
 
@@ -3402,7 +3402,6 @@ static bool g_overview_close_covered;
 static uint32_t g_overview_close_covered_at;
 static bool g_close_home_present_pending;
 static bool g_overview_task_busy;
-static uint32_t g_overview_task_at;
 static bool g_overview_summon_request;
 /* The helper drops this marker only when it has a full-screen frame for the
  * OSD shrink, so a plain in-Taiji open still uses the in-LVGL animation. */
@@ -7201,7 +7200,10 @@ static void run_confirm(App *app)
     if (app->confirm_purpose == CONFIRM_DELETE_APP) {
         int idx = app->modal_arg;
         if (idx >= 0 && idx < app->apps.count) {
+            char removed_id[sizeof(app->apps.apps[idx].id)];
+            snprintf(removed_id, sizeof(removed_id), "%s", app->apps.apps[idx].id);
             apps_remove(&app->apps, idx);
+            if (removed_id[0]) app_pinned_set(app, removed_id, false);
             app_filter_apps(app);
         }
         app->app_edit_index = -1;
@@ -7570,7 +7572,6 @@ static void modal_input(App *app, InputAction action, const char *text)
             int count = app->control_expanded ?
                 (app->control_radio == 1 ? app->bt.count : app->wifi.count) : 0;
             if (app->control_row == 2 && app->control_col == 1) {
-                bool has_cpu = app->perf.available;
                 bool has_gpu = app->gpu.available;
                 bool has_bright = system_brightness_available();
                 int ncpu = 0;
@@ -8628,7 +8629,7 @@ static void input_apps(App *app, InputAction action)
     if (cols < 1)
         cols = app->app_cols_rendered > 0 ? app->app_cols_rendered
                : (app->layout.app_cols > 0 ? app->layout.app_cols : 3);
-    if (getenv("TGD_NAV_DEBUG"))
+    if (getenv("TGD_NAV_DEBUG")) {
         fprintf(stderr, "[apps] cols=%d rendered=%d cards=%d focus=%d\n",
                 cols, app->app_cols_rendered, app->ui.app_card_count, app->app_focus);
         for (int i = 0; i < app->ui.app_card_count && i < 8; i++) {
@@ -8637,6 +8638,7 @@ static void input_apps(App *app, InputAction action)
             fprintf(stderr, "[apps] card %d at %d,%d %dx%d\n", i, (int)a.x1, (int)a.y1,
                     (int)(a.x2 - a.x1), (int)(a.y2 - a.y1));
         }
+    }
     int cats = apps_category_count();
     int focus_before = app->app_focus;
 
@@ -10480,7 +10482,6 @@ void app_run(App *app)
              * session starts.  If the UI booted before that, it built the
              * opaque fallback; rebuild once the capability appears. */
             static uint32_t last_wp_check;
-            static int wp_state = -1;
             if (lv_tick_get() - last_wp_check > 500) {
                 last_wp_check = lv_tick_get();
                 if (backdrop_wallpaper_state_changed() &&

@@ -1,4 +1,3 @@
-#define _GNU_SOURCE
 #include <stdlib.h>
 #include <string.h>
 #include <wayland-server-core.h>
@@ -17,6 +16,7 @@ struct taiji_text_input_bridge {
 	struct wlr_input_method_manager_v2 *im_manager;
 	struct wlr_input_method_v2 *input_method;
 	struct wlr_text_input_v3 *active;
+	struct wl_list text_inputs; /* taiji_text_input.link */
 
 	struct wl_listener new_text_input;
 	struct wl_listener new_input_method;
@@ -26,6 +26,7 @@ struct taiji_text_input_bridge {
 };
 
 struct taiji_text_input {
+	struct wl_list link; /* bridge.text_inputs */
 	struct taiji_text_input_bridge *bridge;
 	struct wlr_text_input_v3 *input;
 	struct wl_listener enable;
@@ -37,7 +38,7 @@ struct taiji_text_input {
 static struct wlr_text_input_v3 *text_input_active(
 		struct taiji_text_input_bridge *bridge) {
 	struct taiji_server *server = bridge->server;
-	if (server->seat == NULL) {
+	if (server->seat == NULL || bridge->ti_manager == NULL) {
 		return NULL;
 	}
 	struct wlr_surface *focused = server->seat->keyboard_state.focused_surface;
@@ -113,7 +114,7 @@ static void handle_ti_commit(struct wl_listener *listener, void *data) {
 	struct taiji_text_input *ti =
 		wl_container_of(listener, ti, commit);
 	struct taiji_text_input_bridge *bridge = ti->bridge;
-	if (bridge->active != ti->input) {
+	if (bridge == NULL || bridge->active != ti->input) {
 		return;
 	}
 	if (bridge->input_method != NULL) {
@@ -126,7 +127,9 @@ static void handle_ti_disable(struct wl_listener *listener, void *data) {
 	(void)data;
 	struct taiji_text_input *ti =
 		wl_container_of(listener, ti, disable);
-	sync_active(ti->bridge);
+	if (ti->bridge != NULL) {
+		sync_active(ti->bridge);
+	}
 }
 
 static void handle_ti_destroy(struct wl_listener *listener, void *data) {
@@ -134,13 +137,22 @@ static void handle_ti_destroy(struct wl_listener *listener, void *data) {
 	struct taiji_text_input *ti =
 		wl_container_of(listener, ti, destroy);
 	struct taiji_text_input_bridge *bridge = ti->bridge;
-	if (bridge->active == ti->input) {
+	if (bridge != NULL && bridge->active == ti->input) {
+		if (bridge->input_method != NULL) {
+			wlr_input_method_v2_send_deactivate(bridge->input_method);
+			wlr_input_method_v2_send_done(bridge->input_method);
+		}
+		bridge->active = NULL;
 		sync_active(bridge);
 	}
-	wl_list_remove(&ti->enable.link);
-	wl_list_remove(&ti->commit.link);
-	wl_list_remove(&ti->disable.link);
-	wl_list_remove(&ti->destroy.link);
+	if (bridge != NULL && taiji_link_linked(&ti->link)) {
+		wl_list_remove(&ti->link);
+		wl_list_init(&ti->link);
+	}
+	taiji_list_remove_safe(&ti->enable.link);
+	taiji_list_remove_safe(&ti->commit.link);
+	taiji_list_remove_safe(&ti->disable.link);
+	taiji_list_remove_safe(&ti->destroy.link);
 	free(ti);
 }
 
@@ -148,12 +160,20 @@ static void handle_new_text_input(struct wl_listener *listener, void *data) {
 	struct taiji_text_input_bridge *bridge =
 		wl_container_of(listener, bridge, new_text_input);
 	struct wlr_text_input_v3 *input = data;
+	if (input == NULL || bridge == NULL) {
+		return;
+	}
 	struct taiji_text_input *ti = calloc(1, sizeof(*ti));
 	if (ti == NULL) {
 		return;
 	}
 	ti->bridge = bridge;
 	ti->input = input;
+	wl_list_init(&ti->link);
+	wl_list_init(&ti->enable.link);
+	wl_list_init(&ti->commit.link);
+	wl_list_init(&ti->disable.link);
+	wl_list_init(&ti->destroy.link);
 	ti->enable.notify = handle_ti_enable;
 	wl_signal_add(&input->events.enable, &ti->enable);
 	ti->commit.notify = handle_ti_commit;
@@ -162,6 +182,7 @@ static void handle_new_text_input(struct wl_listener *listener, void *data) {
 	wl_signal_add(&input->events.disable, &ti->disable);
 	ti->destroy.notify = handle_ti_destroy;
 	wl_signal_add(&input->events.destroy, &ti->destroy);
+	wl_list_insert(&bridge->text_inputs, &ti->link);
 
 	struct taiji_server *server = bridge->server;
 	struct wlr_surface *focused = server->seat != NULL ?
@@ -204,9 +225,10 @@ static void handle_im_destroy(struct wl_listener *listener, void *data) {
 	(void)data;
 	struct taiji_text_input_bridge *bridge =
 		wl_container_of(listener, bridge, im_destroy);
-	wl_list_remove(&bridge->im_commit.link);
-	wl_list_remove(&bridge->im_destroy.link);
+	taiji_list_remove_safe(&bridge->im_commit.link);
+	taiji_list_remove_safe(&bridge->im_destroy.link);
 	bridge->input_method = NULL;
+	/* The active text input must be re-activated with the next input method. */
 	bridge->active = NULL;
 }
 
@@ -214,11 +236,22 @@ static void handle_new_input_method(struct wl_listener *listener, void *data) {
 	struct taiji_text_input_bridge *bridge =
 		wl_container_of(listener, bridge, new_input_method);
 	struct wlr_input_method_v2 *im = data;
+	if (im == NULL || bridge == NULL) {
+		return;
+	}
 	if (bridge->input_method != NULL) {
+		if (bridge->input_method == im) {
+			return;
+		}
+		wlr_log(WLR_INFO,
+			"text-input: ignoring duplicate input-method-v2 client");
+		wlr_input_method_v2_send_unavailable(im);
 		return;
 	}
 	bridge->input_method = im;
 	bridge->active = NULL;
+	taiji_list_remove_safe(&bridge->im_commit.link);
+	taiji_list_remove_safe(&bridge->im_destroy.link);
 	bridge->im_commit.notify = handle_im_commit;
 	wl_signal_add(&im->events.commit, &bridge->im_commit);
 	bridge->im_destroy.notify = handle_im_destroy;
@@ -232,6 +265,9 @@ static void handle_keyboard_focus_change(struct wl_listener *listener,
 		wl_container_of(listener, bridge, keyboard_focus_change);
 	struct wlr_seat_keyboard_focus_change_event *event = data;
 	struct wlr_surface *new_surface = event->new_surface;
+	if (bridge->ti_manager == NULL) {
+		return;
+	}
 
 	struct wlr_text_input_v3 *input;
 	wl_list_for_each(input, &bridge->ti_manager->text_inputs, link) {
@@ -263,6 +299,12 @@ void taiji_text_input_init(struct taiji_server *server) {
 		return;
 	}
 	bridge->server = server;
+	wl_list_init(&bridge->text_inputs);
+	taiji_list_remove_safe(&bridge->new_text_input.link);
+	taiji_list_remove_safe(&bridge->new_input_method.link);
+	taiji_list_remove_safe(&bridge->keyboard_focus_change.link);
+	taiji_list_remove_safe(&bridge->im_commit.link);
+	taiji_list_remove_safe(&bridge->im_destroy.link);
 	bridge->ti_manager =
 		wlr_text_input_manager_v3_create(server->wl_display);
 	bridge->im_manager =
@@ -285,4 +327,28 @@ void taiji_text_input_init(struct taiji_server *server) {
 	}
 	server->text_input_bridge = bridge;
 	wlr_log(WLR_INFO, "text-input-v3 + input-method-v2 bridge ready");
+}
+
+void taiji_text_input_fini(struct taiji_server *server) {
+	if (server == NULL || server->text_input_bridge == NULL) {
+		return;
+	}
+	struct taiji_text_input_bridge *bridge = server->text_input_bridge;
+	server->text_input_bridge = NULL;
+	struct taiji_text_input *ti, *tmp;
+	wl_list_for_each_safe(ti, tmp, &bridge->text_inputs, link) {
+		wl_list_remove(&ti->link);
+		wl_list_init(&ti->link);
+		taiji_list_remove_safe(&ti->enable.link);
+		taiji_list_remove_safe(&ti->commit.link);
+		taiji_list_remove_safe(&ti->disable.link);
+		taiji_list_remove_safe(&ti->destroy.link);
+		free(ti);
+	}
+	taiji_list_remove_safe(&bridge->im_commit.link);
+	taiji_list_remove_safe(&bridge->im_destroy.link);
+	taiji_list_remove_safe(&bridge->keyboard_focus_change.link);
+	taiji_list_remove_safe(&bridge->new_text_input.link);
+	taiji_list_remove_safe(&bridge->new_input_method.link);
+	free(bridge);
 }

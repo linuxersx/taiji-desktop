@@ -1675,7 +1675,6 @@ void ui_build_modal_help(App *app)
                             hl, hv, hn, "手柄按键 / 键盘按键",
                             "A / B / Esc 关闭", NULL, NULL, false);
     }
-    int desc_x = 36 + label_w;
     int desc_w = 768 - label_w - 14;
     lv_obj_update_layout(panel);
     int panel_h = ui_unscale_y(lv_obj_get_height(panel));

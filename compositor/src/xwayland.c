@@ -278,11 +278,21 @@ static void x11_map(struct wl_listener *listener, void *data) {
 
 static void x11_unmap(struct wl_listener *listener, void *data) {
 	struct taiji_x11_view *view = wl_container_of(listener, view, unmap);
+	struct taiji_server *server = view->server;
+	struct wlr_surface *surface = view->xsurface != NULL ?
+		view->xsurface->surface : NULL;
 	(void)data;
+	bool was_focused = server != NULL && server->seat != NULL &&
+		surface != NULL &&
+		server->seat->keyboard_state.focused_surface == surface;
 	if (view->mapped) {
 		view->mapped = false;
-		wl_list_remove(&view->link);
-		wl_list_init(&view->link);
+		taiji_list_remove_safe(&view->link);
+	}
+	wl_list_init(&view->link);
+	if (was_focused && server != NULL && server->seat != NULL) {
+		wlr_seat_keyboard_clear_focus(server->seat);
+		taiji_workspace_focus(server);
 	}
 }
 
@@ -358,6 +368,12 @@ static void x11_associate(struct wl_listener *listener, void *data) {
 	if (view->xsurface == NULL || view->xsurface->surface == NULL) {
 		return;
 	}
+	/* Re-association can happen more than once for one X11 surface.  Drop
+	 * any previous surface listeners first so they are never registered
+	 * twice. */
+	taiji_list_remove_safe(&view->map.link);
+	taiji_list_remove_safe(&view->unmap.link);
+	taiji_list_remove_safe(&view->commit.link);
 	if (view->scene_tree != NULL) {
 		wlr_scene_node_destroy(&view->scene_tree->node);
 		view->scene_tree = NULL;
@@ -374,6 +390,9 @@ static void x11_associate(struct wl_listener *listener, void *data) {
 	if (wlr_scene_surface_create(view->scene_tree,
 			view->xsurface->surface) == NULL) {
 		wlr_log(WLR_ERROR, "failed to create X11 scene surface");
+		wlr_scene_node_destroy(&view->scene_tree->node);
+		view->scene_tree = NULL;
+		return;
 	}
 	view->map.notify = x11_map;
 	wl_signal_add(&view->xsurface->surface->events.map, &view->map);
@@ -385,46 +404,60 @@ static void x11_associate(struct wl_listener *listener, void *data) {
 
 static void x11_dissociate(struct wl_listener *listener, void *data) {
 	struct taiji_x11_view *view = wl_container_of(listener, view, dissociate);
+	struct taiji_server *server = view->server;
+	struct wlr_surface *surface = view->xsurface != NULL ?
+		view->xsurface->surface : NULL;
 	(void)data;
-	wl_list_remove(&view->map.link);
-	wl_list_remove(&view->unmap.link);
-	/* The surface is going away; drop the commit listener with it.  Leaving
-	 * it linked made wlroots abort when X11 windows were destroyed (closing
-	 * an app killed the whole compositor).  Re-associating also used to add
-	 * a second listener each time. */
-	wl_list_remove(&view->commit.link);
-	wl_list_init(&view->map.link);
-	wl_list_init(&view->unmap.link);
-	wl_list_init(&view->commit.link);
+	bool was_focused = server != NULL && server->seat != NULL &&
+		surface != NULL &&
+		server->seat->keyboard_state.focused_surface == surface;
+	taiji_list_remove_safe(&view->map.link);
+	taiji_list_remove_safe(&view->unmap.link);
+	taiji_list_remove_safe(&view->commit.link);
 	if (view->mapped) {
 		view->mapped = false;
-		wl_list_remove(&view->link);
-		wl_list_init(&view->link);
+		taiji_list_remove_safe(&view->link);
 	}
+	wl_list_init(&view->link);
 	if (view->scene_tree != NULL) {
 		wlr_scene_node_destroy(&view->scene_tree->node);
 		view->scene_tree = NULL;
+	}
+	if (was_focused && server != NULL && server->seat != NULL) {
+		wlr_seat_keyboard_clear_focus(server->seat);
+		taiji_workspace_focus(server);
 	}
 }
 
 static void x11_destroy(struct wl_listener *listener, void *data) {
 	struct taiji_x11_view *view = wl_container_of(listener, view, destroy);
+	struct taiji_server *server = view->server;
+	struct wlr_surface *surface = view->xsurface != NULL ?
+		view->xsurface->surface : NULL;
 	(void)data;
+	bool was_focused = server != NULL && server->seat != NULL &&
+		surface != NULL &&
+		server->seat->keyboard_state.focused_surface == surface;
 	if (view->mapped) {
-		wl_list_remove(&view->link);
+		view->mapped = false;
 	}
-	wl_list_remove(&view->map.link);
-	wl_list_remove(&view->unmap.link);
-	wl_list_remove(&view->commit.link);
-	wl_list_remove(&view->associate.link);
-	wl_list_remove(&view->dissociate.link);
-	wl_list_remove(&view->destroy.link);
-	wl_list_remove(&view->request_configure.link);
-	wl_list_remove(&view->request_fullscreen.link);
-	wl_list_remove(&view->request_activate.link);
-	wl_list_remove(&view->request_close.link);
-	wl_list_remove(&view->set_class.link);
-	wl_list_remove(&view->set_title.link);
+	taiji_list_remove_safe(&view->link);
+	taiji_list_remove_safe(&view->map.link);
+	taiji_list_remove_safe(&view->unmap.link);
+	taiji_list_remove_safe(&view->commit.link);
+	taiji_list_remove_safe(&view->associate.link);
+	taiji_list_remove_safe(&view->dissociate.link);
+	taiji_list_remove_safe(&view->destroy.link);
+	taiji_list_remove_safe(&view->request_configure.link);
+	taiji_list_remove_safe(&view->request_fullscreen.link);
+	taiji_list_remove_safe(&view->request_activate.link);
+	taiji_list_remove_safe(&view->request_close.link);
+	taiji_list_remove_safe(&view->set_class.link);
+	taiji_list_remove_safe(&view->set_title.link);
+	if (was_focused && server != NULL && server->seat != NULL) {
+		wlr_seat_keyboard_clear_focus(server->seat);
+		taiji_workspace_focus(server);
+	}
 	free(view);
 }
 
@@ -470,7 +503,8 @@ static void server_new_x11_surface(struct wl_listener *listener, void *data) {
 	if (xsurface->surface != NULL) {
 		x11_associate(&view->associate, NULL);
 	}
-	if (xsurface->surface != NULL && xsurface->surface->mapped) {
+	if (view->scene_tree != NULL && xsurface->surface != NULL &&
+			xsurface->surface->mapped) {
 		x11_map(&view->map, NULL);
 	}
 	wlr_log(WLR_INFO, "new X11 surface class=%s title=%s",
@@ -526,11 +560,28 @@ void taiji_xwayland_init(struct taiji_server *server) {
 			snprintf(server->xwayland_display_file,
 				sizeof(server->xwayland_display_file),
 				"%s/taiji-xwayland.display", rt);
-			FILE *f = fopen(server->xwayland_display_file, "w");
-			if (f != NULL) {
-				fprintf(f, "%s\n", server->xwayland->display_name);
-				fclose(f);
-				chmod(server->xwayland_display_file, 0644);
+			char tmp[sizeof(server->xwayland_display_file) + 32];
+			snprintf(tmp, sizeof(tmp), "%s.tmp.XXXXXX",
+				server->xwayland_display_file);
+			int fd = mkstemp(tmp);
+			if (fd >= 0) {
+				char line[128];
+				int len = snprintf(line, sizeof(line), "%s\n",
+					server->xwayland->display_name);
+				bool ok = len > 0 && len < (int)sizeof(line) &&
+					write(fd, line, (size_t)len) == len;
+				if (close(fd) != 0) {
+					ok = false;
+				}
+				if (ok) {
+					chmod(tmp, 0644);
+					if (rename(tmp,
+							server->xwayland_display_file) != 0) {
+						unlink(tmp);
+					}
+				} else {
+					unlink(tmp);
+				}
 			}
 		}
 		wlr_log(WLR_INFO, "XWayland DISPLAY=%s (lazy)",

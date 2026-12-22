@@ -65,6 +65,7 @@ void taiji_workspace_switch(struct taiji_server *server,
 	if (workspace < 0 || workspace >= TAIJI_WORKSPACE_COUNT) {
 		return;
 	}
+	taiji_ipc_cancel_deferred_workspace(server, "error cancelled\n");
 	server->active_workspace = workspace;
 	server->overlay_active = false;
 	for (int i = 0; i < TAIJI_WORKSPACE_COUNT; i++) {
@@ -77,6 +78,7 @@ void taiji_workspace_switch(struct taiji_server *server,
 
 void taiji_workspace_set_overlay(struct taiji_server *server, bool on) {
 	if (server == NULL) return;
+	taiji_ipc_cancel_deferred_workspace(server, "error cancelled\n");
 	server->overlay_active = on;
 	if (on) {
 		struct wlr_scene_tree *tree =
@@ -136,6 +138,9 @@ struct taiji_view *taiji_focused_view(struct taiji_server *server) {
 }
 
 void taiji_workspace_focus(struct taiji_server *server) {
+	if (taiji_layer_focus_exclusive_keyboard(server, NULL)) {
+		return;
+	}
 	struct taiji_view *view;
 	wl_list_for_each(view, &server->views, link) {
 		if (!view->mapped || view->workspace != server->active_workspace) {
@@ -235,10 +240,11 @@ static int handle_signal(int signo, void *data) {
 static int handle_sigchld(int signo, void *data) {
 	struct taiji_server *server = data;
 	int status;
-	pid_t pid;
-
 	(void)signo;
-	while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+	/* Only reap our own tracked startup child.  waitpid(-1, ...) would steal
+	 * exit status from wlroots children such as Xwayland. */
+	if (server->child_pid > 0) {
+		pid_t pid = waitpid(server->child_pid, &status, WNOHANG);
 		if (pid == server->child_pid) {
 			wlr_log(WLR_INFO, "startup client pid=%d exited (status=%d)",
 				(int)pid, status);
@@ -313,6 +319,23 @@ static void server_finish_child(struct taiji_server *server) {
 	waitpid(pid, NULL, 0);
 }
 
+static void background_layout_change(struct wl_listener *listener,
+		void *data) {
+	struct taiji_server *server =
+		wl_container_of(listener, server, background_layout_change);
+	(void)data;
+	if (server->background_rect == NULL || server->output_layout == NULL) {
+		return;
+	}
+	struct wlr_box box = {0};
+	wlr_output_layout_get_box(server->output_layout, NULL, &box);
+	if (box.width <= 0 || box.height <= 0) {
+		return;
+	}
+	wlr_scene_node_set_position(&server->background_rect->node, box.x, box.y);
+	wlr_scene_rect_set_size(server->background_rect, box.width, box.height);
+}
+
 bool taiji_server_init(struct taiji_server *server,
 		const struct taiji_config *config) {
 	memset(server, 0, sizeof(*server));
@@ -324,7 +347,13 @@ bool taiji_server_init(struct taiji_server *server,
 	wl_list_init(&server->keyboards);
 	wl_list_init(&server->layer_surfaces);
 	wl_list_init(&server->x11_views);
+	wl_list_init(&server->input_trackers);
 	server->ipc_fd = -1;
+	server->deferred_ws_client = -1;
+	server->output_power_client = -1;
+	taiji_list_remove_safe(&server->wallpaper_layout_change.link);
+	taiji_list_remove_safe(&server->background_layout_change.link);
+	taiji_list_remove_safe(&server->osd_layout_change.link);
 
 	/* Initialize listener links up front so partial init failures can still be
 	 * cleaned up safely. */
@@ -454,13 +483,29 @@ bool taiji_server_init(struct taiji_server *server,
 
 	server->output_layout =
 		wlr_output_layout_create(server->wl_display);
+	if (server->output_layout == NULL) {
+		wlr_log(WLR_ERROR, "failed to create output layout");
+		return false;
+	}
 	wlr_xdg_output_manager_v1_create(server->wl_display,
 		server->output_layout);
 	server->scene = wlr_scene_create();
+	if (server->scene == NULL) {
+		wlr_log(WLR_ERROR, "failed to create scene");
+		return false;
+	}
 	server->scene_layout =
 		wlr_scene_attach_output_layout(server->scene, server->output_layout);
+	if (server->scene_layout == NULL) {
+		wlr_log(WLR_ERROR, "failed to attach scene output layout");
+		return false;
+	}
 
 	server->background_tree = wlr_scene_tree_create(&server->scene->tree);
+	if (server->background_tree == NULL) {
+		wlr_log(WLR_ERROR, "failed to create background scene tree");
+		return false;
+	}
 	server->layer_background_tree =
 		wlr_scene_tree_create(&server->scene->tree);
 	server->layer_bottom_tree =
@@ -486,10 +531,14 @@ bool taiji_server_init(struct taiji_server *server,
 	/* Desktop backdrop. Kept behind every toplevel so screenshots make it
 	 * obvious that our compositor (not sway) drew the frame. */
 	float bg[4] = { 0.035f, 0.055f, 0.09f, 1.0f };
-	struct wlr_scene_rect *background = wlr_scene_rect_create(
-		server->background_tree, 8192, 8192, bg);
-	if (background != NULL) {
-		wlr_scene_node_set_position(&background->node, 0, 0);
+	server->background_rect = wlr_scene_rect_create(
+		server->background_tree, 1, 1, bg);
+	if (server->background_rect != NULL) {
+		wlr_scene_node_set_position(&server->background_rect->node, 0, 0);
+		server->background_layout_change.notify = background_layout_change;
+		wl_signal_add(&server->output_layout->events.change,
+			&server->background_layout_change);
+		background_layout_change(&server->background_layout_change, NULL);
 	}
 	taiji_wallpaper_init(server);
 
@@ -564,6 +613,14 @@ static int repaint_timer(void *data) {
 		struct wlr_scene_output *scene_output =
 			wlr_scene_get_scene_output(server->scene, output->wlr_output);
 		if (scene_output == NULL) {
+			continue;
+		}
+		if (server->output_power_pause) {
+			/* Match output_frame(): stop issuing commits so the last
+			 * page flip can retire before the deferred DPMS commit. */
+			struct timespec pause_now;
+			clock_gettime(CLOCK_MONOTONIC, &pause_now);
+			wlr_scene_output_send_frame_done(scene_output, &pause_now);
 			continue;
 		}
 		taiji_blur_before_commit(server, output->wlr_output);
@@ -652,72 +709,96 @@ uint64_t taiji_workspace_latest_seq(struct taiji_server *server,
 }
 
 void taiji_server_fini(struct taiji_server *server) {
+	if (server == NULL) {
+		return;
+	}
 	taiji_ipc_fini(server);
 	server_finish_child(server);
 
 	if (server->wl_display != NULL) {
 		wl_display_destroy_clients(server->wl_display);
 	}
+	taiji_text_input_fini(server);
 	taiji_xwayland_fini(server);
+	taiji_wallpaper_fini(server);
 
 	if (server->sigint_source != NULL) {
 		wl_event_source_remove(server->sigint_source);
+		server->sigint_source = NULL;
 	}
 	if (server->sigterm_source != NULL) {
 		wl_event_source_remove(server->sigterm_source);
+		server->sigterm_source = NULL;
 	}
 	if (server->sigchld_source != NULL) {
 		wl_event_source_remove(server->sigchld_source);
+		server->sigchld_source = NULL;
 	}
 	if (server->repaint_source != NULL) {
 		wl_event_source_remove(server->repaint_source);
+		server->repaint_source = NULL;
 	}
 	taiji_osd_fini(server);
 	taiji_blur_fini(server);
+	taiji_input_fini(server);
 
 	/* Detach every listener before destroying the objects they watch. wlroots
 	 * asserts that signal listener lists are empty at destroy time. */
-	wl_list_remove(&server->new_output.link);
-	wl_list_remove(&server->new_xdg_toplevel.link);
-	wl_list_remove(&server->new_xdg_popup.link);
-	wl_list_remove(&server->new_input.link);
-	wl_list_remove(&server->new_virtual_keyboard.link);
-	wl_list_remove(&server->new_virtual_pointer.link);
-	wl_list_remove(&server->new_layer_surface.link);
-	wl_list_remove(&server->new_decoration.link);
-	wl_list_remove(&server->cursor_motion.link);
-	wl_list_remove(&server->cursor_motion_absolute.link);
-	wl_list_remove(&server->cursor_button.link);
-	wl_list_remove(&server->cursor_axis.link);
-	wl_list_remove(&server->cursor_frame.link);
-	wl_list_remove(&server->cursor_touch_down.link);
-	wl_list_remove(&server->cursor_touch_up.link);
-	wl_list_remove(&server->cursor_touch_motion.link);
-	wl_list_remove(&server->cursor_touch_cancel.link);
-	wl_list_remove(&server->cursor_touch_frame.link);
-	wl_list_remove(&server->seat_request_cursor.link);
-	wl_list_remove(&server->seat_pointer_focus_change.link);
-	wl_list_remove(&server->seat_request_set_selection.link);
+	taiji_list_remove_safe(&server->new_output.link);
+	taiji_list_remove_safe(&server->new_xdg_toplevel.link);
+	taiji_list_remove_safe(&server->new_xdg_popup.link);
+	taiji_list_remove_safe(&server->new_input.link);
+	taiji_list_remove_safe(&server->new_virtual_keyboard.link);
+	taiji_list_remove_safe(&server->new_virtual_pointer.link);
+	taiji_list_remove_safe(&server->new_layer_surface.link);
+	taiji_list_remove_safe(&server->new_decoration.link);
+	taiji_list_remove_safe(&server->new_x11_surface.link);
+	taiji_list_remove_safe(&server->xwayland_ready.link);
+	taiji_list_remove_safe(&server->xwayland_destroy.link);
+	taiji_list_remove_safe(&server->cursor_motion.link);
+	taiji_list_remove_safe(&server->cursor_motion_absolute.link);
+	taiji_list_remove_safe(&server->cursor_button.link);
+	taiji_list_remove_safe(&server->cursor_axis.link);
+	taiji_list_remove_safe(&server->cursor_frame.link);
+	taiji_list_remove_safe(&server->cursor_touch_down.link);
+	taiji_list_remove_safe(&server->cursor_touch_up.link);
+	taiji_list_remove_safe(&server->cursor_touch_motion.link);
+	taiji_list_remove_safe(&server->cursor_touch_cancel.link);
+	taiji_list_remove_safe(&server->cursor_touch_frame.link);
+	taiji_list_remove_safe(&server->seat_request_cursor.link);
+	taiji_list_remove_safe(&server->seat_pointer_focus_change.link);
+	taiji_list_remove_safe(&server->seat_request_set_selection.link);
+	taiji_list_remove_safe(&server->wallpaper_layout_change.link);
+	taiji_list_remove_safe(&server->background_layout_change.link);
+	taiji_list_remove_safe(&server->osd_layout_change.link);
 
 	if (server->scene != NULL) {
 		wlr_scene_node_destroy(&server->scene->tree.node);
+		server->scene = NULL;
+		server->background_rect = NULL;
 	}
 	if (server->cursor_mgr != NULL) {
 		wlr_xcursor_manager_destroy(server->cursor_mgr);
+		server->cursor_mgr = NULL;
 	}
 	if (server->cursor != NULL) {
 		wlr_cursor_destroy(server->cursor);
+		server->cursor = NULL;
 	}
 	if (server->allocator != NULL) {
 		wlr_allocator_destroy(server->allocator);
+		server->allocator = NULL;
 	}
 	if (server->renderer != NULL) {
 		wlr_renderer_destroy(server->renderer);
+		server->renderer = NULL;
 	}
 	if (server->backend != NULL) {
 		wlr_backend_destroy(server->backend);
+		server->backend = NULL;
 	}
 	if (server->wl_display != NULL) {
 		wl_display_destroy(server->wl_display);
+		server->wl_display = NULL;
 	}
 }

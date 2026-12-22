@@ -2,6 +2,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
+#include <poll.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +29,81 @@
 #include "taiji-compositor/thumbnail.h"
 #include "taiji-compositor/view.h"
 #include "taiji-compositor/xwayland.h"
+
+#define IPC_MAX_LINE 1024
+#define IPC_CLIENT_TIMEOUT_MS 2000
+#define IPC_WRITE_POLL_MS 20
+
+static bool buf_append(char *out, size_t out_size, size_t *used,
+		const char *fmt, ...) __attribute__((format(printf, 4, 5)));
+
+static bool buf_append(char *out, size_t out_size, size_t *used,
+		const char *fmt, ...) {
+	if (out == NULL || out_size == 0 || used == NULL || *used >= out_size) {
+		return false;
+	}
+	va_list ap;
+	va_start(ap, fmt);
+	int n = vsnprintf(out + *used, out_size - *used, fmt, ap);
+	va_end(ap);
+	if (n < 0) {
+		out[*used] = '\0';
+		return false;
+	}
+	if ((size_t)n >= out_size - *used) {
+		*used = out_size - 1;
+		out[*used] = '\0';
+		return false;
+	}
+	*used += (size_t)n;
+	return true;
+}
+
+static bool ipc_write_all(int fd, const char *data, size_t len) {
+	if (fd < 0 || data == NULL) {
+		return false;
+	}
+	size_t off = 0;
+	int retries = 0;
+	while (off < len) {
+		ssize_t n = send(fd, data + off, len - off,
+			MSG_NOSIGNAL | MSG_DONTWAIT);
+		if (n > 0) {
+			off += (size_t)n;
+			continue;
+		}
+		if (n < 0 && errno == EINTR) {
+			continue;
+		}
+		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (++retries > 5) {
+				return false;
+			}
+			struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+			int pr = poll(&pfd, 1, IPC_WRITE_POLL_MS);
+			if (pr < 0 && errno == EINTR) {
+				retries--;
+				continue;
+			}
+			if (pr <= 0) {
+				return false;
+			}
+			continue;
+		}
+		return false;
+	}
+	return true;
+}
+
+static void ipc_write_close(int client, const char *reply) {
+	if (client < 0) {
+		return;
+	}
+	if (reply != NULL) {
+		ipc_write_all(client, reply, strlen(reply));
+	}
+	close(client);
+}
 
 static void json_escape(char *out, size_t out_size, const char *in) {
 	size_t j = 0;
@@ -139,7 +217,9 @@ static size_t append_windows_json(struct taiji_server *server, char *out,
 		size_t out_size) {
 	struct taiji_view *focused_view = taiji_focused_view(server);
 	size_t used = 0;
-	used += (size_t)snprintf(out + used, out_size - used, "\"nodes\":[");
+	if (!buf_append(out, out_size, &used, "\"nodes\":[")) {
+		return used;
+	}
 	bool first = true;
 	struct taiji_view *view;
 	wl_list_for_each(view, &server->views, link) {
@@ -151,7 +231,8 @@ static size_t append_windows_json(struct taiji_server *server, char *out,
 		char app_id[256], title[512];
 		json_escape(app_id, sizeof(app_id), view->xdg_toplevel->app_id);
 		json_escape(title, sizeof(title), view->xdg_toplevel->title);
-		used += (size_t)snprintf(out + used, out_size - used,
+		char node[2048];
+		int n = snprintf(node, sizeof(node),
 			"%s{\"id\":%d,\"pid\":%d,\"app_id\":\"%s\",\"name\":\"%s\","
 			"\"type\":\"con\",\"focused\":%s,\"visible\":%s,"
 			"\"workspace\":\"%s\",\"fullscreen\":%s,"
@@ -163,10 +244,13 @@ static size_t append_windows_json(struct taiji_server *server, char *out,
 			taiji_workspace_name(view->workspace),
 			view->fullscreen ? "true" : "false",
 			x, y, width, height);
-		first = false;
-		if (used >= out_size) {
+		if (n < 0 || (size_t)n >= sizeof(node)) {
 			break;
 		}
+		if (!buf_append(out, out_size, &used, "%s", node)) {
+			break;
+		}
+		first = false;
 	}
 	struct taiji_x11_view *xv;
 	struct taiji_x11_view *focused_xv = focused_x11(server);
@@ -179,7 +263,8 @@ static size_t append_windows_json(struct taiji_server *server, char *out,
 		char class_name[256], title[512];
 		json_escape(class_name, sizeof(class_name), xv->xsurface->class);
 		json_escape(title, sizeof(title), xv->xsurface->title);
-		used += (size_t)snprintf(out + used, out_size - used,
+		char node[2048];
+		int n = snprintf(node, sizeof(node),
 			"%s{\"id\":%d,\"pid\":%d,\"app_id\":\"%s\",\"name\":\"%s\","
 			"\"type\":\"con\",\"focused\":%s,\"visible\":%s,"
 			"\"workspace\":\"%s\",\"fullscreen\":%s,\"x11\":true,"
@@ -190,47 +275,60 @@ static size_t append_windows_json(struct taiji_server *server, char *out,
 			taiji_workspace_name(xv->workspace),
 			xv->fullscreen ? "true" : "false",
 			x, y, width, height);
-		first = false;
-		if (used >= out_size) {
+		if (n < 0 || (size_t)n >= sizeof(node)) {
 			break;
 		}
+		if (!buf_append(out, out_size, &used, "%s", node)) {
+			break;
+		}
+		first = false;
 	}
-	used += (size_t)snprintf(out + used, out_size - used, "]");
+	buf_append(out, out_size, &used, "]");
 	return used;
 }
 
 static size_t get_tree_json(struct taiji_server *server, char *out,
 		size_t out_size) {
 	size_t used = 0;
-	used += (size_t)snprintf(out + used, out_size - used,
-		"{\"type\":\"root\",\"name\":\"root\",\"workspace\":\"%s\",",
-		taiji_workspace_name(server->active_workspace));
+	if (!buf_append(out, out_size, &used,
+			"{\"type\":\"root\",\"name\":\"root\",\"workspace\":\"%s\",",
+			taiji_workspace_name(server->active_workspace))) {
+		return used;
+	}
 	used += append_windows_json(server, out + used, out_size - used);
-	used += (size_t)snprintf(out + used, out_size - used, "}\n");
+	if (used < out_size) {
+		buf_append(out, out_size, &used, "}\n");
+	}
 	return used;
 }
 
 static size_t get_outputs_json(struct taiji_server *server, char *out,
 		size_t out_size) {
 	size_t used = 0;
-	used += (size_t)snprintf(out + used, out_size - used, "[");
+	if (!buf_append(out, out_size, &used, "[")) {
+		return used;
+	}
 	bool first = true;
 	struct taiji_output *output;
 	wl_list_for_each(output, &server->outputs, link) {
 		struct wlr_box box = {0};
 		wlr_output_layout_get_box(server->output_layout,
 			output->wlr_output, &box);
-		used += (size_t)snprintf(out + used, out_size - used,
+		char node[512];
+		int n = snprintf(node, sizeof(node),
 			"%s{\"name\":\"%s\",\"focused\":true,\"scale\":%.4f,"
 			"\"rect\":{\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d}}",
 			first ? "" : ",", output->wlr_output->name,
 			output->wlr_output->scale, box.x, box.y, box.width, box.height);
-		first = false;
-		if (used >= out_size) {
+		if (n < 0 || (size_t)n >= sizeof(node)) {
 			break;
 		}
+		if (!buf_append(out, out_size, &used, "%s", node)) {
+			break;
+		}
+		first = false;
 	}
-	used += (size_t)snprintf(out + used, out_size - used, "]\n");
+	buf_append(out, out_size, &used, "]\n");
 	return used;
 }
 
@@ -369,8 +467,12 @@ static void handle_command(struct taiji_server *server, char *line,
 			if (end != seq_arg && (end == NULL || *end == '\0'))
 				min_seq = (uint64_t)v;
 		}
-		if (server->deferred_ws_pending) {
+		if (server->deferred_ws_pending || server->output_power_pending) {
 			snprintf(out, out_size, "error busy\n");
+			return;
+		}
+		if (server->deferred_ws_timer == NULL) {
+			snprintf(out, out_size, "error unavailable\n");
 			return;
 		}
 		uint64_t cur = taiji_workspace_latest_seq(server,
@@ -399,6 +501,8 @@ static void handle_command(struct taiji_server *server, char *line,
 		char *seq_arg = strtok_r(NULL, " \t\r\n", &save);
 		bool on = state_arg == NULL || strcmp(state_arg, "on") == 0;
 		if (!on) {
+			taiji_ipc_cancel_deferred_workspace(server,
+				"error cancelled\n");
 			taiji_workspace_set_overlay(server, false);
 			snprintf(out, out_size, "ok overlay=off\n");
 			return;
@@ -410,8 +514,12 @@ static void handle_command(struct taiji_server *server, char *line,
 			if (end != seq_arg && (end == NULL || *end == '\0'))
 				min_seq = (uint64_t)v;
 		}
-		if (server->deferred_ws_pending) {
+		if (server->deferred_ws_pending || server->output_power_pending) {
 			snprintf(out, out_size, "error busy\n");
+			return;
+		}
+		if (server->deferred_ws_timer == NULL) {
+			snprintf(out, out_size, "error unavailable\n");
 			return;
 		}
 		uint64_t cur = taiji_workspace_latest_seq(server,
@@ -517,7 +625,10 @@ static void handle_command(struct taiji_server *server, char *line,
 			snprintf(out, out_size, "error invalid-transform\n");
 			return;
 		}
-		taiji_server_set_output_transform(server, transform);
+		if (!taiji_server_set_output_transform(server, transform)) {
+			snprintf(out, out_size, "error commit-failed\n");
+			return;
+		}
 		snprintf(out, out_size, "ok transform=%s\n", value);
 	} else if (strcmp(cmd, "set-output-scale") == 0) {
 		char *value = strtok_r(NULL, " \t\r\n", &save);
@@ -527,11 +638,15 @@ static void handle_command(struct taiji_server *server, char *line,
 		}
 		char *end = NULL;
 		double scale = strtod(value, &end);
-		if (end == value || scale <= 0.0) {
+		if (end == value || end == NULL || *end != '\0' ||
+				!isfinite(scale) || scale < 0.5 || scale > 4.0) {
 			snprintf(out, out_size, "error invalid-scale\n");
 			return;
 		}
-		taiji_server_set_output_scale(server, scale);
+		if (!taiji_server_set_output_scale(server, scale)) {
+			snprintf(out, out_size, "error commit-failed\n");
+			return;
+		}
 		snprintf(out, out_size, "ok scale=%.2f\n", scale);
 	} else if (strcmp(cmd, "set-output-power") == 0) {
 		char *value = strtok_r(NULL, " \t\r\n", &save);
@@ -548,8 +663,12 @@ static void handle_command(struct taiji_server *server, char *line,
 			snprintf(out, out_size, "error invalid-power\n");
 			return;
 		}
-		if (server->output_power_pending) {
+		if (server->output_power_pending || server->deferred_ws_pending) {
 			snprintf(out, out_size, "error busy\n");
+			return;
+		}
+		if (server->output_power_timer == NULL) {
+			snprintf(out, out_size, "error unavailable\n");
 			return;
 		}
 		if (wl_list_empty(&server->outputs)) {
@@ -680,56 +799,180 @@ static void handle_command(struct taiji_server *server, char *line,
 	}
 }
 
+struct ipc_client {
+	struct taiji_server *server;
+	int fd;
+	char line[IPC_MAX_LINE];
+	size_t len;
+	struct wl_event_source *source;
+	struct wl_event_source *timer;
+};
+
+static void ipc_client_destroy(struct ipc_client *client, bool close_fd) {
+	if (client == NULL) {
+		return;
+	}
+	if (client->source != NULL) {
+		wl_event_source_remove(client->source);
+		client->source = NULL;
+	}
+	if (client->timer != NULL) {
+		wl_event_source_remove(client->timer);
+		client->timer = NULL;
+	}
+	if (close_fd && client->fd >= 0) {
+		close(client->fd);
+	}
+	client->fd = -1;
+	free(client);
+}
+
+static int ipc_client_timeout_cb(void *data) {
+	struct ipc_client *client = data;
+	if (client == NULL) {
+		return 0;
+	}
+	int cfd = client->fd;
+	client->fd = -1;
+	ipc_client_destroy(client, false);
+	ipc_write_close(cfd, "error timeout\n");
+	return 0;
+}
+
+static int ipc_client_readable(int fd, uint32_t mask, void *data) {
+	struct ipc_client *client = data;
+	struct taiji_server *server = client->server;
+	(void)fd;
+
+	bool got_line = false;
+	bool eof = false;
+	bool too_long = false;
+	for (;;) {
+		if (client->len >= sizeof(client->line) - 1) {
+			too_long = true;
+			break;
+		}
+		ssize_t n = recv(client->fd, client->line + client->len,
+			sizeof(client->line) - 1 - client->len, MSG_DONTWAIT);
+		if (n > 0) {
+			client->len += (size_t)n;
+			client->line[client->len] = '\0';
+			char *nl = memchr(client->line, '\n', client->len);
+			if (nl != NULL) {
+				*nl = '\0';
+				client->len = (size_t)(nl - client->line);
+				got_line = true;
+				break;
+			}
+			if (client->len >= sizeof(client->line) - 1) {
+				too_long = true;
+				break;
+			}
+			continue;
+		}
+		if (n == 0) {
+			eof = true;
+			break;
+		}
+		if (errno == EINTR) {
+			continue;
+		}
+		if (errno == EAGAIN || errno == EWOULDBLOCK) {
+			break;
+		}
+		ipc_client_destroy(client, true);
+		return 0;
+	}
+
+	if (too_long) {
+		int cfd = client->fd;
+		client->fd = -1;
+		ipc_client_destroy(client, false);
+		ipc_write_close(cfd, "error line-too-long\n");
+		return 0;
+	}
+	if (!got_line && eof && client->len > 0) {
+		client->line[client->len] = '\0';
+		got_line = true;
+	}
+	if (!got_line) {
+		if (eof || (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR))) {
+			ipc_client_destroy(client, true);
+		}
+		return 0;
+	}
+
+	char line[IPC_MAX_LINE];
+	size_t line_len = client->len;
+	if (line_len >= sizeof(line)) {
+		line_len = sizeof(line) - 1;
+	}
+	memcpy(line, client->line, line_len);
+	line[line_len] = '\0';
+	int cfd = client->fd;
+	client->fd = -1;
+	ipc_client_destroy(client, false);
+
+	char reply[8192];
+	reply[0] = '\0';
+	bool deferred = false;
+	handle_command(server, line, reply, sizeof(reply), cfd, &deferred);
+	if (deferred) {
+		/* The deferred command owns the client fd and writes the reply
+		 * from its timer/commit callback. */
+		return 0;
+	}
+	ipc_write_close(cfd, reply);
+	return 0;
+}
+
 static int handle_ipc_accept(int fd, uint32_t mask, void *data) {
 	struct taiji_server *server = data;
 	(void)mask;
 
-	int client = accept4(fd, NULL, NULL, SOCK_CLOEXEC);
-	if (client < 0) {
+	int client_fd = accept4(fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+	if (client_fd < 0) {
 		return 0;
 	}
-	struct timeval timeout = { .tv_sec = 2, .tv_usec = 0 };
-	setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-
-	char line[1024] = {0};
-	ssize_t n = recv(client, line, sizeof(line) - 1, 0);
-	if (n > 0) {
-		char reply[8192];
-		bool deferred = false;
-		handle_command(server, line, reply, sizeof(reply), client, &deferred);
-		if (deferred) {
-			/* The output-power timer writes the reply and closes it. */
-			return 0;
-		}
-		size_t len = strlen(reply);
-		size_t off = 0;
-		while (off < len) {
-			ssize_t written = write(client, reply + off, len - off);
-			if (written <= 0) {
-				break;
-			}
-			off += (size_t)written;
-		}
+	struct ipc_client *client = calloc(1, sizeof(*client));
+	if (client == NULL) {
+		close(client_fd);
+		return 0;
 	}
-	close(client);
+	client->server = server;
+	client->fd = client_fd;
+	struct wl_event_loop *loop =
+		wl_display_get_event_loop(server->wl_display);
+	client->source = wl_event_loop_add_fd(loop, client_fd,
+		WL_EVENT_READABLE, ipc_client_readable, client);
+	client->timer = wl_event_loop_add_timer(loop, ipc_client_timeout_cb,
+		client);
+	if (client->source == NULL || client->timer == NULL) {
+		ipc_client_destroy(client, true);
+		return 0;
+	}
+	wl_event_source_timer_update(client->timer, IPC_CLIENT_TIMEOUT_MS);
 	return 0;
 }
 
-static void ipc_write_close(int client, const char *reply) {
-	if (client < 0) return;
-	size_t len = strlen(reply);
-	size_t off = 0;
-	while (off < len) {
-		ssize_t written = write(client, reply + off, len - off);
-		if (written <= 0) break;
-		off += (size_t)written;
+void taiji_ipc_cancel_deferred_workspace(struct taiji_server *server,
+		const char *reply) {
+	if (server == NULL || !server->deferred_ws_pending) {
+		return;
 	}
-	close(client);
+	int client = server->deferred_ws_client;
+	server->deferred_ws_pending = false;
+	server->deferred_ws_client = -1;
+	server->deferred_ws_kind = 0;
+	if (server->deferred_ws_timer != NULL) {
+		wl_event_source_timer_update(server->deferred_ws_timer, 0);
+	}
+	ipc_write_close(client, reply != NULL ? reply : "error cancelled\n");
 }
 
 static void finish_deferred_workspace(struct taiji_server *server,
 		bool committed) {
-	if (!server->deferred_ws_pending) return;
+	if (server == NULL || !server->deferred_ws_pending) return;
 	int client = server->deferred_ws_client;
 	int kind = server->deferred_ws_kind;
 	enum taiji_workspace ws = server->deferred_ws;
@@ -772,34 +1015,33 @@ static int deferred_ws_timer_cb(void *data) {
 
 void taiji_ipc_finish_output_power(struct taiji_server *server, bool ok,
 		const char *err) {
+	if (server == NULL) {
+		return;
+	}
 	int client = server->output_power_client;
 	bool on = server->output_power_on;
 	server->output_power_client = -1;
 	server->output_power_pending = false;
-	if (client < 0) {
-		return;
+	if (server->output_power_timer != NULL) {
+		wl_event_source_timer_update(server->output_power_timer, 0);
 	}
-	char reply[160];
-	if (ok) {
-		snprintf(reply, sizeof(reply), "ok output-power=%s\n",
-			on ? "on" : "off");
-	} else {
-		snprintf(reply, sizeof(reply), "error %s\n",
-			err != NULL && err[0] != '\0' ? err : "output-power-failed");
-	}
-	size_t len = strlen(reply), off = 0;
-	while (off < len) {
-		ssize_t written = write(client, reply + off, len - off);
-		if (written <= 0) {
-			break;
+	if (client >= 0) {
+		char reply[160];
+		if (ok) {
+			snprintf(reply, sizeof(reply), "ok output-power=%s\n",
+				on ? "on" : "off");
+		} else {
+			snprintf(reply, sizeof(reply), "error %s\n",
+				err != NULL && err[0] != '\0' ?
+				err : "output-power-failed");
 		}
-		off += (size_t)written;
+		ipc_write_close(client, reply);
 	}
-	close(client);
 
-	if (on) {
-		/* Resume the normal frame path and repaint every output. */
-		server->output_power_pause = false;
+	/* Only a successful power-off keeps the frame path paused.  Any failure
+	 * (or a successful power-on) must resume normal commits. */
+	server->output_power_pause = !on && ok;
+	if (!server->output_power_pause) {
 		struct taiji_output *out;
 		wl_list_for_each(out, &server->outputs, link) {
 			if (out->wlr_output == NULL) {
@@ -817,18 +1059,28 @@ void taiji_ipc_finish_output_power(struct taiji_server *server, bool ok,
 
 static int output_power_timer_cb(void *data) {
 	struct taiji_server *server = data;
-	if (!server->output_power_pending) {
+	if (server == NULL || !server->output_power_pending) {
 		return 0;
 	}
 	bool on = server->output_power_on;
 	char err[128] = {0};
 	bool ok = taiji_output_set_power(server, on, err, sizeof(err));
-	server->output_power_pause = !on && ok;
 	taiji_ipc_finish_output_power(server, ok, err);
 	return 0;
 }
 
 bool taiji_ipc_init(struct taiji_server *server) {
+	if (server == NULL || server->wl_display == NULL) {
+		return false;
+	}
+	server->output_power_client = -1;
+	server->output_power_pending = false;
+	server->output_power_pause = false;
+	server->deferred_ws_client = -1;
+	server->deferred_ws_pending = false;
+	server->deferred_ws_kind = 0;
+	server->overlay_active = false;
+
 	unlink(server->ipc_path);
 	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (fd < 0) {
@@ -840,32 +1092,47 @@ bool taiji_ipc_init(struct taiji_server *server) {
 	if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 16) != 0) {
 		wlr_log_errno(WLR_ERROR, "bind/listen IPC %s", server->ipc_path);
 		close(fd);
+		unlink(server->ipc_path);
 		return false;
 	}
 	chmod(server->ipc_path, 0600);
+	server->ipc_socket_created = true;
 
-	server->output_power_client = -1;
-	server->output_power_pending = false;
-	server->output_power_pause = false;
-	server->output_power_timer = wl_event_loop_add_timer(
-		wl_display_get_event_loop(server->wl_display),
+	struct wl_event_loop *loop =
+		wl_display_get_event_loop(server->wl_display);
+	server->output_power_timer = wl_event_loop_add_timer(loop,
 		output_power_timer_cb, server);
-	server->deferred_ws_client = -1;
-	server->deferred_ws_pending = false;
-	server->deferred_ws_kind = 0;
-	server->overlay_active = false;
-	server->deferred_ws_timer = wl_event_loop_add_timer(
-		wl_display_get_event_loop(server->wl_display),
+	server->deferred_ws_timer = wl_event_loop_add_timer(loop,
 		deferred_ws_timer_cb, server);
+	if (server->output_power_timer == NULL ||
+			server->deferred_ws_timer == NULL) {
+		wlr_log(WLR_ERROR, "failed to create IPC timers");
+		if (server->output_power_timer != NULL) {
+			wl_event_source_remove(server->output_power_timer);
+			server->output_power_timer = NULL;
+		}
+		if (server->deferred_ws_timer != NULL) {
+			wl_event_source_remove(server->deferred_ws_timer);
+			server->deferred_ws_timer = NULL;
+		}
+		close(fd);
+		unlink(server->ipc_path);
+		server->ipc_socket_created = false;
+		return false;
+	}
 
 	server->ipc_fd = fd;
-	server->ipc_source = wl_event_loop_add_fd(
-		wl_display_get_event_loop(server->wl_display), fd,
+	server->ipc_source = wl_event_loop_add_fd(loop, fd,
 		WL_EVENT_READABLE, handle_ipc_accept, server);
 	if (server->ipc_source == NULL) {
+		wl_event_source_remove(server->output_power_timer);
+		server->output_power_timer = NULL;
+		wl_event_source_remove(server->deferred_ws_timer);
+		server->deferred_ws_timer = NULL;
 		close(fd);
 		server->ipc_fd = -1;
 		unlink(server->ipc_path);
+		server->ipc_socket_created = false;
 		return false;
 	}
 	wlr_log(WLR_INFO, "control socket: %s", server->ipc_path);
@@ -873,16 +1140,35 @@ bool taiji_ipc_init(struct taiji_server *server) {
 }
 
 void taiji_ipc_fini(struct taiji_server *server) {
+	if (server == NULL) {
+		return;
+	}
 	if (server->deferred_ws_timer != NULL) {
 		wl_event_source_remove(server->deferred_ws_timer);
 		server->deferred_ws_timer = NULL;
 	}
-	if (server->deferred_ws_pending) {
+	if (server->deferred_ws_pending || server->deferred_ws_client >= 0) {
 		server->deferred_ws_pending = false;
-		if (server->deferred_ws_client >= 0)
+		if (server->deferred_ws_client >= 0) {
 			close(server->deferred_ws_client);
+		}
 		server->deferred_ws_client = -1;
 	}
+	server->deferred_ws_kind = 0;
+
+	if (server->output_power_timer != NULL) {
+		wl_event_source_remove(server->output_power_timer);
+		server->output_power_timer = NULL;
+	}
+	if (server->output_power_pending || server->output_power_client >= 0) {
+		server->output_power_pending = false;
+		if (server->output_power_client >= 0) {
+			close(server->output_power_client);
+		}
+		server->output_power_client = -1;
+	}
+	server->output_power_pause = false;
+
 	if (server->ipc_source != NULL) {
 		wl_event_source_remove(server->ipc_source);
 		server->ipc_source = NULL;
@@ -891,7 +1177,8 @@ void taiji_ipc_fini(struct taiji_server *server) {
 		close(server->ipc_fd);
 		server->ipc_fd = -1;
 	}
-	if (server->ipc_path[0] != '\0') {
+	if (server->ipc_socket_created && server->ipc_path[0] != '\0') {
 		unlink(server->ipc_path);
 	}
+	server->ipc_socket_created = false;
 }

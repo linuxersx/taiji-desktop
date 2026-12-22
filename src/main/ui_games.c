@@ -367,8 +367,8 @@ static void build_header(App *app, const char *collection_id, int count)
 {
     UiLayout *L = &app->layout;
     int bh = ui_clamp(L->header_h * 55 / 100, 30, 40);
-    lv_obj_t *back = ui_comp_icon_button(app->ui.root, L->pad, L->content_y,
-                                         bh, LV_SYMBOL_LEFT, back_clicked, app);
+    ui_comp_icon_button(app->ui.root, L->pad, L->content_y,
+                        bh, LV_SYMBOL_LEFT, back_clicked, app);
 
     bool very_compact = L->w < 420;
     Platform *p = library_find_platform(&app->library, collection_id);

@@ -134,10 +134,11 @@ static void output_request_state(struct wl_listener *listener, void *data) {
 static void output_destroy(struct wl_listener *listener, void *data) {
 	struct taiji_output *output = wl_container_of(listener, output, destroy);
 
-	wl_list_remove(&output->frame.link);
-	wl_list_remove(&output->request_state.link);
-	wl_list_remove(&output->destroy.link);
-	wl_list_remove(&output->link);
+	taiji_list_remove_safe(&output->frame.link);
+	taiji_list_remove_safe(&output->request_state.link);
+	taiji_list_remove_safe(&output->commit.link);
+	taiji_list_remove_safe(&output->destroy.link);
+	taiji_list_remove_safe(&output->link);
 	free(output);
 }
 
@@ -178,6 +179,8 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 	if (!wlr_output_commit_state(wlr_output, &state)) {
 		wlr_log(WLR_ERROR, "failed to commit initial output state for %s",
 			wlr_output->name);
+		wlr_output_state_finish(&state);
+		return;
 	}
 	wlr_output_state_finish(&state);
 
@@ -202,8 +205,31 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 
 	struct wlr_output_layout_output *layout_output =
 		wlr_output_layout_add_auto(server->output_layout, wlr_output);
+	if (layout_output == NULL) {
+		wlr_log(WLR_ERROR, "failed to add output %s to layout",
+			wlr_output->name);
+		taiji_list_remove_safe(&output->frame.link);
+		taiji_list_remove_safe(&output->request_state.link);
+		taiji_list_remove_safe(&output->commit.link);
+		taiji_list_remove_safe(&output->destroy.link);
+		taiji_list_remove_safe(&output->link);
+		free(output);
+		return;
+	}
 	struct wlr_scene_output *scene_output =
 		wlr_scene_output_create(server->scene, wlr_output);
+	if (scene_output == NULL) {
+		wlr_log(WLR_ERROR, "failed to create scene output for %s",
+			wlr_output->name);
+		wlr_output_layout_remove(server->output_layout, wlr_output);
+		taiji_list_remove_safe(&output->frame.link);
+		taiji_list_remove_safe(&output->request_state.link);
+		taiji_list_remove_safe(&output->commit.link);
+		taiji_list_remove_safe(&output->destroy.link);
+		taiji_list_remove_safe(&output->link);
+		free(output);
+		return;
+	}
 	wlr_scene_output_layout_add_output(server->scene_layout, layout_output,
 		scene_output);
 
@@ -220,7 +246,10 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 	wlr_output_state_set_scale(&settle, server->output_scale);
 	wlr_output_state_set_transform(&settle,
 		resolve_transform(server, wlr_output, server->orientation_override));
-	wlr_output_commit_state(wlr_output, &settle);
+	if (!wlr_output_commit_state(wlr_output, &settle)) {
+		wlr_log(WLR_ERROR, "failed to settle output state for %s",
+			wlr_output->name);
+	}
 	wlr_output_state_finish(&settle);
 	wlr_log(WLR_INFO, "output %s settled: %dx%d transform=%d",
 		wlr_output->name, wlr_output->width, wlr_output->height,
@@ -241,9 +270,10 @@ static int resolve_transform(struct taiji_server *server,
 	return WL_OUTPUT_TRANSFORM_NORMAL;
 }
 
-void taiji_server_set_output_transform(struct taiji_server *server,
+bool taiji_server_set_output_transform(struct taiji_server *server,
 		int transform_override) {
 	server->orientation_override = transform_override;
+	bool ok = true;
 	struct taiji_output *output;
 	wl_list_for_each(output, &server->outputs, link) {
 		int transform = resolve_transform(server, output->wlr_output,
@@ -256,6 +286,7 @@ void taiji_server_set_output_transform(struct taiji_server *server,
 		if (!wlr_output_commit_state(output->wlr_output, &state)) {
 			wlr_log(WLR_ERROR, "failed to set transform on %s",
 				output->wlr_output->name);
+			ok = false;
 		}
 		wlr_output_state_finish(&state);
 		taiji_layer_shell_arrange_output(server, output->wlr_output);
@@ -267,14 +298,16 @@ void taiji_server_set_output_transform(struct taiji_server *server,
 	taiji_x11_views_apply_geometry(server);
 	wlr_log(WLR_INFO, "output transform -> %d",
 		transform_override < 0 ? -1 : transform_override);
+	return ok;
 }
 
-void taiji_server_set_output_scale(struct taiji_server *server, double scale) {
+bool taiji_server_set_output_scale(struct taiji_server *server, double scale) {
 	if (scale < 0.5 || scale > 4.0) {
 		wlr_log(WLR_ERROR, "refusing output scale %.2f", scale);
-		return;
+		return false;
 	}
 	server->output_scale = scale;
+	bool ok = true;
 
 	struct taiji_output *output;
 	wl_list_for_each(output, &server->outputs, link) {
@@ -288,6 +321,7 @@ void taiji_server_set_output_scale(struct taiji_server *server, double scale) {
 		if (!wlr_output_commit_state(output->wlr_output, &state)) {
 			wlr_log(WLR_ERROR, "failed to set scale on %s",
 				output->wlr_output->name);
+			ok = false;
 		}
 		wlr_output_state_finish(&state);
 
@@ -301,6 +335,7 @@ void taiji_server_set_output_scale(struct taiji_server *server, double scale) {
 	taiji_x11_views_apply_geometry(server);
 	taiji_layer_shell_notify_scale(server, scale);
 	wlr_log(WLR_INFO, "output scale -> %.2f", scale);
+	return ok;
 }
 
 void taiji_output_init(struct taiji_server *server) {

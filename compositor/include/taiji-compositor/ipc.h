@@ -15,4 +15,8 @@ void taiji_ipc_finish_output_power(struct taiji_server *server, bool ok,
 void taiji_ipc_workspace_commit(struct taiji_server *server,
 	enum taiji_workspace workspace, uint64_t seq);
 
+/* Cancel a pending workspace/overlay deferred request and answer its client. */
+void taiji_ipc_cancel_deferred_workspace(struct taiji_server *server,
+	const char *reply);
+
 #endif

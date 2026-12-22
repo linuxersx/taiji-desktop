@@ -1,5 +1,5 @@
-#define _GNU_SOURCE
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
 #include <stdio.h>

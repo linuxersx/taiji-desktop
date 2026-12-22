@@ -32,6 +32,11 @@ static char g_current_path[512];
 static char g_failed_path[512];
 static struct wl_event_source *g_timer;
 
+/* Decode bounds: reject oversized PNGs before allocating the full RGBA buffer
+ * (a small compressed PNG can otherwise expand to hundreds of MB). */
+#define WALLPAPER_MAX_DIM 8192u
+#define WALLPAPER_MAX_PIXELS (32u * 1024u * 1024u)
+
 static void wallpaper_buffer_destroy(struct wlr_buffer *wlr_buffer) {
 	struct wallpaper_buffer *buffer =
 		wl_container_of(wlr_buffer, buffer, base);
@@ -69,12 +74,27 @@ static struct wallpaper_buffer *load_png(const char *path) {
 		wlr_log(WLR_ERROR, "wallpaper: cannot read %s", path);
 		return NULL;
 	}
+	if (image.width == 0 || image.height == 0 ||
+			image.width > WALLPAPER_MAX_DIM ||
+			image.height > WALLPAPER_MAX_DIM ||
+			(uint64_t)image.width * (uint64_t)image.height >
+				WALLPAPER_MAX_PIXELS) {
+		wlr_log(WLR_ERROR, "wallpaper: %s dimensions too large (%ux%u)",
+			path, image.width, image.height);
+		png_image_free(&image);
+		return NULL;
+	}
 	/* PNG_FORMAT_RGBA stores bytes R,G,B,A, which is exactly what
 	 * DRM_FORMAT_ABGR8888 describes (32-bit ABGR packed little-endian).
 	 * Do not use DRM_FORMAT_RGBA8888 here: wlroots' GLES renderer rejects it
 	 * with "Unsupported pixel format ... RA24". */
 	image.format = PNG_FORMAT_RGBA;
 	size_t size = PNG_IMAGE_SIZE(image);
+	if (size == 0 || size > (size_t)WALLPAPER_MAX_PIXELS * 4u) {
+		wlr_log(WLR_ERROR, "wallpaper: %s decode size invalid", path);
+		png_image_free(&image);
+		return NULL;
+	}
 	uint8_t *pixels = malloc(size);
 	if (pixels == NULL) {
 		png_image_free(&image);
@@ -236,10 +256,12 @@ void taiji_wallpaper_init(struct taiji_server *server) {
 	g_failed_path[0] = '\0';
 
 	if (server->output_layout != NULL) {
+		taiji_list_remove_safe(&server->wallpaper_layout_change.link);
 		server->wallpaper_layout_change.notify = layout_changed;
 		wl_signal_add(&server->output_layout->events.change,
 			&server->wallpaper_layout_change);
 	}
+	server->wallpaper_inited = true;
 
 	const char *env_path = getenv("TGD_WALLPAPER_FILE");
 	if (env_path != NULL && *env_path != '\0') {
@@ -266,5 +288,31 @@ void taiji_wallpaper_init(struct taiji_server *server) {
 			wl_display_get_event_loop(server->wl_display),
 			wallpaper_timer_cb, server);
 		if (g_timer != NULL) wl_event_source_timer_update(g_timer, 200);
+	}
+}
+
+void taiji_wallpaper_fini(struct taiji_server *server) {
+	if (g_timer != NULL) {
+		wl_event_source_remove(g_timer);
+		g_timer = NULL;
+	}
+	if (server != NULL) {
+		taiji_list_remove_safe(&server->wallpaper_layout_change.link);
+	}
+	if (g_node != NULL) {
+		wlr_scene_node_destroy(&g_node->node);
+		g_node = NULL;
+	}
+	if (g_buffer != NULL) {
+		wlr_buffer_drop(&g_buffer->base);
+		g_buffer = NULL;
+	}
+	update_marker(false);
+	g_marker_path[0] = '\0';
+	g_request_path[0] = '\0';
+	g_current_path[0] = '\0';
+	g_failed_path[0] = '\0';
+	if (server != NULL) {
+		server->wallpaper_inited = false;
 	}
 }

@@ -79,6 +79,11 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	struct taiji_view *view = wl_container_of(listener, view, unmap);
 	struct taiji_server *server = view->server;
+	struct wlr_surface *surface = view->xdg_toplevel != NULL &&
+		view->xdg_toplevel->base != NULL ?
+		view->xdg_toplevel->base->surface : NULL;
+	bool was_focused = server->seat != NULL && surface != NULL &&
+		server->seat->keyboard_state.focused_surface == surface;
 
 	if (server->grabbed_view == view) {
 		server->cursor_mode = TAIJI_CURSOR_PASSTHROUGH;
@@ -87,8 +92,12 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 
 	if (view->mapped) {
 		view->mapped = false;
-		wl_list_remove(&view->link);
-		wl_list_init(&view->link);
+		taiji_list_remove_safe(&view->link);
+	}
+	wl_list_init(&view->link);
+	if (was_focused && server->seat != NULL) {
+		wlr_seat_keyboard_clear_focus(server->seat);
+		taiji_workspace_focus(server);
 	}
 }
 
@@ -117,15 +126,35 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
 static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
 	struct taiji_view *view =
 		wl_container_of(listener, view, destroy);
+	struct taiji_server *server = view->server;
+	struct wlr_surface *surface = view->xdg_toplevel != NULL &&
+		view->xdg_toplevel->base != NULL ?
+		view->xdg_toplevel->base->surface : NULL;
+	bool was_focused = server != NULL && server->seat != NULL &&
+		surface != NULL &&
+		server->seat->keyboard_state.focused_surface == surface;
 
-	wl_list_remove(&view->map.link);
-	wl_list_remove(&view->unmap.link);
-	wl_list_remove(&view->commit.link);
-	wl_list_remove(&view->destroy.link);
-	wl_list_remove(&view->request_move.link);
-	wl_list_remove(&view->request_resize.link);
-	wl_list_remove(&view->request_maximize.link);
-	wl_list_remove(&view->request_fullscreen.link);
+	if (server != NULL && server->grabbed_view == view) {
+		server->cursor_mode = TAIJI_CURSOR_PASSTHROUGH;
+		server->grabbed_view = NULL;
+	}
+	if (view->mapped) {
+		view->mapped = false;
+	}
+	taiji_list_remove_safe(&view->link);
+
+	taiji_list_remove_safe(&view->map.link);
+	taiji_list_remove_safe(&view->unmap.link);
+	taiji_list_remove_safe(&view->commit.link);
+	taiji_list_remove_safe(&view->destroy.link);
+	taiji_list_remove_safe(&view->request_move.link);
+	taiji_list_remove_safe(&view->request_resize.link);
+	taiji_list_remove_safe(&view->request_maximize.link);
+	taiji_list_remove_safe(&view->request_fullscreen.link);
+	if (was_focused && server != NULL && server->seat != NULL) {
+		wlr_seat_keyboard_clear_focus(server->seat);
+		taiji_workspace_focus(server);
+	}
 	free(view);
 }
 

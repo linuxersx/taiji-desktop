@@ -15,6 +15,7 @@
 #   taiji-wm get_tree
 #   taiji-wm get_outputs [-r]
 #   taiji-wm set-output-scale SCALE
+#   taiji-wm set-output-transform normal|90|180|270|left|right|upside-down|auto
 #   taiji-wm launch CMD...
 #   taiji-wm compat ...     (internal swaymsg-compatible bridge)
 set -u
@@ -231,6 +232,9 @@ case "$cmd" in
 				if [ "${3:-}" = scale ]; then
 					exec "$0" set-output-scale "${4:-1.0}"
 				fi
+				if [ "${3:-}" = transform ]; then
+					exec "$0" set-output-transform "${4:-normal}"
+				fi
 				;;
 			reload|kill|nop) printf 'ok\n'; exit 0 ;;
 			'['*']')
@@ -248,7 +252,7 @@ case "$cmd" in
 		exit 1
 		;;
 	*)
-		echo "taiji-wm: usage: $0 backend|workspace|focus|fullscreen|query|get_tree|get_outputs|set-output-scale|launch|compat ..." >&2
+		echo "taiji-wm: usage: $0 backend|workspace|focus|fullscreen|query|get_tree|get_outputs|set-output-scale|set-output-transform|launch|compat ..." >&2
 		exit 2
 		;;
 esac

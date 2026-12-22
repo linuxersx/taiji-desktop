@@ -1639,16 +1639,11 @@ static bool has_cjk(const char *text, size_t len)
     return false;
 }
 
-const char *tr(const char *text)
+static char s_buf[2048];
+static char s_icon[2048];
+
+static const char *tr_core(const char *text, const char *fallback)
 {
-    static char s_buf[2048];
-    static char s_icon[2048];
-    char local[2048];
-    if (!text || !*text || g_lang != 1) return text;
-    if (text == s_buf || text == s_icon) {
-        snprintf(local, sizeof(local), "%s", text);
-        text = local;
-    }
     /* 图标符号 + 空格 + 文案：保留图标，只翻译后半段。 */
     const char *space = strchr(text, ' ');
     if (space && !has_cjk(text, (size_t)(space - text))) {
@@ -1657,7 +1652,6 @@ const char *tr(const char *text)
         if (*suffix) {
             const char *sub = tr(suffix);
             if (sub != suffix) {
-                
                 size_t prefix = (size_t)(suffix - text);
                 if (prefix + strlen(sub) < sizeof(s_icon)) {
                     memcpy(s_icon, text, prefix);
@@ -1670,8 +1664,7 @@ const char *tr(const char *text)
     const char *hit = lookup_exact(text);
     if (hit) return hit;
 
-    
-    if (strlen(text) >= sizeof(s_buf)) return text;
+    if (strlen(text) >= sizeof(s_buf)) return fallback;
     snprintf(s_buf, sizeof(s_buf), "%s", text);
 
     bool changed = false;
@@ -1691,5 +1684,17 @@ const char *tr(const char *text)
             p += el;
         }
     }
-    return changed ? s_buf : text;
+    return changed ? s_buf : fallback;
+}
+
+const char *tr(const char *text)
+{
+    if (!text || !*text || g_lang != 1) return text;
+    if (text == s_buf || text == s_icon) {
+        /* Static results may alias the next tr() call; copy before translating. */
+        char local[2048];
+        snprintf(local, sizeof(local), "%s", text);
+        return tr_core(local, text);
+    }
+    return tr_core(text, text);
 }

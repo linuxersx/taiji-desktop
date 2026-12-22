@@ -4526,6 +4526,42 @@ static bool ii_home_layout_append_pinned(App *app, bool is_app, int index)
     return true;
 }
 
+static void ii_home_sync_apps(App *app)
+{
+    if (!app) return;
+    bool changed = false;
+    for (int i = 0; i < H_pick_count && i < II_HOME_TILES; ) {
+        IiHomePick *p = &H_pick[i];
+        if (!p->valid || !p->is_app) { i++; continue; }
+        int idx = -1;
+        for (int j = 0; j < app->apps.count; j++) {
+            if (strcmp(app->apps.apps[j].id, p->id) == 0) {
+                idx = j;
+                break;
+            }
+        }
+        if (idx < 0) {
+            for (int k = i; k + 1 < H_pick_count; k++)
+                H_pick[k] = H_pick[k + 1];
+            H_pick_count--;
+            memset(&H_pick[H_pick_count], 0, sizeof(H_pick[H_pick_count]));
+            changed = true;
+            continue;
+        }
+        p->app_index = idx;
+        const AppEntry *a = &app->apps.apps[idx];
+        snprintf(p->name, sizeof(p->name), "%s",
+                 a->name[0] ? a->name : a->id);
+        i++;
+    }
+    if (changed) {
+        if (H_selected >= H_pick_count)
+            H_selected = H_pick_count > 0 ? H_pick_count - 1 : 0;
+        if (H_selected < 0) H_selected = 0;
+        H_layout_dirty = true;
+    }
+}
+
 static void ii_home_load_layout(App *app)
 {
     memset(H_pick, 0, sizeof(H_pick));
@@ -4593,8 +4629,7 @@ static void ii_home_load_layout(App *app)
             ii_home_layout_append_pinned(app, false, i))
             changed = true;
     }
-    H_layout_dirty = true;
-    (void)changed;
+    if (changed) H_layout_dirty = true;
 }
 
 static void ii_home_save_layout(App *app)
@@ -4678,9 +4713,6 @@ static void ii_home_launch(App *app)
         for (int i = 0; i < app->apps.count; i++) {
             if (strcmp(app->apps.apps[i].id, p->id) == 0) { idx = i; break; }
         }
-        if (idx < 0 && p->app_index >= 0 &&
-            p->app_index < app->apps.count)
-            idx = p->app_index;
         if (idx >= 0) {
             audio_play(SND_ENTER);
             app_launch_app_entry(app, idx);
@@ -4773,8 +4805,15 @@ static lv_obj_t *ii_home_make_tile(App *app, lv_obj_t *parent, int slot,
     IiHomePick *p = &H_pick[slot];
     Game *g = p->is_app ? NULL : library_find_game(&app->library, p->id);
     const AppEntry *ae = NULL;
-    if (p->is_app && p->app_index >= 0 && p->app_index < app->apps.count)
-        ae = &app->apps.apps[p->app_index];
+    if (p->is_app) {
+        for (int i = 0; i < app->apps.count; i++) {
+            if (strcmp(app->apps.apps[i].id, p->id) == 0) {
+                ae = &app->apps.apps[i];
+                p->app_index = i;
+                break;
+            }
+        }
+    }
     if (!p->is_app && !g) return NULL;
     if (p->is_app && !ae) return NULL;
     if (slot >= 0 && slot < II_HOME_TILES) {
@@ -5346,9 +5385,6 @@ static bool ii_home_input(App *app, InputAction action)
                         break;
                     }
                 }
-                if (idx < 0 && H_pick[H_selected].app_index >= 0 &&
-                    H_pick[H_selected].app_index < app->apps.count)
-                    idx = H_pick[H_selected].app_index;
                 if (idx >= 0) {
                     audio_play(SND_NAV);
                     app_open_app_editor(app, idx);
@@ -5449,17 +5485,25 @@ static void ii_build_home(App *app, lv_obj_t *root_unused)
     I.platform_id[0] = '\0';
 
     if (!H_initialized) {
-        if (app->scan_running) {
-            memset(H_pick, 0, sizeof(H_pick));
-            H_pick_count = 0;
-            H_selected = 0;
-        } else if (app->library.game_count == 0 &&
-                   app->config.root_count > 0 && !H_scan_requested) {
+        bool need_initial_scan = app->library.game_count == 0 &&
+                                 app->config.root_count > 0 && !H_scan_requested;
+        if (need_initial_scan && !app->scan_running) {
             /* Ensure the game library scan has produced its games before we
              * either fill Home for the first time or restore a saved layout
              * that may reference games. */
             H_scan_requested = true;
             app_start_background_scan(app);
+            memset(H_pick, 0, sizeof(H_pick));
+            H_pick_count = 0;
+            H_selected = 0;
+        } else if (app->config.home_layout_ready &&
+                   (!app->scan_running || app->library.game_count > 0)) {
+            /* A cached library is already usable while a background refresh
+             * runs, so restore the saved Home immediately instead of waiting
+             * for the whole scan to finish. */
+            ii_home_load_layout(app);
+            H_initialized = true;
+        } else if (app->scan_running) {
             memset(H_pick, 0, sizeof(H_pick));
             H_pick_count = 0;
             H_selected = 0;
@@ -5473,6 +5517,7 @@ static void ii_build_home(App *app, lv_obj_t *root_unused)
             H_layout_dirty = true;
         }
     }
+    if (H_initialized) ii_home_sync_apps(app);
     if (H_selected < 0 || H_selected >= H_pick_count) H_selected = 0;
     ii_draw_backdrop(root, W, H, U, app, NULL, &k);
 

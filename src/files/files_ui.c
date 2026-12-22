@@ -110,8 +110,6 @@ static int clampi(int v, int lo, int hi)
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-static FilesMode app_mode(FilesApp *app) { return app->mode; }
-
 static bool current_path(FilesApp *app, char *out, size_t n)
 {
     if (!app || app->focus < 0 || app->focus >= app->list.count) return false;
@@ -439,8 +437,6 @@ void files_ui_build(FilesApp *app)
 
 static void text_ok(FilesApp *app);
 static void open_text(FilesApp *app, int action, const char *prompt, const char *value);
-
-static void set_busy(FilesApp *app, const char *label);
 
 static void close_modal(FilesApp *app)
 {

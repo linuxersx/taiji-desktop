@@ -859,7 +859,6 @@ static void shot_draw(uint32_t *dst, int w, int h, const uint8_t *src,
     const int radius = 24;
     const float cx = (float)w * 0.5f, cy = (float)h * 0.5f;
     const int iw = w - 24, ih = 200;
-    const int ix = 12, iy = (h - ih) / 2;
     float scale = (float)iw / (float)sw;
     float sy2 = (float)ih / (float)sh;
     if (sy2 < scale) scale = sy2;
@@ -879,8 +878,10 @@ static void shot_draw(uint32_t *dst, int w, int h, const uint8_t *src,
             if (x >= dx && x < dx + dw && y >= dy && y < dy + dh) {
                 int sx = (int)((float)(x - dx) * (float)sw / (float)dw);
                 int sy = (int)((float)(y - dy) * (float)sh / (float)dh);
-                if (sx < 0) sx = 0; if (sx >= sw) sx = sw - 1;
-                if (sy < 0) sy = 0; if (sy >= sh) sy = sh - 1;
+                if (sx < 0) sx = 0;
+                if (sx >= sw) sx = sw - 1;
+                if (sy < 0) sy = 0;
+                if (sy >= sh) sy = sh - 1;
                 const uint8_t *p = src + ((size_t)sy * sw + sx) * 4u;
                 c = 0xFF000000u | ((uint32_t)p[0] << 16) |
                     ((uint32_t)p[1] << 8) | p[2];

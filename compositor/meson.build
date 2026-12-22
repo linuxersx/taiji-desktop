@@ -81,3 +81,15 @@ executable('taiji-input-probe',
 executable('taiji-compositor-ctl',
 	['tools/taiji_ctl.c'],
 	install: false)
+
+executable('taiji-uinput-touch',
+	['tools/uinput_touch.c'],
+	install: false)
+
+xcb = dependency('xcb', required: false)
+if xcb.found()
+	executable('taiji-x11-probe',
+		['tools/x11_probe.c'],
+		dependencies: [xcb],
+		install: false)
+endif

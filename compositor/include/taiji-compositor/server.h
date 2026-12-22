@@ -19,6 +19,22 @@
 #include <wlr/types/wlr_xdg_output_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 
+/* Safe wayland list removal: tolerates never-linked or already-removed links. */
+static inline bool taiji_link_linked(struct wl_list *link) {
+	return link != NULL && link->next != NULL && link->prev != NULL &&
+		!wl_list_empty(link);
+}
+
+static inline void taiji_list_remove_safe(struct wl_list *link) {
+	if (link == NULL) {
+		return;
+	}
+	if (taiji_link_linked(link)) {
+		wl_list_remove(link);
+	}
+	wl_list_init(link);
+}
+
 struct taiji_view;
 struct taiji_output;
 struct taiji_keyboard;
@@ -80,6 +96,7 @@ struct taiji_config {
 
 struct taiji_server;
 void taiji_wallpaper_init(struct taiji_server *server);
+void taiji_wallpaper_fini(struct taiji_server *server);
 
 /* Per-button glass cards supplied by the dialog client (e.g. the power
  * menu pills).  Coordinates are layer-local logical pixels. */
@@ -98,6 +115,7 @@ struct taiji_server {
 	/* Scene order: wallpaper, layer background/bottom, workspace toplevels,
 	 * layer top/overlay. Layer-shell surfaces stay above workspaces. */
 	struct wlr_scene_tree *background_tree;
+	struct wlr_scene_rect *background_rect;
 	struct wlr_scene_tree *layer_background_tree;
 	struct wlr_scene_tree *layer_bottom_tree;
 	struct wlr_scene_tree *toplevel_tree;
@@ -119,6 +137,8 @@ struct taiji_server {
 
 	struct wlr_output_layout *output_layout;
 	struct wl_listener wallpaper_layout_change;
+	struct wl_listener background_layout_change;
+	struct wl_listener osd_layout_change;
 	struct wlr_xdg_shell *xdg_shell;
 	struct wlr_layer_shell_v1 *layer_shell;
 	struct wlr_viewporter *viewporter;
@@ -139,6 +159,7 @@ struct taiji_server {
 	struct wl_list keyboards; /* taiji_keyboard.link */
 	struct wl_list layer_surfaces; /* taiji_layer_surface.link */
 	struct wl_list x11_views; /* taiji_x11_view.link, mapped only */
+	struct wl_list input_trackers; /* taiji_input_tracker.link */
 
 	struct wl_listener new_output;
 	struct wl_listener new_xdg_toplevel;
@@ -170,6 +191,8 @@ struct taiji_server {
 	bool has_pointer;
 	bool has_keyboard;
 	bool has_touch;
+	int pointer_count;
+	int touch_count;
 	bool keyboard_focus_dirty;
 
 	enum taiji_cursor_mode cursor_mode;
@@ -210,6 +233,8 @@ struct taiji_server {
 	struct wl_event_source *sigint_source;
 	struct wl_event_source *sigterm_source;
 	struct wl_event_source *sigchld_source;
+	bool ipc_socket_created;
+	bool wallpaper_inited;
 };
 
 bool taiji_server_init(struct taiji_server *server,
@@ -225,8 +250,8 @@ void taiji_workspace_switch(struct taiji_server *server,
 	enum taiji_workspace workspace);
 void taiji_workspace_focus(struct taiji_server *server);
 struct taiji_view *taiji_focused_view(struct taiji_server *server);
-void taiji_server_set_output_scale(struct taiji_server *server, double scale);
-void taiji_server_set_output_transform(struct taiji_server *server,
+bool taiji_server_set_output_scale(struct taiji_server *server, double scale);
+bool taiji_server_set_output_transform(struct taiji_server *server,
 	int transform_override);
 uint64_t taiji_workspace_latest_seq(struct taiji_server *server,
 	enum taiji_workspace workspace);

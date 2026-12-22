@@ -492,8 +492,8 @@ static const char *apps_focus_name(App *app)
 {
     if (app && app->app_focus >= 0 && app->app_focus < app->app_filter_count) {
         int gi = app->app_filter[app->app_focus];
-        if (gi >= 0 && gi < app->apps.count && app->apps.apps[gi].name)
-            return app->apps.apps[gi].name;
+        if (gi >= 0 && gi < app->apps.count)
+            return app->apps.apps[gi].name[0] ? app->apps.apps[gi].name : "应用";
     }
     return "应用";
 }

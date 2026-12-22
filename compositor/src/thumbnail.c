@@ -60,13 +60,13 @@ static void set_err(char *err, size_t err_size, const char *msg) {
 	}
 }
 
-static void saved_add(struct saved_list *list, struct wlr_scene_node *node) {
+static bool saved_add(struct saved_list *list, struct wlr_scene_node *node) {
 	if (node == NULL) {
-		return;
+		return true;
 	}
 	for (size_t i = 0; i < list->count; i++) {
 		if (list->items[i].node == node) {
-			return;
+			return true;
 		}
 	}
 	if (list->count == list->cap) {
@@ -74,7 +74,7 @@ static void saved_add(struct saved_list *list, struct wlr_scene_node *node) {
 		struct saved_node *nitems = realloc(list->items,
 			ncap * sizeof(*nitems));
 		if (nitems == NULL) {
-			return;
+			return false;
 		}
 		list->items = nitems;
 		list->cap = ncap;
@@ -82,15 +82,21 @@ static void saved_add(struct saved_list *list, struct wlr_scene_node *node) {
 	list->items[list->count].node = node;
 	list->items[list->count].enabled = node->enabled;
 	list->count++;
+	return true;
 }
 
-static void saved_set(struct saved_list *list, struct wlr_scene_node *node,
+static bool saved_set(struct saved_list *list, struct wlr_scene_node *node,
 		bool enabled) {
 	if (node == NULL) {
-		return;
+		return true;
 	}
-	saved_add(list, node);
+	/* If the node cannot be recorded, leave it enabled state untouched so
+	 * saved_restore can never leave the scene desynchronised. */
+	if (!saved_add(list, node)) {
+		return false;
+	}
 	wlr_scene_node_set_enabled(node, enabled);
+	return true;
 }
 
 static void saved_restore(struct saved_list *list) {
@@ -301,6 +307,24 @@ static bool find_target(struct taiji_server *server, const char *target,
 	return false;
 }
 
+static bool readback_format_supported(uint32_t format) {
+	return format == DRM_FORMAT_ABGR8888 ||
+		format == DRM_FORMAT_XBGR8888 ||
+		format == DRM_FORMAT_ARGB8888 ||
+		format == DRM_FORMAT_XRGB8888;
+}
+
+static bool pixel_buffer_size_valid(int w, int h, size_t bpp) {
+	if (w <= 0 || h <= 0 || bpp == 0) {
+		return false;
+	}
+	if ((size_t)w > SIZE_MAX / (size_t)h) {
+		return false;
+	}
+	size_t pixels = (size_t)w * (size_t)h;
+	return pixels <= SIZE_MAX / bpp;
+}
+
 static uint32_t readback_to_argb(uint32_t v, uint32_t format) {
 	if (format == DRM_FORMAT_ABGR8888 || format == DRM_FORMAT_XBGR8888) {
 		uint32_t a = format == DRM_FORMAT_XBGR8888 ? 0xffu :
@@ -427,6 +451,7 @@ bool taiji_thumbnail_capture(struct taiji_server *server, const char *target,
 	 * wlr_scene_output_build_state(), which only renders into a buffer and
 	 * never commits the real output. */
 	struct saved_list saved = {0};
+	bool saved_ok = true;
 	struct wlr_scene_tree *roots[] = {
 		server->background_tree, server->layer_background_tree,
 		server->layer_bottom_tree, server->toplevel_tree,
@@ -435,38 +460,46 @@ bool taiji_thumbnail_capture(struct taiji_server *server, const char *target,
 	};
 	for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
 		if (roots[i] != NULL) {
-			saved_set(&saved, &roots[i]->node, false);
+			saved_ok = saved_set(&saved, &roots[i]->node, false) &&
+				saved_ok;
 		}
 	}
 	if (server->toplevel_tree != NULL) {
-		saved_set(&saved, &server->toplevel_tree->node, true);
+		saved_ok = saved_set(&saved, &server->toplevel_tree->node, true) &&
+			saved_ok;
 	}
 	if (tt.is_taiji && server->background_tree != NULL) {
-		saved_set(&saved, &server->background_tree->node, true);
+		saved_ok = saved_set(&saved, &server->background_tree->node, true) &&
+			saved_ok;
 	}
 	for (int i = 0; i < TAIJI_WORKSPACE_COUNT; i++) {
 		if (server->workspace_trees[i] != NULL) {
-			saved_set(&saved,
+			saved_ok = saved_set(&saved,
 				&server->workspace_trees[i]->node,
-				i == (int)tt.workspace);
+				i == (int)tt.workspace) && saved_ok;
 		}
 	}
 	struct taiji_view *view;
 	wl_list_for_each(view, &server->views, link) {
 		if (view->scene_tree != NULL) {
-			saved_set(&saved, &view->scene_tree->node,
-				view->scene_tree == tt.scene_tree);
+			saved_ok = saved_set(&saved, &view->scene_tree->node,
+				view->scene_tree == tt.scene_tree) && saved_ok;
 		}
 	}
 	struct taiji_x11_view *xv;
 	wl_list_for_each(xv, &server->x11_views, link) {
 		if (xv->scene_tree != NULL) {
-			saved_set(&saved, &xv->scene_tree->node,
-				xv->scene_tree == tt.scene_tree);
+			saved_ok = saved_set(&saved, &xv->scene_tree->node,
+				xv->scene_tree == tt.scene_tree) && saved_ok;
 		}
 	}
 	if (tt.scene_tree != NULL) {
-		saved_set(&saved, &tt.scene_tree->node, true);
+		saved_ok = saved_set(&saved, &tt.scene_tree->node, true) && saved_ok;
+	}
+	if (!saved_ok) {
+		saved_restore(&saved);
+		set_err(err, err_size, "oom");
+		return false;
 	}
 
 	wlr_damage_ring_add_whole(&scene_output->damage_ring);
@@ -506,6 +539,15 @@ bool taiji_thumbnail_capture(struct taiji_server *server, const char *target,
 		set_err(err, err_size, "empty-buffer");
 		return false;
 	}
+	uint32_t read_format = wlr_texture_preferred_read_format(texture);
+	if (!readback_format_supported(read_format) ||
+			!pixel_buffer_size_valid(raw_w, raw_h, 4u)) {
+		wlr_texture_destroy(texture);
+		wlr_buffer_unlock(captured);
+		wlr_output_state_finish(&state);
+		set_err(err, err_size, "unsupported-format");
+		return false;
+	}
 	uint32_t *raw = malloc((size_t)raw_w * (size_t)raw_h * 4u);
 	if (raw == NULL) {
 		wlr_texture_destroy(texture);
@@ -514,7 +556,6 @@ bool taiji_thumbnail_capture(struct taiji_server *server, const char *target,
 		set_err(err, err_size, "oom");
 		return false;
 	}
-	uint32_t read_format = wlr_texture_preferred_read_format(texture);
 	struct wlr_box src_box = { .x = 0, .y = 0,
 		.width = raw_w, .height = raw_h };
 	struct wlr_texture_read_pixels_options read_opts = {
@@ -551,6 +592,11 @@ bool taiji_thumbnail_capture(struct taiji_server *server, const char *target,
 		return false;
 	}
 
+	if (!pixel_buffer_size_valid(crop_w, crop_h, 4u)) {
+		free(raw);
+		set_err(err, err_size, "empty-crop");
+		return false;
+	}
 	uint8_t *upright = malloc((size_t)crop_w * (size_t)crop_h * 4u);
 	if (upright == NULL) {
 		free(raw);

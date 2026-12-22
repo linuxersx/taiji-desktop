@@ -173,6 +173,24 @@ static void box_blur_pass(uint32_t *src, uint32_t *tmp, int w, int h,
 	}
 }
 
+static bool readback_format_supported(uint32_t format) {
+	return format == DRM_FORMAT_ABGR8888 ||
+		format == DRM_FORMAT_XBGR8888 ||
+		format == DRM_FORMAT_ARGB8888 ||
+		format == DRM_FORMAT_XRGB8888;
+}
+
+static bool pixel_buffer_size_valid(int w, int h, size_t bpp) {
+	if (w <= 0 || h <= 0 || bpp == 0) {
+		return false;
+	}
+	if ((size_t)w > SIZE_MAX / (size_t)h) {
+		return false;
+	}
+	size_t pixels = (size_t)w * (size_t)h;
+	return pixels <= SIZE_MAX / bpp;
+}
+
 static uint32_t readback_to_argb(uint32_t v, uint32_t format) {
 	if (format == DRM_FORMAT_ABGR8888 || format == DRM_FORMAT_XBGR8888) {
 		uint32_t a = format == DRM_FORMAT_XBGR8888 ? 0xff : (v >> 24) & 0xff;
@@ -220,6 +238,8 @@ static void blur_hide(struct taiji_server *server,
 		struct wlr_scene_output *scene_output) {
 	if (server->blur_node != NULL) {
 		wlr_scene_node_set_enabled(&server->blur_node->node, false);
+		/* Release the scene buffer's reference to the old glass image. */
+		wlr_scene_buffer_set_buffer(server->blur_node, NULL);
 	}
 	if (server->blur_buffer != NULL) {
 		wlr_buffer_drop(&server->blur_buffer->base);
@@ -649,8 +669,7 @@ static bool upright_capture(const uint32_t *src, int src_w, int src_h,
 		int lx_local, int ly_local, double scale, int uw, int uh,
 		int read_format, uint8_t **out_rgba, float *out_luma,
 		const char **err) {
-	(void)src_h;
-	if (uw <= 0 || uh <= 0 || scale <= 0.0) {
+	if (uw <= 0 || uh <= 0 || scale <= 0.0 || src_w <= 0 || src_h <= 0) {
 		if (err) *err = "empty target";
 		return false;
 	}
@@ -688,7 +707,7 @@ static bool upright_capture(const uint32_t *src, int src_w, int src_h,
 			uint8_t *d = rgba + ((size_t)y * (size_t)uw + (size_t)x) * 4u;
 			samples++;
 			if (bx < 0 || by < 0 || bx >= phys->width || by >= phys->height ||
-					bx >= src_w) {
+					bx >= src_w || by >= src_h) {
 				d[0] = d[1] = d[2] = 0;
 				d[3] = 255;
 				outside++;
@@ -744,6 +763,57 @@ struct glass_card_px {
 	int left_only;      /* round only the left corners (side panel) */
 };
 
+struct glass_gpu_saved_state {
+	GLint fbo, prog, active, tex0, tex1;
+	GLint viewport[4];
+	GLboolean blend, scissor;
+	GLint attrib0_enabled;
+	GLint blend_src_rgb, blend_dst_rgb, blend_src_alpha, blend_dst_alpha;
+	GLfloat clear_color[4];
+};
+
+static void glass_gpu_save_state(struct glass_gpu_saved_state *s) {
+	memset(s, 0, sizeof(*s));
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &s->fbo);
+	glGetIntegerv(GL_CURRENT_PROGRAM, &s->prog);
+	glGetIntegerv(GL_ACTIVE_TEXTURE, &s->active);
+	glActiveTexture(GL_TEXTURE0);
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &s->tex0);
+	glActiveTexture(GL_TEXTURE1);
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &s->tex1);
+	glActiveTexture((GLenum)s->active);
+	glGetIntegerv(GL_VIEWPORT, s->viewport);
+	s->blend = glIsEnabled(GL_BLEND);
+	s->scissor = glIsEnabled(GL_SCISSOR_TEST);
+	glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &s->attrib0_enabled);
+	glGetIntegerv(GL_BLEND_SRC_RGB, &s->blend_src_rgb);
+	glGetIntegerv(GL_BLEND_DST_RGB, &s->blend_dst_rgb);
+	glGetIntegerv(GL_BLEND_SRC_ALPHA, &s->blend_src_alpha);
+	glGetIntegerv(GL_BLEND_DST_ALPHA, &s->blend_dst_alpha);
+	glGetFloatv(GL_COLOR_CLEAR_VALUE, s->clear_color);
+}
+
+static void glass_gpu_restore_state(const struct glass_gpu_saved_state *s) {
+	glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)s->fbo);
+	glUseProgram((GLuint)s->prog);
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, (GLuint)s->tex1);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, (GLuint)s->tex0);
+	glActiveTexture((GLenum)s->active);
+	glViewport(s->viewport[0], s->viewport[1],
+		s->viewport[2], s->viewport[3]);
+	if (s->blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+	if (s->scissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
+	if (s->attrib0_enabled) glEnableVertexAttribArray(0);
+	else glDisableVertexAttribArray(0);
+	glBlendFuncSeparate((GLenum)s->blend_src_rgb,
+		(GLenum)s->blend_dst_rgb, (GLenum)s->blend_src_alpha,
+		(GLenum)s->blend_dst_alpha);
+	glClearColor(s->clear_color[0], s->clear_color[1],
+		s->clear_color[2], s->clear_color[3]);
+}
+
 static struct taiji_blur_buffer *glass_gpu_render(uint8_t *rgba, int uw, int uh,
 		const struct glass_card_px *cards, int card_count,
 		float scale, float luma, float tint_amt) {
@@ -759,33 +829,31 @@ static struct taiji_blur_buffer *glass_gpu_render(uint8_t *rgba, int uw, int uh,
 		}
 	}
 
-	GLint prev_fbo = 0, prev_prog = 0, prev_active = GL_TEXTURE0, prev_tex = 0;
-	GLint prev_viewport[4] = {0, 0, 0, 0};
-	GLboolean prev_blend = glIsEnabled(GL_BLEND);
-	GLboolean prev_scissor = glIsEnabled(GL_SCISSOR_TEST);
-	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
-	glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
-	glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active);
-	glGetIntegerv(GL_VIEWPORT, prev_viewport);
-	glActiveTexture(GL_TEXTURE0);
-	glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+	struct glass_gpu_saved_state saved;
+	glass_gpu_save_state(&saved);
+	struct taiji_blur_buffer *result = NULL;
 
 	if (g_gpu.src_w != uw || g_gpu.src_h != uh) {
+		glActiveTexture(GL_TEXTURE0);
 		gpu_tex_alloc(g_gpu.src_tex, uw, uh);
 		g_gpu.src_w = uw;
 		g_gpu.src_h = uh;
 	}
+	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, g_gpu.src_tex);
 	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, uw, uh, GL_RGBA,
 		GL_UNSIGNED_BYTE, rgba);
 
 	if (g_gpu.blur_w != uw || g_gpu.blur_h != uh) {
+		glActiveTexture(GL_TEXTURE0);
 		gpu_tex_alloc(g_gpu.blur_a_tex, uw, uh);
+		glActiveTexture(GL_TEXTURE0);
 		gpu_tex_alloc(g_gpu.blur_b_tex, uw, uh);
 		g_gpu.blur_w = uw;
 		g_gpu.blur_h = uh;
 	}
 	if (g_gpu.out_w != uw || g_gpu.out_h != uh) {
+		glActiveTexture(GL_TEXTURE0);
 		gpu_tex_alloc(g_gpu.out_tex, uw, uh);
 		g_gpu.out_w = uw;
 		g_gpu.out_h = uh;
@@ -826,19 +894,7 @@ static struct taiji_blur_buffer *glass_gpu_render(uint8_t *rgba, int uw, int uh,
 	GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
 	if (status != GL_FRAMEBUFFER_COMPLETE) {
 		wlr_log(WLR_ERROR, "osd glass: FBO incomplete 0x%x", status);
-		glDisableVertexAttribArray(0);
-		glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
-		glUseProgram((GLuint)prev_prog);
-		glActiveTexture(GL_TEXTURE1);
-		glBindTexture(GL_TEXTURE_2D, 0);
-		glActiveTexture(GL_TEXTURE0);
-		glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
-		glActiveTexture((GLenum)prev_active);
-		glViewport(prev_viewport[0], prev_viewport[1],
-			prev_viewport[2], prev_viewport[3]);
-		if (prev_blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-		if (prev_scissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
-		return NULL;
+		goto cleanup;
 	}
 	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 	glClear(GL_COLOR_BUFFER_BIT);
@@ -881,38 +937,16 @@ static struct taiji_blur_buffer *glass_gpu_render(uint8_t *rgba, int uw, int uh,
 		glDrawArrays(GL_TRIANGLES, 0, 3);
 	}
 	glDisable(GL_BLEND);
-	glDisableVertexAttribArray(0);
 
-	struct taiji_blur_buffer *blur = blur_buffer_create(uw, uh,
-		DRM_FORMAT_ABGR8888);
-	if (blur == NULL) {
-		glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
-		glUseProgram((GLuint)prev_prog);
-		glActiveTexture(GL_TEXTURE1);
-		glBindTexture(GL_TEXTURE_2D, 0);
-		glActiveTexture(GL_TEXTURE0);
-		glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
-		glActiveTexture((GLenum)prev_active);
-		glViewport(prev_viewport[0], prev_viewport[1],
-			prev_viewport[2], prev_viewport[3]);
-		if (prev_blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-		if (prev_scissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
-		return NULL;
+	result = blur_buffer_create(uw, uh, DRM_FORMAT_ABGR8888);
+	if (result == NULL) {
+		goto cleanup;
 	}
-	glReadPixels(0, 0, uw, uh, GL_RGBA, GL_UNSIGNED_BYTE, blur->data);
+	glReadPixels(0, 0, uw, uh, GL_RGBA, GL_UNSIGNED_BYTE, result->data);
 
-	glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
-	glUseProgram((GLuint)prev_prog);
-	glActiveTexture(GL_TEXTURE1);
-	glBindTexture(GL_TEXTURE_2D, 0);
-	glActiveTexture(GL_TEXTURE0);
-	glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
-	glActiveTexture((GLenum)prev_active);
-	glViewport(prev_viewport[0], prev_viewport[1], prev_viewport[2],
-		prev_viewport[3]);
-	if (prev_blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-	if (prev_scissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
-	return blur;
+cleanup:
+	glass_gpu_restore_state(&saved);
+	return result;
 }
 
 static void logical_to_buffer_box(struct wlr_output *output,
@@ -959,12 +993,19 @@ static bool osd_card_bbox(struct taiji_server *server,
 		wlr_texture_destroy(texture);
 		return false;
 	}
+	uint32_t read_format = wlr_texture_preferred_read_format(texture);
+	if (!readback_format_supported(read_format) ||
+			!pixel_buffer_size_valid(bw, bh, 4u)) {
+		wlr_log(WLR_ERROR, "osd bbox: unsupported readback format 0x%x",
+			read_format);
+		wlr_texture_destroy(texture);
+		return false;
+	}
 	uint32_t *pixels = malloc((size_t)bw * (size_t)bh * 4u);
 	if (pixels == NULL) {
 		wlr_texture_destroy(texture);
 		return false;
 	}
-	uint32_t read_format = wlr_texture_preferred_read_format(texture);
 	struct wlr_texture_read_pixels_options opts = {
 		.data = pixels,
 		.format = read_format,
@@ -1132,6 +1173,7 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 	}
 	clock_gettime(CLOCK_MONOTONIC, &t1);
 	if (!ok || state.buffer == NULL) {
+		wlr_scene_timer_finish(&scene_timer);
 		wlr_output_state_finish(&state);
 		/* Make sure the real commit repaints the whole frame. */
 		wlr_damage_ring_add_whole(&scene_output->damage_ring);
@@ -1143,25 +1185,37 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 		wlr_texture_from_buffer(server->renderer, captured);
 	if (texture == NULL) {
 		wlr_log(WLR_ERROR, "osd blur: cannot sample output buffer");
+		wlr_scene_timer_finish(&scene_timer);
 		wlr_buffer_unlock(captured);
 		wlr_output_state_finish(&state);
 		wlr_damage_ring_add_whole(&scene_output->damage_ring);
 		return false;
 	}
 
+	uint32_t read_format = wlr_texture_preferred_read_format(texture);
 	int cap_w = clamp_int(pixel_box.width, 1, captured->width);
 	int cap_h = clamp_int(pixel_box.height, 1, captured->height);
 	int cap_x = clamp_int(pixel_box.x, 0, captured->width - cap_w);
 	int cap_y = clamp_int(pixel_box.y, 0, captured->height - cap_h);
+	if (!readback_format_supported(read_format) ||
+			!pixel_buffer_size_valid(cap_w, cap_h, 4u)) {
+		wlr_log(WLR_ERROR, "osd blur: unsupported readback format 0x%x",
+			read_format);
+		wlr_scene_timer_finish(&scene_timer);
+		wlr_texture_destroy(texture);
+		wlr_buffer_unlock(captured);
+		wlr_output_state_finish(&state);
+		return false;
+	}
 	uint32_t *capture = malloc((size_t)cap_w * (size_t)cap_h * 4u);
 	if (capture == NULL) {
+		wlr_scene_timer_finish(&scene_timer);
 		wlr_texture_destroy(texture);
 		wlr_buffer_unlock(captured);
 		wlr_output_state_finish(&state);
 		return false;
 	}
 
-	uint32_t read_format = wlr_texture_preferred_read_format(texture);
 	struct wlr_box src_box = {
 		.x = cap_x, .y = cap_y, .width = cap_w, .height = cap_h,
 	};
@@ -1180,6 +1234,7 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 	if (!read_ok) {
 		wlr_log(WLR_ERROR, "osd blur: readback failed (format 0x%x)",
 			read_format);
+		wlr_scene_timer_finish(&scene_timer);
 		free(capture);
 		return false;
 	}
@@ -1278,11 +1333,18 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 	bw = cap_w / ds;
 	bh = cap_h / ds;
 	if (bw < 4 || bh < 4) {
+		wlr_scene_timer_finish(&scene_timer);
+		free(capture);
+		return false;
+	}
+	if (!pixel_buffer_size_valid(bw, bh, 4u)) {
+		wlr_scene_timer_finish(&scene_timer);
 		free(capture);
 		return false;
 	}
 	uint32_t *down = malloc((size_t)bw * (size_t)bh * 4u);
 	if (down == NULL) {
+		wlr_scene_timer_finish(&scene_timer);
 		free(capture);
 		return false;
 	}
@@ -1311,6 +1373,7 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 	radius = clamp_int(radius, 2, 24);
 	uint32_t *tmp = malloc((size_t)bw * (size_t)bh * 4u);
 	if (tmp == NULL) {
+		wlr_scene_timer_finish(&scene_timer);
 		free(down);
 		return false;
 	}
@@ -1343,6 +1406,7 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 
 	blur = blur_buffer_create(bw, bh, DRM_FORMAT_ARGB8888);
 	if (blur == NULL) {
+		wlr_scene_timer_finish(&scene_timer);
 		free(down);
 		return false;
 	}
@@ -1354,6 +1418,7 @@ static bool snapshot(struct taiji_server *server, struct taiji_output *output,
 		server->blur_node =
 			wlr_scene_buffer_create(server->blur_tree, &blur->base);
 		if (server->blur_node == NULL) {
+			wlr_scene_timer_finish(&scene_timer);
 			wlr_buffer_drop(&blur->base);
 			return false;
 		}
@@ -1541,10 +1606,23 @@ void taiji_blur_fini(struct taiji_server *server) {
 		unlink(g_glass_cap_path);
 		g_glass_cap_path[0] = '\0';
 	}
+	if (server->blur_node != NULL) {
+		wlr_scene_node_set_enabled(&server->blur_node->node, false);
+		wlr_scene_buffer_set_buffer(server->blur_node, NULL);
+	}
 	if (server->blur_buffer != NULL) {
 		wlr_buffer_drop(&server->blur_buffer->base);
 		server->blur_buffer = NULL;
 	}
 	server->blur_node = NULL;
 	server->blur_tree = NULL;
+	server->blur_rect_x = 0;
+	server->blur_rect_y = 0;
+	server->blur_rect_w = 0;
+	server->blur_rect_h = 0;
+	memset(&g_gpu, 0, sizeof(g_gpu));
+	if (g_glass_cap_path[0] != '\0') {
+		unlink(g_glass_cap_path);
+		g_glass_cap_path[0] = '\0';
+	}
 }

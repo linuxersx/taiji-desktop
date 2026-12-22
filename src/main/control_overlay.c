@@ -799,9 +799,12 @@ static uint32_t ctrl_color_mix(uint32_t a, uint32_t b, float t)
     int r = (int)lroundf((float)ar + ((float)br - (float)ar) * t);
     int g = (int)lroundf((float)ag + ((float)bg - (float)ag) * t);
     int bl = (int)lroundf((float)ab + ((float)bb - (float)ab) * t);
-    if (r < 0) r = 0; if (r > 255) r = 255;
-    if (g < 0) g = 0; if (g > 255) g = 255;
-    if (bl < 0) bl = 0; if (bl > 255) bl = 255;
+    if (r < 0) r = 0;
+    if (r > 255) r = 255;
+    if (g < 0) g = 0;
+    if (g > 255) g = 255;
+    if (bl < 0) bl = 0;
+    if (bl > 255) bl = 255;
     return (a & 0xFF000000u) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)bl;
 }
 
@@ -1400,8 +1403,8 @@ static void build_power_pane(void)
         g_focus_radius = 12;
     }
     pane_label(g_detail, "亮度", g_font_small, uik.text, pad, y, 120, 36);
-    lv_obj_t *bv = pane_label_right(g_detail, bpct, g_font_small, uik.text,
-                                    pad + cw - 98, y, 90, 36);
+    pane_label_right(g_detail, bpct, g_font_small, uik.text,
+                     pad + cw - 98, y, 90, 36);
     pane_slider(g_detail, pad, y + 32, cw - 10, g_bright,
                 g_bright_avail ? "bright %d" : NULL, 1, 100);
     y += 62;
@@ -1597,8 +1600,8 @@ static void build_volume_pane(void)
     int top_w = cw * 55 / 100;
     if (top_w > 240) top_w = 240;
     if (top_w < 110) top_w = 110;
-    lv_obj_t *tv = pane_label_right(g_detail, top, g_font_small, uik.text,
-                                    pad + cw - top_w, y + 8, top_w, 40);
+    pane_label_right(g_detail, top, g_font_small, uik.text,
+                     pad + cw - top_w, y + 8, top_w, 40);
     y += 56;
 
     lv_obj_t *list = lv_obj_create(g_detail);

@@ -48,9 +48,13 @@ case "$1" in
 		exit $?
 		;;
 	output)
-		# output NAME scale FACTOR
+		# output NAME scale FACTOR | output NAME transform VALUE
 		if [ "${3:-}" = "scale" ] && [ -n "${4:-}" ]; then
 			run_ctl set-output-scale "$4"
+			exit $?
+		fi
+		if [ "${3:-}" = "transform" ] && [ -n "${4:-}" ]; then
+			run_ctl set-output-transform "$4"
 			exit $?
 		fi
 		;;

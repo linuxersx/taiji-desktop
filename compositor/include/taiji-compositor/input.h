@@ -17,6 +17,7 @@ struct taiji_keyboard {
 };
 
 void taiji_input_init(struct taiji_server *server);
+void taiji_input_fini(struct taiji_server *server);
 void taiji_seat_update_capabilities(struct taiji_server *server);
 void taiji_seat_sync_keyboard_focus(struct taiji_server *server);
 

@@ -421,7 +421,6 @@ static void scx_worker_publish(ScxOp *op, int rc, const char *err)
 static void *scx_worker(void *arg)
 {
     ScxOp *op = arg;
-    App *app = op->app;
     int sched = op->sched;
     int mode = op->mode;
     int rc = -1;

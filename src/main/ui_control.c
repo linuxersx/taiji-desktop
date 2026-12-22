@@ -436,6 +436,14 @@ static void control_volume_pane(App *app, lv_obj_t *panel, int x, int y,
             }
             break;
         }
+        case VOL_ROW_MIC:
+        case VOL_ROW_MIC_MUTE:
+            snprintf(label, sizeof(label), "麦克风");
+            if (g->source_count > 0) {
+                pct = g->sources[def_src].percent;
+                muted = g->sources[def_src].muted;
+            }
+            break;
         case VOL_ROW_APPS:
             snprintf(label, sizeof(label), "应用程序");
             if (g->app_count == 0) snprintf(value, sizeof(value), "无");
@@ -1332,7 +1340,6 @@ void ui_build_modal_control(App *app)
             int body_h = card_h - body_y;
             if (body_h < 40) body_h = 40;
             int footer_h = 0;
-            int bottom_pad = 6;
             int modules_total = modules > 0 ?
                 modules * module_h + (modules - 1) * module_gap + 6 : 0;
             int hero_h = body_h - modules_total;

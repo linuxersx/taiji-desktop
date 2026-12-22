@@ -70,7 +70,7 @@ static void backend_add_dirty_rect(Backend *b, int x1, int y1, int x2, int y2)
                     if (j != b->dirty_rect_count - 1)
                         memcpy(b->dirty_rects[j],
                                b->dirty_rects[b->dirty_rect_count - 1],
-                               sizeof(rc));
+                               sizeof(b->dirty_rects[0]));
                     b->dirty_rect_count--;
                     if (j < i) i--;
                 }
@@ -430,7 +430,7 @@ static void open_controller(Backend *b, int index)
 static void close_controller(Backend *b, SDL_JoystickID id)
 {
     if (!b || !b->controller) return;
-    if (b->controller_id == id || id < 0) {
+    if (b->controller_id == id) {
         fprintf(stderr, "[taiji] controller disconnected: %s\n", b->controller_name);
         SDL_GameControllerClose(b->controller);
         b->controller = NULL;
