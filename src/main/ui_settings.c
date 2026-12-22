@@ -71,19 +71,6 @@ static void row_clicked(lv_event_t *e)
         app->ui.settings_rows[ctx->index])
         ui_focus_rainbow_animate(app->ui.settings_rows[ctx->index]);
 
-    /* The volume row must wrap 100 -> 0.  app_settings_activate used a
-     * modulo of 110 there and could store 105 %, which is out of range and
-     * made the next step jump to 5 %. */
-    if (app->settings_cat == 2 && ctx->index == 8) {
-        int v = app->config.volume + 10;
-        if (v > 100) v = 0;
-        app->config.volume = v;
-        audio_set_volume(v);
-        app_save_settings(app);
-        app_rebuild(app);
-        return;
-    }
-
     app_settings_activate(app, app->settings_row);
 
     /* Touch path: open the time-zone list on the current zone instead of the
@@ -629,7 +616,7 @@ void ui_build_settings(App *app)
         ui_footer_pill(app, "设置", 0, "", "B 返回", "", "");
     else
         ui_footer_pill(app, "设置", 0,
-                       "A 选择", "", "", "B 返回");
+                       "A 选择", "B 返回", "", "");
     if (compact) {
         if (app->ui.settings_title) lv_obj_add_flag(app->ui.settings_title, LV_OBJ_FLAG_HIDDEN);
         if (app->ui.settings_subtitle) lv_obj_add_flag(app->ui.settings_subtitle, LV_OBJ_FLAG_HIDDEN);

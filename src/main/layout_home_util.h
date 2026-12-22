@@ -78,6 +78,11 @@ const uint32_t *lh_cover_ready_pixels(const char *path, int w, int h);
 /* Pause/resume background cover decoding while a gesture is active. */
 void lh_cover_set_prefetch_paused(bool paused);
 
+/* Circular user avatar badge: custom avatar image when configured, otherwise
+ * the default head/torso silhouette on the accent gradient. */
+void lh_avatar_badge(App *app, lv_obj_t *parent, int x, int y, int d,
+                     uint32_t accent, uint32_t accent2);
+
 const char *lh_game_name(const Game *g);
 const char *lh_platform_name(App *app, const char *id);
 const char *lh_art_path(const Game *g, bool use_logo);

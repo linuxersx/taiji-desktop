@@ -716,6 +716,50 @@ static void on_chip_clicked(lv_event_t *e)
 
 /* ───────────────────────── component slots ───────────────────────── */
 
+static void legacy_avatar_metrics(int *d, int *gap)
+{
+    int ad = clamp_i((int)(L.header_h * 0.82f), 28, 72);
+    int ag = clamp_i(L.pad / 3, 4, 14);
+    if (ad > L.header_h) ad = L.header_h;
+    if (d) *d = ad;
+    if (gap) *gap = ag;
+}
+
+static void legacy_draw_avatar(App *app)
+{
+    int d = 40, gap = 8;
+    legacy_avatar_metrics(&d, &gap);
+    int x = W - L.pad - d;
+    int y = L.header_y + (L.header_h - d) / 2;
+    lh_avatar_badge(app, ROOT, x, y, d, PAL.accent, PAL.accent2);
+}
+
+static void legacy_sync_wallpaper_state(App *app)
+{
+    static char applied[PATH_MAX];
+    const char *wp = app && app->config.wallpaper_path &&
+                     app->config.wallpaper_path[0]
+                         ? app->config.wallpaper_path : "";
+    if (wp[0] && file_exists(wp)) {
+        if (strcmp(applied, wp) != 0) {
+            backdrop_set_wallpaper_file(wp);
+            snprintf(applied, sizeof(applied), "%s", wp);
+        }
+    } else if (applied[0]) {
+        backdrop_clear_wallpaper_file();
+        applied[0] = '\0';
+    }
+}
+
+static void legacy_draw_custom_wallpaper(App *app)
+{
+    const char *wp = app && app->config.wallpaper_path &&
+                     app->config.wallpaper_path[0]
+                         ? app->config.wallpaper_path : "";
+    if (wp[0] && file_exists(wp))
+        lh_draw_wallpaper(app, ROOT, W, H, app->config.bg_dim, false);
+}
+
 static void rect_defaults(void)
 {
     int gap = clamp_i(L.pad / 2, 4, 24);
@@ -731,11 +775,14 @@ static void rect_defaults(void)
      * and battery percentages) on 4:3 / 3:2 panels; the search slot yields
      * the space.  Content is identical across aspect ratios. */
     int status_w = (int)((float)W * (boost_status ? 0.42f : 0.34f));
+    int ad = 40, ag = 8;
+    legacy_avatar_metrics(&ad, &ag);
     R_def_title = (Rect){L.pad, L.header_y, title_w, L.header_h, false};
     R_def_search = (Rect){L.pad + title_w + gap, L.header_y,
-                          W - L.pad - status_w - gap - (L.pad + title_w + gap),
+                          W - L.pad - ad - ag - status_w - gap -
+                              (L.pad + title_w + gap),
                           L.header_h, false};
-    R_def_status = (Rect){W - L.pad - status_w, L.header_y, status_w,
+    R_def_status = (Rect){W - L.pad - ad - ag - status_w, L.header_y, status_w,
                           L.header_h, false, SLOT_ANCHOR_RIGHT};
     R_def_sidebar = (Rect){L.side_x, L.side_top, L.side_w, L.side_h, false};
     R_def_grid = (Rect){L.main_x, L.grid_y, L.main_w,
@@ -1002,8 +1049,12 @@ static void resolve_components(void)
         R_chips.hidden = true;
         int rail = clamp_i((int)(0.10f * (float)H), 44, 72);
         R_sidebar = (Rect){L.pad, L.pad, rail, H - 2 * L.pad, false};
-        R_status = (Rect){W - L.pad - (int)((float)W * 0.24f), L.header_y,
-                          (int)((float)W * 0.24f), L.header_h, false};
+        int ad = 40, ag = 8;
+        legacy_avatar_metrics(&ad, &ag);
+        int csw = (int)((float)W * 0.24f);
+        int csx = W - L.pad - ad - ag - csw;
+        if (csx < 0) csx = 0;
+        R_status = (Rect){csx, L.header_y, csw, L.header_h, false};
         R_search = (Rect){R_sidebar.x + R_sidebar.w + clamp_i(L.pad / 2, 4, 18),
                           L.header_y,
                           R_status.x - clamp_i(L.pad / 2, 4, 18) -
@@ -1080,7 +1131,9 @@ static void resolve_components(void)
             ((W >= 900 && H < 800) ? 0.42f : 0.34f));
         if (status_min > W / 2) status_min = W / 2;
         if (R_status.w < status_min) {
-            int new_x = W - (int)L.pad - status_min;
+            int ad = 40, ag = 8;
+            legacy_avatar_metrics(&ad, &ag);
+            int new_x = W - (int)L.pad - ad - ag - status_min;
             if (new_x < 0) new_x = 0;
             R_status.x = new_x;
             R_status.w = status_min;
@@ -2725,7 +2778,9 @@ lv_obj_t *ui_overview_frame(App *app)
         return ROOT;
     }
     lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
+    legacy_sync_wallpaper_state(app);
     ui_page_glass_backdrop(app);
+    legacy_draw_custom_wallpaper(app);
     compute_layout();
     resolve_components();
     app->desk_side = ui_screen_side_index(app->screen);
@@ -2733,6 +2788,7 @@ lv_obj_t *ui_overview_frame(App *app)
     build_title(R_title);
     build_search(R_search);
     build_status(R_status);
+    legacy_draw_avatar(app);
     return ROOT;
 }
 
@@ -2831,7 +2887,9 @@ lv_obj_t *ui_page_frame(App *app, const char *title)
      * marker per build could race with overview/scale helpers and leave an
      * opaque black root permanently covering the wallpaper and its glass. */
     lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
+    legacy_sync_wallpaper_state(app);
     ui_page_glass_backdrop(app);
+    legacy_draw_custom_wallpaper(app);
     g_home_cards_n = 0;
     g_home_bar_title = NULL;
     compute_layout();
@@ -2843,6 +2901,7 @@ lv_obj_t *ui_page_frame(App *app, const char *title)
     build_title(R_title);
     build_search(R_search);
     build_status(R_status);
+    legacy_draw_avatar(app);
     /* Overview is a full-width page: no sidebar, but the title / search /
      * status banner and the bottom bar stay (old Taiji behaviour). */
     bool full_width = (app->screen == SCREEN_OVERVIEW);
@@ -2913,7 +2972,9 @@ void ui_build_glass_home(App *app)
      * marker per build could race with overview/scale helpers and leave an
      * opaque black root permanently covering the wallpaper and its glass. */
     lv_obj_set_style_bg_opa(ROOT, LV_OPA_TRANSP, 0);
+    legacy_sync_wallpaper_state(app);
     ui_page_glass_backdrop(app);
+    legacy_draw_custom_wallpaper(app);
 
     if (app->desk_platform < 0 ||
         app->desk_platform > app->library.platform_count)
@@ -2963,6 +3024,7 @@ void ui_build_glass_home(App *app)
     build_title(R_title);
     build_search(R_search);
     build_status(R_status);
+    legacy_draw_avatar(app);
     build_sidebar();
     build_cards();
     build_action_bar();

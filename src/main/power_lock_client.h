@@ -21,5 +21,7 @@ void power_lock_shutdown(struct App *app);
  * false means no powerd/D-Bus service is available, so the caller should
  * finish the local unlock immediately. */
 bool power_lock_request_unlock(struct App *app, uint32_t epoch);
+/* Request a lock through powerd when available, otherwise lock locally. */
+void power_lock_request_lock(struct App *app, const char *reason);
 
 #endif

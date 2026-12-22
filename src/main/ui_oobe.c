@@ -801,7 +801,7 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
 
     int xs = ui_text_height(FONT_XS);
     int finish_h = ui_clamp(h * 9 / 100, 36, 54);
-    const int other_rows = 6;
+    const int other_rows = 5;
     int rh = ui_clamp((h - xs - 10 - finish_h - 18) / other_rows - 6, 30, 46);
     int block_h = xs + 10 + other_rows * (rh + 6) + 6 + finish_h;
     int block_y = y + (h > block_h ? (h - block_h) / 2 : 0);
@@ -814,7 +814,7 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
 
     int row_y = block_y + xs + 10;
 
-    char v0[64], v1[64], v2[64], v3[64], v4[16], v5[16];
+    char v0[64], v1[64], v2[64], v3[16], v4[16];
     if (app->config.ui_scale_auto)
         snprintf(v0, sizeof(v0), "%s（%d%%）", tr("自动"),
                  app_ui_scale_setting(app));
@@ -825,16 +825,14 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
                  backend_display_refresh_hz(&app->backend));
     else
         snprintf(v1, sizeof(v1), "%d Hz", app->config.refresh_hz);
-    snprintf(v2, sizeof(v2), "%d%%", app->config.render_scale);
-    snprintf(v3, sizeof(v3), "%d %s", app->config.max_paused_apps, tr("个"));
-    snprintf(v4, sizeof(v4), "%s", app->config.low_power ? tr("开启") : tr("关闭"));
-    snprintf(v5, sizeof(v5), "%s", app->config.sound ? tr("开启") : tr("关闭"));
+    snprintf(v2, sizeof(v2), "%d %s", app->config.max_paused_apps, tr("个"));
+    snprintf(v3, sizeof(v3), "%s", app->config.low_power ? tr("开启") : tr("关闭"));
+    snprintf(v4, sizeof(v4), "%s", app->config.sound ? tr("开启") : tr("关闭"));
 
-    const char *titles[6] = {
-        "界面缩放", "刷新率", "渲染分辨率", "最大暂停应用",
-        "低内存模式", "界面音效"
+    const char *titles[5] = {
+        "界面缩放", "刷新率", "最大暂停应用", "低内存模式", "界面音效"
     };
-    const char *values[6] = { v0, v1, v2, v3, v4, v5 };
+    const char *values[5] = { v0, v1, v2, v3, v4 };
     int sm = ui_text_height(FONT_SM);
     for (int i = 0; i < other_rows; i++) {
         bool sel = app->oobe_focus == i;
@@ -876,10 +874,9 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
     lv_obj_t *card = ui_comp_card(parent, bx + lw + gap, row_y, rw,
                                by + finish_h - row_y, 14);
 
-    static const char *const desc_keys[6] = {
+    static const char *const desc_keys[5] = {
         "自动会按屏幕尺寸选择合适缩放；手动可固定 100% / 125% / 150% 等档位。",
         "限制帧率可以省电；自动会跟随屏幕刷新率。",
-        "降低内部渲染分辨率能提升性能，画面会略微变软。",
         "切到其他应用时最多保留几个在后台，超出后最早的会被关闭。",
         "低内存模式会减少界面缓存与后台保留；触屏设备建议开启。",
         "关闭界面音效后，导航与确认操作保持静音。",

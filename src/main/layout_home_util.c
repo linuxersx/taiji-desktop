@@ -659,6 +659,69 @@ lv_obj_t *lh_cover_cached(lv_obj_t *parent, const Game *g, int x, int y,
     return c;
 }
 
+void lh_avatar_badge(App *app, lv_obj_t *parent, int x, int y, int d,
+                     uint32_t accent, uint32_t accent2)
+{
+    if (!parent || d < 8) return;
+    int bw = d / 26;
+    if (bw < 2) bw = 2;
+    /* A configured avatar replaces the default badge completely: fill the
+     * whole circle with the picture (white rim only), never draw the blue
+     * default gradient/silhouette underneath or as a thick ring around it. */
+    if (app && app->avatar_path[0] && file_exists(app->avatar_path)) {
+        char *src = ui_img_src(app->avatar_path);
+        if (src) {
+            lv_obj_t *wrap = lh_box(parent, x, y, d, d, d / 2, 0xFFFFFF,
+                                    LV_OPA_TRANSP);
+            lv_obj_set_style_clip_corner(wrap, true, 0);
+            lv_obj_set_style_border_width(wrap, bw, 0);
+            lv_obj_set_style_border_color(wrap, lv_color_hex(0xFFFFFFFF), 0);
+            lv_obj_set_style_border_opa(wrap,
+                                        PAL.is_light ? 235 : 140, 0);
+            lv_obj_remove_flag(wrap, LV_OBJ_FLAG_CLICKABLE |
+                                     LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_t *img = lv_image_create(wrap);
+            lv_obj_remove_style_all(img);
+            lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE |
+                                    LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_pos(img, 0, 0);
+            lv_obj_set_size(img, d, d);
+            lv_image_set_src(img, src);
+            lv_image_set_inner_align(img, LV_IMAGE_ALIGN_COVER);
+            free(src);
+            return;
+        }
+    }
+    lv_obj_t *ring = lh_box(parent, x, y, d, d, d / 2, accent, LV_OPA_COVER);
+    lv_obj_set_style_bg_grad_color(ring, lv_color_hex(accent2), 0);
+    lv_obj_set_style_bg_grad_dir(ring, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_border_width(ring, bw, 0);
+    lv_obj_set_style_border_color(ring, lv_color_hex(0xFFFFFFFF), 0);
+    lv_obj_set_style_border_opa(ring, PAL.is_light ? 235 : 120, 0);
+    lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
+    int inset = d / 19;
+    if (inset < 2) inset = 2;
+    int inner_d = d - inset * 2;
+    lv_obj_t *inner = lh_box(ring, inset, inset, inner_d, inner_d,
+                             inner_d / 2, accent, LV_OPA_COVER);
+    lv_obj_set_style_bg_grad_color(inner, lv_color_hex(accent2), 0);
+    lv_obj_set_style_bg_grad_dir(inner, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_clip_corner(inner, true, 0);
+    lv_obj_remove_flag(inner, LV_OBJ_FLAG_CLICKABLE);
+    int head_d = (int)(inner_d * 0.30f);
+    if (head_d < 4) head_d = 4;
+    lv_obj_t *head = lh_box(inner, (inner_d - head_d) / 2,
+                            (int)(inner_d * 0.17f), head_d, head_d,
+                            LV_RADIUS_CIRCLE, 0xFFFFFF, 242);
+    lv_obj_remove_flag(head, LV_OBJ_FLAG_CLICKABLE);
+    int torso_w = (int)(inner_d * 0.60f);
+    int torso_h = (int)(inner_d * 0.40f);
+    lv_obj_t *torso = lh_box(inner, (inner_d - torso_w) / 2,
+                             (int)(inner_d * 0.53f), torso_w, torso_h,
+                             (int)(inner_d * 0.17f), 0xFFFFFF, 242);
+    lv_obj_remove_flag(torso, LV_OBJ_FLAG_CLICKABLE);
+}
+
 static bool lh_draw_wallpaper_path(const char *custom, lv_obj_t *parent,
                                    int w, int h, int dim_percent,
                                    bool allow_theme_default)

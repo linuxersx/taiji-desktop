@@ -958,9 +958,15 @@ void ui_build_modal_choice(App *app)
         for (int i = 0; i < n; i++) opts[i] = app->core_items[i].label;
     } else if (app->choice_purpose == CHOICE_THEME) {
         if (theme_allowed_count() > 0) {
-            n = theme_allowed_count();
-            if (n > 64) n = 64;
-            for (int i = 0; i < n; i++) opts[i] = theme_allowed_label(i);
+            bool auto_ok = theme_allowed_count() >= 2 &&
+                           theme_allowed_index_of(0) >= 0 &&
+                           theme_allowed_index_of(1) >= 0;
+            int allowed = theme_allowed_count();
+            if (allowed > 64) allowed = 64;
+            n = 0;
+            if (auto_ok) opts[n++] = "自动（深色/浅色）";
+            for (int i = 0; i < allowed && n < 65; i++)
+                opts[n++] = theme_allowed_label(i);
         } else {
             n = theme_builtin_count() + 1;
             opts[0] = "自动（深色/浅色）";
@@ -1086,7 +1092,16 @@ void ui_build_modal_choice(App *app)
         current = app->config.language == 1 ? 1 : 0;
     } else if (app->choice_purpose == CHOICE_THEME) {
         if (theme_allowed_count() > 0) {
-            current = theme_allowed_index_of(app->active_theme);
+            bool auto_ok = theme_allowed_count() >= 2 &&
+                           theme_allowed_index_of(0) >= 0 &&
+                           theme_allowed_index_of(1) >= 0;
+            if (auto_ok && app->config.theme_auto) {
+                current = 0;
+            } else {
+                current = theme_allowed_index_of(app->active_theme);
+                if (current < 0) current = 0;
+                if (auto_ok) current++;
+            }
         } else {
             current = app->config.theme_auto ? 0 : app->config.theme + 1;
         }

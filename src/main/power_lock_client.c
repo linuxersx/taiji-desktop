@@ -288,6 +288,8 @@ static void plc_on_lock_reply(GObject *source, GAsyncResult *res,
         plc_log("Lock request failed: %s", err->message ? err->message : "error");
         g_clear_error(&err);
         /* Keep the local fallback lock screen shown. */
+        if (app && !lock_screen_ui_visible(app))
+            lock_screen_enter_epoch(app, 0);
     }
     return;
 }
@@ -300,6 +302,16 @@ static void plc_send_lock(App *app, const char *reason)
                            g_variant_new("(s)", reason ? reason : "taiji"),
                            G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE,
                            PLC_TIMEOUT_MS, NULL, plc_on_lock_reply, app);
+}
+
+void power_lock_request_lock(struct App *app, const char *reason)
+{
+    if (!app) return;
+    if (P.conn && P.service_owned) {
+        plc_send_lock(app, reason ? reason : "taiji-user");
+        return;
+    }
+    lock_screen_enter_epoch(app, 0);
 }
 
 static void plc_handle_file_lock(App *app)

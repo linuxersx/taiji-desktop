@@ -30,6 +30,7 @@ void config_init(Config *c)
     c->theme_name[0] = '\0';
     c->layout_name[0] = '\0';
     c->app_favorites[0] = '\0';
+    c->app_pinned[0] = '\0';
     c->theme_auto = false;
     c->auto_dark_min = -1;
     c->auto_light_min = -1;
@@ -72,6 +73,7 @@ void config_init(Config *c)
     c->media_dir = xstrdup("");
     c->wallpaper_path = xstrdup("");
     c->lock_wallpaper_path = xstrdup("");
+    c->avatar_source = xstrdup("");
 }
 
 static void free_commands(Config *c)
@@ -98,6 +100,8 @@ void config_free(Config *c)
     c->wallpaper_path = NULL;
     free(c->lock_wallpaper_path);
     c->lock_wallpaper_path = NULL;
+    free(c->avatar_source);
+    c->avatar_source = NULL;
     memset(c, 0, sizeof(*c));
 }
 
@@ -245,6 +249,10 @@ void config_load(Config *c)
             free(c->lock_wallpaper_path);
             c->lock_wallpaper_path = xstrdup(val);
         }
+        else if (strcmp(key, "avatar_source") == 0) {
+            free(c->avatar_source);
+            c->avatar_source = xstrdup(val);
+        }
         else if (strcmp(key, "last_platform") == 0) { free(c->last_platform); c->last_platform = xstrdup(val); }
         else if (strcmp(key, "last_game") == 0) { free(c->last_game); c->last_game = xstrdup(val); }
         else if (strcmp(key, "swap_ab") == 0) c->swap_ab = atoi(val) != 0;
@@ -271,6 +279,9 @@ void config_load(Config *c)
         else if (strcmp(key, "layout") == 0)
             snprintf(c->layout_name, sizeof(c->layout_name), "%s", val);
         else if (strcmp(key, "app_favorites") == 0) snprintf(c->app_favorites, sizeof(c->app_favorites), "%s", val);
+        else if (strcmp(key, "app_pinned") == 0) snprintf(c->app_pinned, sizeof(c->app_pinned), "%s", val);
+        else if (strcmp(key, "home_layout") == 0) snprintf(c->home_layout, sizeof(c->home_layout), "%s", val);
+        else if (strcmp(key, "home_layout_ready") == 0) c->home_layout_ready = atoi(val) != 0;
         else if (strcmp(key, "auto_dark_min") == 0) c->auto_dark_min = atoi(val);
         else if (strcmp(key, "auto_light_min") == 0) c->auto_light_min = atoi(val);
         else if (strcmp(key, "sound") == 0) c->sound = atoi(val) != 0;
@@ -408,6 +419,9 @@ void config_save(const Config *c)
     APPEND("theme_auto=%d\n", c->theme_auto ? 1 : 0);
     if (c->layout_name[0]) APPEND("layout=%s\n", c->layout_name);
     APPEND("app_favorites=%s\n", c->app_favorites);
+    APPEND("app_pinned=%s\n", c->app_pinned);
+    APPEND("home_layout=%s\n", c->home_layout);
+    APPEND("home_layout_ready=%d\n", c->home_layout_ready ? 1 : 0);
     APPEND("auto_dark_min=%d\n", c->auto_dark_min);
     APPEND("auto_light_min=%d\n", c->auto_light_min);
     APPEND("sound=%d\n", c->sound ? 1 : 0);
@@ -443,6 +457,7 @@ void config_save(const Config *c)
     if (c->media_dir && *c->media_dir) APPEND("media_dir=%s\n", c->media_dir);
     if (c->wallpaper_path && *c->wallpaper_path) APPEND("wallpaper=%s\n", c->wallpaper_path);
     if (c->lock_wallpaper_path && *c->lock_wallpaper_path) APPEND("lock_wallpaper=%s\n", c->lock_wallpaper_path);
+    if (c->avatar_source && *c->avatar_source) APPEND("avatar_source=%s\n", c->avatar_source);
     for (int i = 0; i < c->root_count; i++) APPEND("root=%s\n", c->roots[i]);
     for (int i = 0; i < c->command_count; i++) {
         char *esc = escape_field(c->commands[i].command);

@@ -1043,9 +1043,8 @@ void gallery_focus_first(App *app)
 
 /* ── input ─────────────────────────────────────────────────────────────── */
 
-void gallery_input(App *app, InputAction action)
+static bool gallery_overlay_input_impl(App *app, InputAction action)
 {
-    if (!app) return;
     if (g_confirm_delete >= 0 || g_confirm_batch) {
         if (action == IN_CANCEL || action == IN_B || action == IN_PAD_CANCEL) {
             g_confirm_delete = -1;
@@ -1071,7 +1070,7 @@ void gallery_input(App *app, InputAction action)
                 app_rebuild(app);
             }
         }
-        return;
+        return true;
     }
     if (g_viewing >= 0) {
         if (action == IN_CANCEL || action == IN_B || action == IN_PAD_CANCEL) {
@@ -1087,8 +1086,15 @@ void gallery_input(App *app, InputAction action)
             g_view_action = 0;
             viewer_activate(app);
         }
-        return;
+        return true;
     }
+    return false;
+}
+
+void gallery_input(App *app, InputAction action)
+{
+    if (!app) return;
+    if (gallery_overlay_input_impl(app, action)) return;
     int count = g_shot_count;
     if (count == 0) {
         if (action == IN_CANCEL || action == IN_B || action == IN_PAD_CANCEL)
@@ -1199,4 +1205,107 @@ void gallery_tick(App *app)
          * kept re-entering the build pass and crashed.) */
         (void)count_before;
     }
+}
+
+/* ── iiSU-style gallery bridge ─────────────────────────────────────────── */
+void gallery_scan_now(void) { gallery_scan(); }
+int gallery_shot_total(void) { return g_shot_count; }
+const char *gallery_shot_path_at(int idx)
+{
+    return (idx >= 0 && idx < g_shot_count) ? g_shots[idx].path : "";
+}
+const char *gallery_shot_thumb_at(int idx)
+{
+    return (idx >= 0 && idx < g_shot_count) ? g_shots[idx].thumb : "";
+}
+const char *gallery_shot_name_at(int idx)
+{
+    return (idx >= 0 && idx < g_shot_count) ? g_shots[idx].name : "";
+}
+void gallery_ensure_thumb(int idx)
+{
+    if (idx < 0 || idx >= g_shot_count) return;
+    if (strcmp(g_shots[idx].thumb, g_shots[idx].path) == 0) {
+        char *t = thumb_ensure_shots(g_shots[idx].path);
+        if (t) {
+            snprintf(g_shots[idx].thumb, sizeof(g_shots[idx].thumb), "%s", t);
+            free(t);
+        }
+    }
+}
+bool gallery_shot_is_selected(int idx)
+{
+    if (idx < 0 || idx >= g_shot_count) return false;
+    return shot_selected(g_shots[idx].path);
+}
+int gallery_selected_total(void) { return g_sel_count; }
+void gallery_clear_selection(void) { selection_clear(); }
+int gallery_focus_index(void) { return g_focus; }
+void gallery_set_focus_index(int idx) { if (idx >= 0) g_focus = idx; }
+void gallery_open_at(App *app, int idx) { open_shot(app, idx); }
+void gallery_select_cycle_y(App *app)
+{
+    if (!app || g_shot_count <= 0) return;
+    if (g_focus < 0 || g_focus >= g_shot_count) g_focus = 0;
+    if (g_sel_count == 0) {
+        selection_toggle(g_shots[g_focus].path);
+    } else if (g_sel_count < g_shot_count) {
+        g_sel_count = 0;
+        for (int i = 0; i < g_shot_count && i < GAL_MAX; i++)
+            snprintf(g_sel_paths[i], sizeof(g_sel_paths[0]), "%s",
+                     g_shots[i].path);
+        g_sel_count = g_shot_count < GAL_MAX ? g_shot_count : GAL_MAX;
+    } else {
+        selection_clear();
+    }
+    audio_play(SND_NAV);
+    app_rebuild(app);
+}
+void gallery_request_delete(App *app)
+{
+    if (!app || g_shot_count <= 0) return;
+    if (g_focus < 0 || g_focus >= g_shot_count) g_focus = 0;
+    g_confirm_focus = 0;
+    if (g_sel_count > 0) {
+        g_confirm_batch = true;
+        g_confirm_delete = -1;
+    } else {
+        g_confirm_batch = false;
+        g_confirm_delete = g_focus;
+    }
+    app_rebuild(app);
+}
+bool gallery_overlay_input(App *app, InputAction action)
+{
+    if (!app) return false;
+    return gallery_overlay_input_impl(app, action);
+}
+void gallery_build_overlays(App *app)
+{
+    if (!app) return;
+    if (g_viewer_overlay) {
+        if (lv_obj_is_valid(g_viewer_overlay)) lv_obj_del(g_viewer_overlay);
+        g_viewer_overlay = NULL;
+    }
+    if (g_confirm_overlay) {
+        if (lv_obj_is_valid(g_confirm_overlay)) lv_obj_del(g_confirm_overlay);
+        g_confirm_overlay = NULL;
+    }
+    if (g_confirm_delete >= g_shot_count) g_confirm_delete = -1;
+    if (g_viewing >= g_shot_count) g_viewing = -1;
+    /* The preview and confirm dialogs draw in physical pixels via ui_image/
+     * ui_rect; neutralise the logical scale while they are built from the
+     * iiSU layout builder just as the legacy gallery builder does. */
+    float prev_s = ui_draw_scale();
+    float prev_b = ui_get_base_scale();
+    ui_set_draw_scale(1.0f);
+    ui_set_base_scale(1.0f);
+    if (g_confirm_batch || g_confirm_delete >= 0)
+        build_delete_confirm(app, app->ui.root, 0, 0);
+    else if (g_viewing >= 0)
+        build_viewer(app, app->ui.root, 0, 0);
+    ui_set_base_scale(prev_b);
+    ui_set_draw_scale(prev_s);
+    if (g_viewer_overlay) lv_obj_move_foreground(g_viewer_overlay);
+    if (g_confirm_overlay) lv_obj_move_foreground(g_confirm_overlay);
 }

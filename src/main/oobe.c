@@ -192,12 +192,11 @@ void oobe_input(App *app, InputAction action)
         } else if (step == OOBE_STEP_OTHER) {
             if (app->oobe_focus == 0) app_oobe_cycle_ui_scale(app, dir);
             else if (app->oobe_focus == 1) app_oobe_cycle_refresh(app, dir);
-            else if (app->oobe_focus == 2) app_oobe_cycle_render(app, dir);
-            else if (app->oobe_focus == 3) app_oobe_cycle_paused(app, dir);
-            else if (app->oobe_focus == 4) {
+            else if (app->oobe_focus == 2) app_oobe_cycle_paused(app, dir);
+            else if (app->oobe_focus == 3) {
                 app->config.low_power = !app->config.low_power;
                 app_rebuild(app);
-            } else if (app->oobe_focus == 5) {
+            } else if (app->oobe_focus == 4) {
                 app->config.sound = !app->config.sound;
                 audio_set_enabled(app->config.sound);
                 app_rebuild(app);
@@ -229,7 +228,7 @@ void oobe_input(App *app, InputAction action)
             app_rebuild(app);
             audio_play(SND_NAV);
         } else if (step == OOBE_STEP_OTHER) {
-            int n = 7;
+            int n = 6;
             app->oobe_focus = (app->oobe_focus + dir + n) % n;
             app_rebuild(app);
             audio_play(SND_NAV);
@@ -315,20 +314,18 @@ void oobe_input(App *app, InputAction action)
             }
             break;
         case OOBE_STEP_OTHER:
-            if (app->oobe_focus == 6) {
+            if (app->oobe_focus == 5) {
                 oobe_finish(app);
             } else if (app->oobe_focus == 0) {
                 app_oobe_cycle_ui_scale(app, 1);
             } else if (app->oobe_focus == 1) {
                 app_oobe_cycle_refresh(app, 1);
             } else if (app->oobe_focus == 2) {
-                app_oobe_cycle_render(app, 1);
-            } else if (app->oobe_focus == 3) {
                 app_oobe_cycle_paused(app, 1);
-            } else if (app->oobe_focus == 4) {
+            } else if (app->oobe_focus == 3) {
                 app->config.low_power = !app->config.low_power;
                 app_rebuild(app);
-            } else if (app->oobe_focus == 5) {
+            } else if (app->oobe_focus == 4) {
                 app->config.sound = !app->config.sound;
                 audio_set_enabled(app->config.sound);
                 app_rebuild(app);

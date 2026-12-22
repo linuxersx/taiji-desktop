@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "util.h"
 #include "../../third_party/lvgl/src/core/lv_obj_private.h"
@@ -66,7 +67,7 @@ enum {
 };
 
 static const char *const DOCK_LABELS[DOCK_COUNT] = {
-    "游戏库", "应用库", "收藏", "截图", "应用商店", "文件管理", "设置",
+    "主页", "应用库", "收藏", "截图", "应用商店", "文件管理", "设置",
 };
 
 static const int DOCK_ICONS[DOCK_COUNT] = {
@@ -549,7 +550,7 @@ static void sw_build_tabs(App *app, lv_obj_t *root, int W, float U,
 
     /* Show at most four tabs at once; the rest are reachable by horizontal
      * scrolling (or the left/right hints / platform switching keys). */
-    int max_avail = W - pad_x * 2 - lh_px(450 * U);
+    int max_avail = W - pad_x * 2 - lh_px(540 * U);
     if (max_avail < lh_px(280 * U)) max_avail = W - pad_x * 2;
     int visible = S.top_count < 4 ? S.top_count : 4;
     int view_w = 0;
@@ -699,7 +700,13 @@ static void sw_build(App *app, lv_obj_t *root_unused)
     if (bat_sz < 38) bat_sz = 38;
     int wifi_sz = lh_px(46 * U);
     int bt_sz = lh_px(46 * U);
-    int rx = W - pad_x - bat_pct_w;
+    int avatar_d = lh_px(70 * U);
+    if (avatar_d < 34) avatar_d = 34;
+    if (avatar_d > stat_h) avatar_d = stat_h;
+    int avatar_x = W - pad_x - avatar_d;
+    lh_avatar_badge(app, root, avatar_x, (stat_h - avatar_d) / 2, avatar_d,
+                    PAL.accent, PAL.accent2);
+    int rx = W - pad_x - avatar_d - lh_px(14 * U) - bat_pct_w;
     S.batt_label = lh_label(root, batt_s, FONT_SM, c.muted, 225,
                             rx, sy, bat_pct_w, stat_h, LV_TEXT_ALIGN_RIGHT);
     rx -= lh_px(12 * U) + bat_sz;
@@ -1190,8 +1197,8 @@ enum { II_MODE_ALL = 0, II_MODE_PLATFORM };
 enum {
     II_DOCK_HOME = 0,
     II_DOCK_GAMES,
-    II_DOCK_FAVORITES,
     II_DOCK_APPS,
+    II_DOCK_FAVORITES,
     II_DOCK_GALLERY,
     II_DOCK_STORE,
     II_DOCK_FILES,
@@ -1200,23 +1207,23 @@ enum {
 };
 
 static const char *const II_DOCK_LABELS[II_DOCK_COUNT] = {
-    "主页", "游戏库", "收藏", "应用库", "截图", "应用商店", "文件管理", "设置",
+    "主页", "游戏库", "应用库", "收藏", "截图", "应用商店", "文件管理", "设置",
 };
 
 static const int II_DOCK_ICONS[II_DOCK_COUNT] = {
-    ICON_HOME, ICON_GAMEPAD, ICON_HEART, ICON_GRID,
+    ICON_HOME, ICON_GAMEPAD, ICON_GRID, ICON_HEART,
     ICON_CAMERA, ICON_BAG, ICON_FOLDER, ICON_GEAR,
 };
 
 static const uint32_t II_DOCK_COLORS[II_DOCK_COUNT] = {
-    0xFF7FE3FF, 0xFF79E8C8, 0xFFFF86B7, 0xFF93E88B,
+    0xFF7FE3FF, 0xFF79E8C8, 0xFF93E88B, 0xFFFF86B7,
     0xFFFFC26E, 0xFFB795FF, 0xFFFFE079, 0xFF8EC5FF,
 };
 
 /* Saturated, brighter variants for the light theme so the dock icons keep
  * their colour instead of reading as washed-out pastels on white glass. */
 static const uint32_t II_DOCK_COLORS_LIGHT[II_DOCK_COUNT] = {
-    0xFF179FD4, 0xFF12AD8C, 0xFFE34784, 0xFF3CB84A,
+    0xFF179FD4, 0xFF12AD8C, 0xFF3CB84A, 0xFFE34784,
     0xFFE9841C, 0xFF7A5AEA, 0xFFCF9A0B, 0xFF3F86E8,
 };
 
@@ -1470,13 +1477,19 @@ static GameList *ii_collect_cached(App *app)
 {
     if (!app) return NULL;
     char key[160];
-    if (I.mode == II_MODE_PLATFORM && I.platform_id[0])
+    bool fav = app->screen == SCREEN_FAVORITES;
+    if (fav)
+        snprintf(key, sizeof(key), "fav");
+    else if (I.mode == II_MODE_PLATFORM && I.platform_id[0])
         snprintf(key, sizeof(key), "p:%s", I.platform_id);
     else
         snprintf(key, sizeof(key), "all");
     if (!g_ii_collect_valid || strcmp(key, g_ii_collect_key) != 0) {
         game_list_free(&g_ii_collect_cache);
-        if (I.mode == II_MODE_PLATFORM && I.platform_id[0])
+        if (fav)
+            g_ii_collect_cache = library_query(&app->library, "favorites",
+                                               SORT_RECENT, FILTER_ALL, NULL);
+        else if (I.mode == II_MODE_PLATFORM && I.platform_id[0])
             g_ii_collect_cache = library_query(&app->library, I.platform_id,
                                                SORT_RECENT, FILTER_ALL, NULL);
         else
@@ -2266,33 +2279,58 @@ static void ii_draw_backdrop(lv_obj_t *root, int W, int H, float U,
                       app ? app->config.bg_dim : 40, true);
 }
 
+/* When a bottom-dock item is activated, keep keyboard focus on that dock
+ * item after the target page finishes building/rebuilding.  The ring only
+ * moves back into the content grid when the user presses UP/B. */
+static int ii_dock_focus_screen = -1;
+
 static void ii_activate_dock(App *app, int idx)
 {
     if (!app || idx < 0 || idx >= II_DOCK_COUNT) return;
     I.dock_index = idx;
+    ii_dock_focus_screen = -1;
     switch (idx) {
         case II_DOCK_HOME:
             I.mode = II_MODE_ALL;
             I.platform_id[0] = '\0';
             I.selected = 0;
-            I.zone = II_ZONE_GRID;
-            audio_play(SND_NAV);
-            app_rebuild(app);
+            I.zone = II_ZONE_DOCK;
+            I.dock_index = II_DOCK_HOME;
+            ii_dock_focus_screen = SCREEN_HOME;
+            if (app->screen != SCREEN_HOME) {
+                app_goto_screen(app, SCREEN_HOME);
+            } else {
+                audio_play(SND_NAV);
+                app_rebuild(app);
+            }
             break;
         case II_DOCK_GAMES:
-            audio_play(SND_ENTER);
-            app_enter_collection(app, "all");
+            I.mode = II_MODE_ALL;
+            I.platform_id[0] = '\0';
+            I.selected = 0;
+            I.zone = II_ZONE_DOCK;
+            I.dock_index = II_DOCK_GAMES;
+            ii_dock_focus_screen = SCREEN_GAMES;
+            if (app->screen != SCREEN_GAMES) {
+                app_goto_screen(app, SCREEN_GAMES);
+            } else {
+                audio_play(SND_NAV);
+                app_rebuild(app);
+            }
             break;
         case II_DOCK_FAVORITES:
             audio_play(SND_ENTER);
+            ii_dock_focus_screen = SCREEN_FAVORITES;
             app_goto_screen(app, SCREEN_FAVORITES);
             break;
         case II_DOCK_APPS:
             audio_play(SND_ENTER);
+            ii_dock_focus_screen = SCREEN_APPS;
             app_goto_screen(app, SCREEN_APPS);
             break;
         case II_DOCK_GALLERY:
             audio_play(SND_ENTER);
+            ii_dock_focus_screen = SCREEN_GALLERY;
             app_goto_screen(app, SCREEN_GALLERY);
             break;
         case II_DOCK_STORE:
@@ -2366,6 +2404,7 @@ static void ii_platform_clicked(lv_event_t *e)
 
 static const char *ii_platform_label(App *app)
 {
+    if (app && app->screen == SCREEN_FAVORITES) return "收藏";
     if (I.mode == II_MODE_PLATFORM && I.platform_id[0]) {
         const char *name = lh_platform_name(app, I.platform_id);
         if (name && name[0]) return name;
@@ -3437,7 +3476,8 @@ static void ii_restyle_current_tiles(App *app)
 static bool ii_grid_override_enable(App *app, bool force)
 {
     if (!app || I.grid_override || !present_page_slide_supported()) return false;
-    if (app->screen != SCREEN_HOME || app->ui_suspended) return false;
+    if ((app->screen != SCREEN_GAMES && app->screen != SCREEN_FAVORITES) ||
+        app->ui_suspended) return false;
     if (lock_screen_ui_visible(app)) return false;
     if (app->modal != MODAL_NONE || app->ui.modal != NULL) return false;
     if (!I.snap_bg_ok || !I.cur_layout.valid) return false;
@@ -3667,7 +3707,8 @@ static void ii_slide_cache_tick(App *app)
         lh_cover_set_prefetch_paused(true);
         return;
     }
-    if (app->screen != SCREEN_HOME || app->ui_suspended) {
+    if ((app->screen != SCREEN_GAMES && app->screen != SCREEN_FAVORITES) ||
+        app->ui_suspended) {
         lh_cover_set_prefetch_paused(true);
         return;
     }
@@ -4093,6 +4134,3129 @@ static bool ii_gpu_page_flip(App *app, int dir)
     return true;
 }
 
+
+/* ── iiSU home: random apps + games ─────────────────────────────────────── */
+#define II_HOME_TILES 4
+
+typedef struct {
+    bool valid;
+    bool is_app;
+    bool pinned;
+    int app_index;
+    int col;
+    int row;
+    int span;
+    char id[128];
+    char name[160];
+} IiHomePick;
+
+typedef struct {
+    bool is_app;
+    int index;
+} IiHomePoolItem;
+
+static IiHomePick H_pick[II_HOME_TILES];
+static int H_pick_count;
+static int H_selected;
+static lv_obj_t *H_tiles[II_HOME_TILES];
+static float H_U = 1.0f;
+static uint32_t H_rng_state;
+static bool H_initialized;
+static bool H_xmenu_open;
+static int H_xmenu_focus;
+static lv_obj_t *H_xmenu_layer;
+static lv_obj_t *H_xmenu_rows[2];
+static lv_obj_t *H_xmenu_labels[2];
+static bool H_move_active;
+static int H_move_slot = -1;
+static int H_move_orig_selected;
+static IiHomePick H_move_backup[II_HOME_TILES];
+static int H_move_backup_count;
+static int H_slot_cx[II_HOME_TILES];
+static int H_slot_cy[II_HOME_TILES];
+static int H_screen_w;
+static int H_screen_h;
+static int H_grid_cols = 8;
+static int H_grid_rows = 3;
+static lv_obj_t *H_rings[II_HOME_TILES];
+static int H_drawn_x[II_HOME_TILES];
+static int H_drawn_y[II_HOME_TILES];
+static int H_drawn_w[II_HOME_TILES];
+static int H_drawn_h[II_HOME_TILES];
+static bool H_drawn_valid[II_HOME_TILES];
+static bool H_animate_next;
+static bool H_layout_dirty;
+static bool H_scan_requested;
+
+static uint32_t ii_home_rand(void)
+{
+    if (!H_rng_state) {
+        H_rng_state = (uint32_t)time(NULL) ^ ((uint32_t)getpid() << 16) ^
+                      (uint32_t)lv_tick_get() ^ 0x9E3779B9u;
+        if (!H_rng_state) H_rng_state = 1;
+    }
+    uint32_t x = H_rng_state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    H_rng_state = x;
+    return x;
+}
+
+static void ii_home_fill_pick(IiHomePick *dest, const App *app,
+                               const IiHomePoolItem *it, bool pinned)
+{
+    memset(dest, 0, sizeof(*dest));
+    dest->valid = true;
+    dest->is_app = it->is_app;
+    dest->pinned = pinned;
+    dest->col = -1;
+    dest->row = -1;
+    dest->span = 1;
+    if (it->is_app) {
+        const AppEntry *a = &app->apps.apps[it->index];
+        dest->app_index = it->index;
+        snprintf(dest->id, sizeof(dest->id), "%s", a->id);
+        snprintf(dest->name, sizeof(dest->name), "%s",
+                 a->name[0] ? a->name : a->id);
+    } else {
+        const Game *g = &app->library.games[it->index];
+        dest->app_index = -1;
+        snprintf(dest->id, sizeof(dest->id), "%s", g->id ? g->id : "");
+        snprintf(dest->name, sizeof(dest->name), "%s", lh_game_name(g));
+    }
+}
+
+static bool ii_home_rect_free(const bool occ[24], int cols, int rows,
+                              int c, int r, int span)
+{
+    if (c < 0 || r < 0 || span < 1 || c + span > cols || r + span > rows)
+        return false;
+    for (int rr = r; rr < r + span; rr++)
+        for (int cc = c; cc < c + span; cc++)
+            if (occ[rr * cols + cc]) return false;
+    return true;
+}
+
+static void ii_home_rect_mark(bool occ[24], int cols, int rows,
+                              int c, int r, int span, bool on)
+{
+    for (int rr = r; rr < r + span; rr++)
+        for (int cc = c; cc < c + span; cc++)
+            if (rr >= 0 && rr < rows && cc >= 0 && cc < cols)
+                occ[rr * cols + cc] = on;
+}
+
+static void ii_home_pref_pos(int idx, int count, int cols, int rows,
+                             int *pc, int *pr)
+{
+    if (pc) *pc = 0;
+    if (pr) *pr = 0;
+    if (idx <= 0) return;
+    int nsmall = count - 1;
+    int j = idx - 1;
+    int rem = cols - 2;
+    if (rem < 1) rem = 1;
+    if (nsmall > 0 && rem >= nsmall) {
+        int start_col = 2 + (rem - nsmall) / 2;
+        int srow = rows >= 3 ? 1 : 0;
+        if (start_col + j >= cols) start_col = cols - nsmall;
+        if (start_col < 0) start_col = 0;
+        if (pc) *pc = start_col + j;
+        if (pr) *pr = srow;
+        return;
+    }
+    int placed = 0;
+    for (int rr = 0; rr < rows; rr++) {
+        for (int cc = 2; cc < cols; cc++) {
+            if (placed == j) {
+                if (pc) *pc = cc;
+                if (pr) *pr = rr;
+                return;
+            }
+            placed++;
+        }
+    }
+    if (pc) *pc = j % cols;
+    if (pr) *pr = (j / cols) % rows;
+}
+
+static void ii_home_ensure_positions(int count, int cols, int rows)
+{
+    if (cols < 1) cols = 1;
+    if (rows < 1) rows = 1;
+    if (cols * rows > 24) return;
+    H_grid_cols = cols;
+    H_grid_rows = rows;
+    if (count > II_HOME_TILES) count = II_HOME_TILES;
+    bool occ[24];
+    memset(occ, 0, sizeof(occ));
+    for (int i = 0; i < count; i++) {
+        int span = (i == 0 && cols >= 2 && rows >= 2) ? 2 : 1;
+        if (H_pick[i].span != span) {
+            H_pick[i].span = span;
+            H_pick[i].col = -1;
+            H_pick[i].row = -1;
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        int span = H_pick[i].span < 1 ? 1 : H_pick[i].span;
+        int c = H_pick[i].col, r = H_pick[i].row;
+        if (c >= 0 && r >= 0 &&
+            ii_home_rect_free(occ, cols, rows, c, r, span)) {
+            ii_home_rect_mark(occ, cols, rows, c, r, span, true);
+            continue;
+        }
+        int pc, pr;
+        ii_home_pref_pos(i, count, cols, rows, &pc, &pr);
+        int bestc = -1, bestr = -1, bestscore = 1 << 30;
+        for (int rr = 0; rr + span <= rows; rr++) {
+            for (int cc = 0; cc + span <= cols; cc++) {
+                if (!ii_home_rect_free(occ, cols, rows, cc, rr, span))
+                    continue;
+                int sc = abs(cc - pc) + abs(rr - pr);
+                if (sc < bestscore) {
+                    bestscore = sc;
+                    bestc = cc;
+                    bestr = rr;
+                }
+            }
+        }
+        if (bestc < 0) {
+            for (int rr = 0; rr + span <= rows && bestc < 0; rr++)
+                for (int cc = 0; cc + span <= cols; cc++)
+                    if (ii_home_rect_free(occ, cols, rows, cc, rr, span)) {
+                        bestc = cc;
+                        bestr = rr;
+                        break;
+                    }
+        }
+        if (bestc < 0) { bestc = 0; bestr = 0; }
+        H_pick[i].col = bestc;
+        H_pick[i].row = bestr;
+        ii_home_rect_mark(occ, cols, rows, bestc, bestr, span, true);
+    }
+}
+
+static void ii_home_resolve_collisions(int moved, int cols, int rows)
+{
+    if (cols < 1) cols = 1;
+    if (rows < 1) rows = 1;
+    if (cols * rows > 24) return;
+    int count = H_pick_count;
+    if (count > II_HOME_TILES) count = II_HOME_TILES;
+    if (moved < 0 || moved >= count) return;
+    bool occ[24];
+    memset(occ, 0, sizeof(occ));
+    int mspan = H_pick[moved].span < 1 ? 1 : H_pick[moved].span;
+    int mc = H_pick[moved].col, mr = H_pick[moved].row;
+    ii_home_rect_mark(occ, cols, rows, mc, mr, mspan, true);
+    bool collided[II_HOME_TILES];
+    memset(collided, 0, sizeof(collided));
+    for (int i = 0; i < count; i++) {
+        if (i == moved) continue;
+        int span = H_pick[i].span < 1 ? 1 : H_pick[i].span;
+        int c = H_pick[i].col, r = H_pick[i].row;
+        bool overlap = !(c + span <= mc || c >= mc + mspan ||
+                         r + span <= mr || r >= mr + mspan);
+        if (overlap || !ii_home_rect_free(occ, cols, rows, c, r, span)) {
+            collided[i] = true;
+            continue;
+        }
+        ii_home_rect_mark(occ, cols, rows, c, r, span, true);
+    }
+    for (int i = 0; i < count; i++) {
+        if (!collided[i]) continue;
+        int span = H_pick[i].span < 1 ? 1 : H_pick[i].span;
+        int oldc = H_pick[i].col, oldr = H_pick[i].row;
+        if (oldc < 0) oldc = 0;
+        if (oldr < 0) oldr = 0;
+        int bestc = -1, bestr = -1, bestscore = 1 << 30;
+        for (int rr = 0; rr + span <= rows; rr++) {
+            for (int cc = 0; cc + span <= cols; cc++) {
+                if (!ii_home_rect_free(occ, cols, rows, cc, rr, span))
+                    continue;
+                int sc = abs(cc - oldc) + abs(rr - oldr);
+                if (sc < bestscore) {
+                    bestscore = sc;
+                    bestc = cc;
+                    bestr = rr;
+                }
+            }
+        }
+        if (bestc < 0) continue;
+        H_pick[i].col = bestc;
+        H_pick[i].row = bestr;
+        ii_home_rect_mark(occ, cols, rows, bestc, bestr, span, true);
+    }
+}
+
+static void ii_home_pick_random(App *app)
+{
+    memset(H_pick, 0, sizeof(H_pick));
+    H_pick_count = 0;
+    H_selected = 0;
+    if (!app) return;
+    int an = app->apps.count;
+    if (an < 0) an = 0;
+    if (an > 64) an = 64;
+    int gn = app->library.game_count;
+    if (gn < 0) gn = 0;
+    IiHomePoolItem sel[II_HOME_TILES];
+    bool sel_pin[II_HOME_TILES];
+    memset(sel, 0, sizeof(sel));
+    memset(sel_pin, 0, sizeof(sel_pin));
+    int sn = 0;
+    bool apps_exist = false, games_exist = false;
+    for (int i = 0; i < an; i++) {
+        apps_exist = true;
+        if (app_pinned_contains(app, app->apps.apps[i].id) &&
+            sn < II_HOME_TILES) {
+            sel[sn] = (IiHomePoolItem){ true, i };
+            sel_pin[sn++] = true;
+        }
+    }
+    for (int i = 0; i < gn; i++) {
+        const Game *g = &app->library.games[i];
+        if (g->hidden) continue;
+        games_exist = true;
+        if (g->fixed && sn < II_HOME_TILES) {
+            sel[sn] = (IiHomePoolItem){ false, i };
+            sel_pin[sn++] = true;
+        }
+    }
+    int cap = an + gn;
+    IiHomePoolItem *pool = cap > 0
+        ? (IiHomePoolItem *)malloc((size_t)cap * sizeof(*pool)) : NULL;
+    int n = 0;
+    if (pool) {
+        for (int i = 0; i < an; i++) {
+            bool pinned = app_pinned_contains(app, app->apps.apps[i].id);
+            if (!pinned) pool[n++] = (IiHomePoolItem){ true, i };
+        }
+        for (int i = 0; i < gn; i++) {
+            const Game *g = &app->library.games[i];
+            if (g->hidden || g->fixed) continue;
+            pool[n++] = (IiHomePoolItem){ false, i };
+        }
+    }
+    int need = II_HOME_TILES - sn;
+    if (need < 0) need = 0;
+    int add_n = 0;
+    if (pool && n > 0 && need > 0) {
+        add_n = n < need ? n : need;
+        for (int i = 0; i < add_n; i++) {
+            int j = i + (int)(ii_home_rand() % (uint32_t)(n - i));
+            IiHomePoolItem tmp = pool[i];
+            pool[i] = pool[j];
+            pool[j] = tmp;
+            sel[sn + i] = pool[i];
+            sel_pin[sn + i] = false;
+        }
+    }
+    int total = sn + add_n;
+    if (total > 0 && pool && n > add_n && apps_exist && games_exist) {
+        bool have_app = false, have_game = false;
+        for (int i = 0; i < total; i++) {
+            if (sel[i].is_app) have_app = true;
+            else have_game = true;
+        }
+        if (!have_app || !have_game) {
+            bool want_app = !have_app;
+            int cand = -1;
+            for (int i = add_n; i < n; i++) {
+                if (pool[i].is_app == want_app) { cand = i; break; }
+            }
+            int slot = -1;
+            for (int i = total - 1; i >= 0; i--) {
+                if (!sel_pin[i] && sel[i].is_app != want_app) {
+                    slot = i;
+                    break;
+                }
+            }
+            if (cand >= 0 && slot >= 0) sel[slot] = pool[cand];
+        }
+    }
+    free(pool);
+    H_pick_count = total;
+    if (H_pick_count > 0) {
+        int big = H_pick_count > 1
+            ? (int)(ii_home_rand() % (uint32_t)H_pick_count) : 0;
+        IiHomePoolItem tmp = sel[0];
+        sel[0] = sel[big];
+        sel[big] = tmp;
+        bool tp = sel_pin[0];
+        sel_pin[0] = sel_pin[big];
+        sel_pin[big] = tp;
+        for (int i = 0; i < H_pick_count; i++)
+            ii_home_fill_pick(&H_pick[i], app, &sel[i], sel_pin[i]);
+    }
+}
+
+static bool ii_home_layout_has(bool is_app, const char *id)
+{
+    for (int i = 0; i < H_pick_count && i < II_HOME_TILES; i++) {
+        if (H_pick[i].valid && H_pick[i].is_app == is_app &&
+            strcmp(H_pick[i].id, id) == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool ii_home_layout_append_pinned(App *app, bool is_app, int index)
+{
+    if (!app || index < 0) return false;
+    IiHomePoolItem it = { is_app, index };
+    const char *id = is_app ? app->apps.apps[index].id
+                            : (app->library.games[index].id
+                               ? app->library.games[index].id : "");
+    if (!id || !*id || ii_home_layout_has(is_app, id)) return false;
+    IiHomePick np;
+    ii_home_fill_pick(&np, app, &it, true);
+    if (H_pick_count < II_HOME_TILES) {
+        H_pick[H_pick_count++] = np;
+    } else {
+        int replace = -1;
+        for (int i = II_HOME_TILES - 1; i >= 0; i--) {
+            if (H_pick[i].valid && !H_pick[i].pinned) { replace = i; break; }
+        }
+        if (replace < 0) return false;
+        H_pick[replace] = np;
+    }
+    return true;
+}
+
+static void ii_home_load_layout(App *app)
+{
+    memset(H_pick, 0, sizeof(H_pick));
+    H_pick_count = 0;
+    H_selected = 0;
+    bool changed = false;
+    if (!app) return;
+    const char *p = app->config.home_layout;
+    while (p && *p && H_pick_count < II_HOME_TILES) {
+        const char *semi = strchr(p, ';');
+        size_t len = semi ? (size_t)(semi - p) : strlen(p);
+        if (len > 0 && len < 512) {
+            char ent[512];
+            memcpy(ent, p, len);
+            ent[len] = '\0';
+            char *save = NULL;
+            char *kind = strtok_r(ent, "|", &save);
+            char *id = strtok_r(NULL, "|", &save);
+            char *cs = strtok_r(NULL, "|", &save);
+            char *rs = strtok_r(NULL, "|", &save);
+            char *ss = strtok_r(NULL, "|", &save);
+            if (kind && id && *id && cs && rs && ss &&
+                (kind[0] == 'a' || kind[0] == 'g')) {
+                bool is_app = kind[0] == 'a';
+                int app_idx = -1;
+                const char *gid = "";
+                if (is_app) {
+                    for (int i = 0; i < app->apps.count; i++) {
+                        if (strcmp(app->apps.apps[i].id, id) == 0) {
+                            app_idx = i;
+                            break;
+                        }
+                    }
+                } else {
+                    Game *g = library_find_game(&app->library, id);
+                    if (g) app_idx = (int)(g - app->library.games);
+                }
+                if (app_idx >= 0 && !ii_home_layout_has(is_app, id)) {
+                    IiHomePoolItem it = { is_app, app_idx };
+                    bool pinned = is_app ? app_pinned_contains(app, id)
+                                         : (app->library.games[app_idx].fixed);
+                    IiHomePick np;
+                    ii_home_fill_pick(&np, app, &it, pinned);
+                    np.col = atoi(cs);
+                    np.row = atoi(rs);
+                    np.span = atoi(ss);
+                    if (np.span < 1 || np.span > 2) np.span = 1;
+                    H_pick[H_pick_count++] = np;
+                    (void)gid;
+                }
+            }
+        }
+        if (!semi) break;
+        p = semi + 1;
+    }
+    /* Pinned apps and fixed games always stay on Home. */
+    for (int i = 0; i < app->apps.count; i++) {
+        if (app_pinned_contains(app, app->apps.apps[i].id) &&
+            ii_home_layout_append_pinned(app, true, i))
+            changed = true;
+    }
+    for (int i = 0; i < app->library.game_count; i++) {
+        if (app->library.games[i].fixed &&
+            !app->library.games[i].hidden &&
+            ii_home_layout_append_pinned(app, false, i))
+            changed = true;
+    }
+    H_layout_dirty = true;
+    (void)changed;
+}
+
+static void ii_home_save_layout(App *app)
+{
+    if (!app) return;
+    int cols = H_grid_cols > 0 ? H_grid_cols : 8;
+    int rows = H_grid_rows > 0 ? H_grid_rows : 3;
+    if (H_pick_count > 0) ii_home_ensure_positions(H_pick_count, cols, rows);
+    char buf[2048];
+    size_t used = 0;
+    buf[0] = '\0';
+    for (int i = 0; i < H_pick_count && i < II_HOME_TILES; i++) {
+        if (!H_pick[i].valid || !H_pick[i].id[0]) continue;
+        int n = snprintf(buf + used, sizeof(buf) - used,
+                         "%s%c|%s|%d|%d|%d",
+                         used ? ";" : "",
+                         H_pick[i].is_app ? 'a' : 'g',
+                         H_pick[i].id, H_pick[i].col, H_pick[i].row,
+                         H_pick[i].span);
+        if (n < 0 || used + (size_t)n >= sizeof(buf)) break;
+        used += (size_t)n;
+    }
+    if (strcmp(app->config.home_layout, buf) != 0 ||
+        !app->config.home_layout_ready) {
+        snprintf(app->config.home_layout, sizeof(app->config.home_layout),
+                 "%s", buf);
+        app->config.home_layout_ready = true;
+        app_save_settings(app);
+    } else {
+        app->config.home_layout_ready = true;
+    }
+}
+
+static const char *ii_home_first_glyph(const char *s, char *buf, size_t n)
+{
+    if (!s || !*s) return "?";
+    unsigned char c = (unsigned char)s[0];
+    size_t len = c >= 0xF0 ? 4 : (c >= 0xE0 ? 3 : (c >= 0xC0 ? 2 : 1));
+    if (len >= n) len = n - 1;
+    memcpy(buf, s, len);
+    buf[len] = '\0';
+    return buf;
+}
+
+static void ii_home_update_title(App *app, bool dock_focus);
+
+static void ii_home_apply_focus(App *app)
+{
+    if (!app) return;
+    IiSkin k;
+    ii_skin(&k, app);
+    int border_style = app->config.icon_border;
+    if (border_style < 0 || border_style > 2) border_style = 0;
+    for (int i = 0; i < H_pick_count && i < II_HOME_TILES; i++) {
+        if (H_tiles[i] && lv_obj_is_valid(H_tiles[i]))
+            ii_apply_tile_focus_style(H_tiles[i], border_style,
+                                      i == H_selected, &k, H_U);
+    }
+    if (H_selected >= 0 && H_selected < H_pick_count &&
+        H_tiles[H_selected] && lv_obj_is_valid(H_tiles[H_selected]))
+        ui_report_focus_widget(H_tiles[H_selected]);
+    ii_home_update_title(app, false);
+}
+
+static void ii_home_set_selected(App *app, int slot)
+{
+    if (!app || slot < 0 || slot >= H_pick_count) return;
+    if (H_selected == slot) return;
+    H_selected = slot;
+    I.zone = II_ZONE_GRID;
+    ii_home_apply_focus(app);
+}
+
+static void ii_home_launch(App *app)
+{
+    if (!app || H_selected < 0 || H_selected >= H_pick_count) return;
+    IiHomePick *p = &H_pick[H_selected];
+    if (!p->valid) return;
+    if (p->is_app) {
+        int idx = -1;
+        for (int i = 0; i < app->apps.count; i++) {
+            if (strcmp(app->apps.apps[i].id, p->id) == 0) { idx = i; break; }
+        }
+        if (idx < 0 && p->app_index >= 0 &&
+            p->app_index < app->apps.count)
+            idx = p->app_index;
+        if (idx >= 0) {
+            audio_play(SND_ENTER);
+            app_launch_app_entry(app, idx);
+        }
+    } else {
+        Game *g = library_find_game(&app->library, p->id);
+        if (g) {
+            audio_play(SND_ENTER);
+            app_launch_game(app, g);
+        }
+    }
+}
+
+static void ii_home_tile_clicked(lv_event_t *e)
+{
+    App *app = (App *)lv_event_get_user_data(e);
+    if (!app) return;
+    if (H_xmenu_open || H_move_active) return;
+    int slot = (int)(intptr_t)lv_obj_get_user_data((lv_obj_t *)lv_event_get_target(e));
+    if (slot < 0 || slot >= H_pick_count) return;
+    if (slot == H_selected) {
+        ii_home_launch(app);
+        return;
+    }
+    audio_play(SND_NAV);
+    ii_home_set_selected(app, slot);
+}
+
+static void ii_home_dock_clicked(lv_event_t *e)
+{
+    App *app = (App *)lv_event_get_user_data(e);
+    if (!app) return;
+    if (H_xmenu_open || H_move_active) return;
+    int idx = (int)(intptr_t)lv_obj_get_user_data((lv_obj_t *)lv_event_get_target(e));
+    I.zone = II_ZONE_DOCK;
+    ii_activate_dock(app, idx);
+}
+
+static void ii_home_pos_x_exec(void *var, int32_t v)
+{
+    lv_obj_t *o = (lv_obj_t *)var;
+    if (o && lv_obj_is_valid(o)) lv_obj_set_style_translate_x(o, v, 0);
+}
+
+static void ii_home_pos_y_exec(void *var, int32_t v)
+{
+    lv_obj_t *o = (lv_obj_t *)var;
+    if (o && lv_obj_is_valid(o)) lv_obj_set_style_translate_y(o, v, 0);
+}
+
+static void ii_home_animate_pos(lv_obj_t *o, int oldx, int oldy,
+                                int newx, int newy, int duration_ms)
+{
+    if (!o || !lv_obj_is_valid(o)) return;
+    int dx = oldx - newx;
+    int dy = oldy - newy;
+    if (dx == 0 && dy == 0) return;
+    if (duration_ms < 80) duration_ms = 80;
+    /* Slide via style translation so the widget's final coordinates (and the
+     * presenter focus ring) are already at the destination cell.  This keeps
+     * the moving icons smooth without the focus frame trailing behind them. */
+    lv_obj_set_style_translate_x(o, dx, 0);
+    lv_obj_set_style_translate_y(o, dy, 0);
+    lv_anim_t a;
+    if (dx != 0) {
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, o);
+        lv_anim_set_exec_cb(&a, ii_home_pos_x_exec);
+        lv_anim_set_values(&a, dx, 0);
+        lv_anim_set_duration(&a, duration_ms);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
+    }
+    if (dy != 0) {
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, o);
+        lv_anim_set_exec_cb(&a, ii_home_pos_y_exec);
+        lv_anim_set_values(&a, dy, 0);
+        lv_anim_set_duration(&a, duration_ms);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
+    }
+}
+
+static lv_obj_t *ii_home_make_tile(App *app, lv_obj_t *parent, int slot,
+                                   int x, int y, int w, int h, int radius,
+                                   const IiSkin *k, float U, bool big)
+{
+    if (slot < 0 || slot >= H_pick_count) return NULL;
+    IiHomePick *p = &H_pick[slot];
+    Game *g = p->is_app ? NULL : library_find_game(&app->library, p->id);
+    const AppEntry *ae = NULL;
+    if (p->is_app && p->app_index >= 0 && p->app_index < app->apps.count)
+        ae = &app->apps.apps[p->app_index];
+    if (!p->is_app && !g) return NULL;
+    if (p->is_app && !ae) return NULL;
+    if (slot >= 0 && slot < II_HOME_TILES) {
+        H_slot_cx[slot] = x + w / 2;
+        H_slot_cy[slot] = y + h / 2;
+    }
+
+    int border_style = app->config.icon_border;
+    if (border_style < 0 || border_style > 2) border_style = 0;
+    bool selected = (slot == H_selected);
+    if (border_style == 1) {
+        int rp = selected ? lh_px(5 * U) : lh_px(3 * U);
+        if (rp < 2) rp = 2;
+        lv_obj_t *ring = lh_box(parent, x - rp, y - rp, w + rp * 2,
+                                h + rp * 2, radius + rp, k->accent,
+                                selected ? 255 : (k->light ? 200 : 150));
+        lv_obj_set_style_bg_grad_color(ring, lv_color_hex(k->accent2), 0);
+        lv_obj_set_style_bg_grad_dir(ring, LV_GRAD_DIR_HOR, 0);
+        lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
+        if (slot >= 0 && slot < II_HOME_TILES) H_rings[slot] = ring;
+    }
+    int pad_txt = lh_px((big ? 18.0f : 8.0f) * U);
+    if (pad_txt < 4) pad_txt = 4;
+    int font_h = lv_font_get_line_height(big ? FONT_LG : FONT_XS);
+    int lab_h = font_h + lh_px((big ? 22.0f : 12.0f) * U);
+    lv_obj_t *tile = NULL;
+    if (!p->is_app) {
+        tile = lh_cover_cached(parent, g, x, y, w, h, radius, false, false,
+                               big ? FONT_XXL : FONT_LG, 0xFFFFFFFF);
+        lv_obj_set_style_bg_color(tile, lv_color_hex(k->tile_bg), 0);
+    } else {
+        tile = lh_box(parent, x, y, w, h, radius, k->tile_bg, LV_OPA_COVER);
+        lv_obj_set_style_border_width(tile, 1, 0);
+        lv_obj_set_style_border_color(tile, lv_color_hex(k->border), 0);
+        lv_obj_set_style_border_opa(tile, k->border_opa, 0);
+        int icon_pad = lh_px((big ? 16.0f : 7.0f) * U);
+        if (icon_pad < 4) icon_pad = 4;
+        int avail_w = w - icon_pad * 2;
+        int avail_h = h - lab_h - icon_pad * 2;
+        if (avail_w < 18) avail_w = 18;
+        if (avail_h < 18) avail_h = 18;
+        int isz = avail_w < avail_h ? avail_w : avail_h;
+        int ix = (w - isz) / 2;
+        int iy = icon_pad + (avail_h - isz) / 2;
+        if (ae->icon[0] && file_exists(ae->icon)) {
+            char *src = ui_img_src(ae->icon);
+            if (src) {
+                lv_obj_t *img = lv_image_create(tile);
+                lv_obj_remove_style_all(img);
+                lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE |
+                                        LV_OBJ_FLAG_SCROLLABLE);
+                lv_obj_set_pos(img, ix, iy);
+                lv_obj_set_size(img, isz, isz);
+                lv_image_set_src(img, src);
+                lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CONTAIN);
+                free(src);
+            }
+        } else {
+            int disc = isz;
+            lv_obj_t *d = lh_box(tile, ix, iy, disc, disc, disc / 2,
+                                 k->accent, LV_OPA_COVER);
+            lv_obj_set_style_bg_grad_color(d, lv_color_hex(k->accent2), 0);
+            lv_obj_set_style_bg_grad_dir(d, LV_GRAD_DIR_VER, 0);
+            lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
+            char init[8];
+            lh_label(d, ii_home_first_glyph(p->name, init, sizeof(init)),
+                     big ? FONT_HERO : FONT_XL, 0xFFFFFFFF, 255, 0, 0, disc,
+                     disc, LV_TEXT_ALIGN_CENTER);
+        }
+    }
+    lv_obj_set_style_clip_corner(tile, true, 0);
+    lv_opa_t scrim_opa = p->is_app ? (k->light ? 135 : 150)
+                                   : (k->light ? 80 : 110);
+    lv_obj_t *scrim = lh_box(tile, 0, h - lab_h, w, lab_h, 0, 0x000000,
+                             scrim_opa);
+    lv_obj_remove_flag(scrim, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *name = lh_label(tile, p->name,
+                              big ? FONT_LG : FONT_XS, 0xFFFFFFFF, 255,
+                              pad_txt, h - lab_h, w - pad_txt * 2, lab_h,
+                              big ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_CENTER);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+    if (big) {
+        const char *kind = p->is_app ? "应用" : "游戏";
+        int kh = lh_px(34 * U);
+        if (kh < 22) kh = 22;
+        int kw = ui_text_width(kind, (int)strlen(kind), FONT_XS, 0) +
+                 lh_px(24 * U);
+        int kx = lh_px(14 * U), ky = lh_px(14 * U);
+        lv_obj_t *pill = ii_panel(tile, kx, ky, kw, kh, kh / 2,
+                                  0x990B1224, LV_OPA_COVER, 0xFFFFFFFF, 170,
+                                  1, 0, 0);
+        lh_label(pill, kind, FONT_XS, 0xFFFFFFFF, 255, 0, 0, kw, kh,
+                 LV_TEXT_ALIGN_CENTER);
+    }
+    ii_apply_tile_focus_style(tile, border_style, selected, k, U);
+    lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(tile, ii_home_tile_clicked, LV_EVENT_CLICKED, app);
+    lv_obj_set_user_data(tile, (void *)(intptr_t)slot);
+    return tile;
+}
+
+static void ii_home_update_title(App *app, bool dock_focus)
+{
+    if (!app || !I.title_pill || !lv_obj_is_valid(I.title_pill)) return;
+    IiSkin k;
+    ii_skin(&k, app);
+    if (dock_focus) {
+        ii_set_title_content(app, &k, NULL, true);
+        return;
+    }
+    int w = I.title_w - I.title_pad * 2;
+    int h = I.title_h;
+    if (w < 1) w = 1;
+    int lh = FONT_XL ? FONT_XL->line_height : h;
+    if (lh < 1) lh = h;
+    int ty = (h - lh) / 2;
+    if (ty < 0) ty = 0;
+    const char *txt = "主页";
+    char namebuf[160];
+    if (H_pick_count > 0 && H_selected >= 0 && H_selected < H_pick_count) {
+        snprintf(namebuf, sizeof(namebuf), "%s", tr(H_pick[H_selected].name));
+        txt = namebuf;
+    }
+    int tw = ui_text_width(txt, (int)strlen(txt), FONT_XL, 0);
+    if (tw > w) tw = w;
+    if (tw < 1) tw = 1;
+    int tx = I.title_pad + (w - tw) / 2;
+    if (I.title_label && lv_obj_is_valid(I.title_label) &&
+        lv_obj_get_parent(I.title_label) == I.title_pill) {
+        const char *cur = lv_label_get_text(I.title_label);
+        if (!cur || strcmp(cur, txt) != 0)
+            lv_label_set_text(I.title_label, txt);
+        lv_obj_set_style_text_color(I.title_label, lv_color_hex(k.text), 0);
+        lv_obj_set_style_text_opa(I.title_label, 255, 0);
+        lv_obj_set_pos(I.title_label, tx, ty);
+        lv_obj_set_size(I.title_label, tw, lh);
+    } else {
+        lv_obj_clean(I.title_pill);
+        I.title_label = ii_title_label_create(I.title_pill, txt, k.text, 255,
+                                              tx, ty, tw, lh);
+    }
+    I.title_is_dock = false;
+}
+
+bool layout_home_ii_pin_item(App *app, bool is_app, const char *id, bool pin)
+{
+    if (!app || !id || !*id) return false;
+    int app_idx = -1;
+    Game *game = NULL;
+    if (is_app) {
+        for (int i = 0; i < app->apps.count; i++) {
+            if (strcmp(app->apps.apps[i].id, id) == 0) {
+                app_idx = i;
+                break;
+            }
+        }
+        if (app_idx < 0) return false;
+    } else {
+        game = library_find_game(&app->library, id);
+        if (!game) return false;
+    }
+
+    int found = -1;
+    if (H_initialized) {
+        for (int i = 0; i < H_pick_count && i < II_HOME_TILES; i++) {
+            if (H_pick[i].valid && H_pick[i].is_app == is_app &&
+                strcmp(H_pick[i].id, id) == 0) {
+                found = i;
+                break;
+            }
+        }
+    }
+    if (pin && H_initialized && found < 0 &&
+        H_pick_count >= II_HOME_TILES) {
+        bool have_random = false;
+        for (int i = 0; i < II_HOME_TILES; i++)
+            if (H_pick[i].valid && !H_pick[i].pinned) { have_random = true; break; }
+        if (!have_random) return false; /* all four slots pinned */
+    }
+
+    if (is_app) {
+        app_pinned_set(app, id, pin);
+    } else if (game->fixed != pin) {
+        game->fixed = pin;
+        library_save_game(game);
+    }
+
+    if (H_initialized) {
+        if (pin) {
+            if (found >= 0) {
+                H_pick[found].pinned = true;
+            } else {
+                IiHomePoolItem it;
+                if (is_app) {
+                    it = (IiHomePoolItem){ true, app_idx };
+                } else {
+                    int gidx = (int)(game - app->library.games);
+                    it = (IiHomePoolItem){ false, gidx };
+                }
+                IiHomePick np;
+                ii_home_fill_pick(&np, app, &it, true);
+                if (H_pick_count < II_HOME_TILES) {
+                    H_pick[H_pick_count++] = np;
+                } else {
+                    int replace = -1;
+                    for (int i = II_HOME_TILES - 1; i >= 0; i--) {
+                        if (!H_pick[i].pinned) { replace = i; break; }
+                    }
+                    if (replace < 0) replace = II_HOME_TILES - 1;
+                    H_pick[replace] = np;
+                }
+            }
+        } else if (found >= 0) {
+            for (int i = found; i + 1 < H_pick_count; i++)
+                H_pick[i] = H_pick[i + 1];
+            H_pick_count--;
+            memset(&H_pick[H_pick_count], 0, sizeof(H_pick[H_pick_count]));
+            if (H_selected >= H_pick_count)
+                H_selected = H_pick_count > 0 ? H_pick_count - 1 : 0;
+            if (H_selected < 0) H_selected = 0;
+        }
+    }
+    if (H_initialized) H_layout_dirty = true;
+    if (app->screen == SCREEN_HOME) app_rebuild(app);
+    return true;
+}
+
+static void ii_home_move_start(App *app);
+
+static void ii_home_xmenu_close(App *app)
+{
+    if (H_xmenu_layer && lv_obj_is_valid(H_xmenu_layer))
+        lv_obj_del(H_xmenu_layer);
+    H_xmenu_layer = NULL;
+    H_xmenu_rows[0] = H_xmenu_rows[1] = NULL;
+    H_xmenu_labels[0] = H_xmenu_labels[1] = NULL;
+    H_xmenu_open = false;
+    if (app && app->screen == SCREEN_HOME) ii_home_apply_focus(app);
+}
+
+static void ii_home_xmenu_style(App *app, int focus)
+{
+    H_xmenu_focus = focus < 0 ? 0 : (focus > 1 ? 1 : focus);
+    IiSkin k;
+    ii_skin(&k, app);
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *row = H_xmenu_rows[i];
+        if (!row || !lv_obj_is_valid(row)) continue;
+        bool on = (i == H_xmenu_focus);
+        lv_obj_set_style_bg_opa(row, on ? 255 : (k.light ? 150 : 120), 0);
+        lv_obj_set_style_bg_color(
+            row, lv_color_hex(on ? (k.light ? 0xFFEAF3FF : 0xFF223354)
+                                 : (k.light ? 0xFFFFFFFF : 0xFF141D34)), 0);
+        lv_obj_t *lab = H_xmenu_labels[i];
+        if (lab && lv_obj_is_valid(lab))
+            lv_obj_set_style_text_color(lab, lv_color_hex(k.text), 0);
+    }
+    if (H_xmenu_rows[H_xmenu_focus] &&
+        lv_obj_is_valid(H_xmenu_rows[H_xmenu_focus]))
+        ui_report_focus_widget(H_xmenu_rows[H_xmenu_focus]);
+}
+
+static void ii_home_xmenu_activate(App *app, int option)
+{
+    if (!app) return;
+    if (option == 0) {
+        bool can = (H_selected >= 0 && H_selected < H_pick_count &&
+                    H_pick[H_selected].valid);
+        ii_home_xmenu_close(app);
+        if (can) {
+            audio_play(SND_ENTER);
+            ii_home_move_start(app);
+        }
+    } else if (option == 1) {
+        bool is_app = H_pick[H_selected].is_app;
+        char rid[128];
+        snprintf(rid, sizeof(rid), "%s", H_pick[H_selected].id);
+        ii_home_xmenu_close(app);
+        if (layout_home_ii_pin_item(app, is_app, rid, false)) {
+            audio_play(SND_BACK);
+            ui_toast(app, "已从主页移除");
+        }
+    }
+}
+
+static void ii_home_xmenu_row_clicked(lv_event_t *e)
+{
+    App *app = (App *)lv_event_get_user_data(e);
+    int opt = (int)(intptr_t)lv_obj_get_user_data(
+        (lv_obj_t *)lv_event_get_target(e));
+    if (!app || !H_xmenu_open) return;
+    H_xmenu_focus = opt;
+    ii_home_xmenu_style(app, opt);
+    ii_home_xmenu_activate(app, opt);
+}
+
+static void ii_home_xmenu_open(App *app)
+{
+    if (!app || !app->ui.root || H_xmenu_open) return;
+    if (H_selected < 0 || H_selected >= H_pick_count ||
+        !H_pick[H_selected].valid)
+        return;
+    lv_obj_t *root = app->ui.root;
+    int W = H_screen_w > 0 ? H_screen_w : app->backend.width;
+    int H = H_screen_h > 0 ? H_screen_h : app->backend.height;
+    if (W <= 0) W = 1920;
+    if (H <= 0) H = 1080;
+    float U = H_U > 0.4f ? H_U : 1.0f;
+    IiSkin k;
+    ii_skin(&k, app);
+    int bw = lh_px(2 * U);
+    if (bw < 1) bw = 1;
+
+    H_xmenu_layer = lh_box(root, 0, 0, W, H, 0, 0x000000, 120);
+    lv_obj_add_flag(H_xmenu_layer, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(H_xmenu_layer, LV_OBJ_FLAG_SCROLLABLE);
+
+    int pw = lh_px(460 * U);
+    if (pw < 280) pw = 280;
+    if (pw > W - 40) pw = W - 40;
+    int pad = lh_px(22 * U);
+    if (pad < 10) pad = 10;
+    int title_h = lh_px(64 * U);
+    if (title_h < 36) title_h = 36;
+    int row_h = lh_px(76 * U);
+    if (row_h < 46) row_h = 46;
+    int ph = pad * 2 + title_h + row_h * 2;
+    int px = (W - pw) / 2;
+    int py = (H - ph) / 2;
+    lv_obj_t *panel = ii_panel(H_xmenu_layer, px, py, pw, ph,
+                               lh_px(30 * U), k.panel, LV_OPA_COVER,
+                               k.border, k.border_opa, bw,
+                               lh_px(30 * U), k.light ? 65 : 110);
+    lh_label(panel, "图标操作", FONT_LG, k.text, 255,
+             0, pad, pw, title_h, LV_TEXT_ALIGN_CENTER);
+    const char *labels[2] = { "移动图标", "从主页移除" };
+    for (int i = 0; i < 2; i++) {
+        int ry = pad + title_h + i * row_h;
+        lv_obj_t *row = lh_box(panel, pad, ry + lh_px(4 * U),
+                               pw - pad * 2, row_h - lh_px(10 * U),
+                               lh_px(20 * U),
+                               k.light ? 0xFFFFFFFF : 0xFF141D34,
+                               k.light ? 150 : 120);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(k.border), 0);
+        lv_obj_set_style_border_opa(row, k.border_opa, 0);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(row, ii_home_xmenu_row_clicked,
+                            LV_EVENT_CLICKED, app);
+        lv_obj_set_user_data(row, (void *)(intptr_t)i);
+        H_xmenu_rows[i] = row;
+        H_xmenu_labels[i] = lh_label(row, labels[i], FONT_MD, k.text, 255,
+                                     lh_px(28 * U), 0,
+                                     pw - pad * 2 - lh_px(56 * U),
+                                     row_h - lh_px(10 * U),
+                                     LV_TEXT_ALIGN_LEFT);
+    }
+    H_xmenu_open = true;
+    ii_home_xmenu_style(app, 0);
+}
+
+static void ii_home_move_start(App *app)
+{
+    if (!app || H_selected < 0 || H_selected >= H_pick_count) return;
+    H_move_active = true;
+    H_move_slot = H_selected;
+    H_move_orig_selected = H_selected;
+    H_move_backup_count = H_pick_count;
+    memcpy(H_move_backup, H_pick, sizeof(H_pick));
+    app_rebuild(app);
+}
+
+void layout_home_ii_move_start(struct App *app)
+{
+    if (!app || app->screen != SCREEN_HOME) return;
+    if (H_xmenu_open) ii_home_xmenu_close(app);
+    if (H_selected < 0 || H_selected >= H_pick_count ||
+        !H_pick[H_selected].valid)
+        return;
+    ii_home_move_start(app);
+}
+
+static bool ii_home_xmenu_input(App *app, InputAction action)
+{
+    if (action == IN_UP || action == IN_DOWN ||
+        action == IN_LEFT || action == IN_RIGHT) {
+        H_xmenu_focus = 1 - H_xmenu_focus;
+        audio_play(SND_NAV);
+        ii_home_xmenu_style(app, H_xmenu_focus);
+        return true;
+    }
+    if (action == IN_CONFIRM || action == IN_PAD_CONFIRM || action == IN_A) {
+        int opt = H_xmenu_focus;
+        ii_home_xmenu_activate(app, opt);
+        return true;
+    }
+    if (action == IN_CANCEL || action == IN_B ||
+        action == IN_PAD_CANCEL || action == IN_PAD_BACK) {
+        audio_play(SND_BACK);
+        ii_home_xmenu_close(app);
+        return true;
+    }
+    return true;
+}
+
+static bool ii_home_move_input(App *app, InputAction action)
+{
+    if (action == IN_CONFIRM || action == IN_PAD_CONFIRM || action == IN_A) {
+        H_move_active = false;
+        H_move_slot = -1;
+        H_layout_dirty = true;
+        audio_play(SND_ENTER);
+        ui_toast(app, "图标位置已更新");
+        app_rebuild(app);
+        return true;
+    }
+    if (action == IN_CANCEL || action == IN_B || action == IN_PAD_CANCEL ||
+        action == IN_PAD_BACK) {
+        memcpy(H_pick, H_move_backup, sizeof(H_pick));
+        H_pick_count = H_move_backup_count;
+        H_selected = H_move_orig_selected;
+        H_move_active = false;
+        H_move_slot = -1;
+        H_animate_next = true;
+        if (app) backend_set_focus_rect(&app->backend, 0, 0, 0, 0, 0, false);
+        audio_play(SND_BACK);
+        ui_toast(app, "已取消移动");
+        app_rebuild(app);
+        return true;
+    }
+    int dx = 0, dy = 0;
+    if (action == IN_LEFT) dx = -1;
+    else if (action == IN_RIGHT) dx = 1;
+    else if (action == IN_UP) dy = -1;
+    else if (action == IN_DOWN) dy = 1;
+    else return true;
+    int cur = H_move_slot;
+    if (cur < 0 || cur >= H_pick_count) cur = H_selected;
+    if (cur < 0 || cur >= H_pick_count) return true;
+    int cols = H_grid_cols > 0 ? H_grid_cols : 8;
+    int rows = H_grid_rows > 0 ? H_grid_rows : 3;
+    int span = H_pick[cur].span < 1 ? 1 : H_pick[cur].span;
+    int nc = H_pick[cur].col + dx;
+    int nr = H_pick[cur].row + dy;
+    if (nc < 0 || nr < 0 || nc + span > cols || nr + span > rows)
+        return true;
+    H_pick[cur].col = nc;
+    H_pick[cur].row = nr;
+    /* Restore every other icon to its position when this move started, then
+     * only push aside the ones whose original cells are covered again.  When
+     * the moving icon leaves an original cell free, the displaced icon snaps
+     * back to its original position automatically. */
+    for (int i = 0; i < H_pick_count && i < H_move_backup_count; i++) {
+        if (i == cur) continue;
+        H_pick[i].col = H_move_backup[i].col;
+        H_pick[i].row = H_move_backup[i].row;
+        H_pick[i].span = H_move_backup[i].span;
+    }
+    ii_home_resolve_collisions(cur, cols, rows);
+    H_move_slot = cur;
+    H_selected = cur;
+    H_animate_next = true;
+    if (app) backend_set_focus_rect(&app->backend, 0, 0, 0, 0, 0, false);
+    audio_play(SND_NAV);
+    app_rebuild(app);
+    return true;
+}
+
+static bool ii_home_input(App *app, InputAction action)
+{
+    if (!app || action == IN_NONE) return false;
+    if (H_xmenu_open) return ii_home_xmenu_input(app, action);
+    if (H_move_active) return ii_home_move_input(app, action);
+    if (I.zone == II_ZONE_DOCK) {
+        if (action == IN_LEFT || action == IN_RIGHT) {
+            int dir = action == IN_LEFT ? -1 : 1;
+            I.dock_index = (I.dock_index + dir + II_DOCK_COUNT) % II_DOCK_COUNT;
+            audio_play(SND_NAV);
+            if (I.dock_index >= 0 && I.dock_index < II_DOCK_COUNT &&
+                I.dock_objs[I.dock_index] &&
+                lv_obj_is_valid(I.dock_objs[I.dock_index])) {
+                ui_report_focus_widget(I.dock_objs[I.dock_index]);
+                ii_home_update_title(app, true);
+            }
+            return true;
+        }
+        if (action == IN_UP) {
+            I.zone = II_ZONE_GRID;
+            audio_play(SND_NAV);
+            ii_home_apply_focus(app);
+            return true;
+        }
+        if (action == IN_CONFIRM || action == IN_A) {
+            int idx = I.dock_index;
+            ii_activate_dock(app, idx);
+            return true;
+        }
+        if (action == IN_CANCEL || action == IN_B || action == IN_PAD_BACK) {
+            I.zone = II_ZONE_GRID;
+            audio_play(SND_BACK);
+            ii_home_apply_focus(app);
+            return true;
+        }
+        if (action == IN_Y || action == IN_START) {
+            app_open_tool_menu(app);
+            return true;
+        }
+        return true;
+    }
+    if (action == IN_LEFT || action == IN_RIGHT ||
+        action == IN_UP || action == IN_DOWN) {
+        int dirx = 0, diry = 0;
+        if (action == IN_LEFT) dirx = -1;
+        else if (action == IN_RIGHT) dirx = 1;
+        else if (action == IN_UP) diry = -1;
+        else diry = 1;
+        int best = -1;
+        double best_score = 1e18;
+        if (H_selected >= 0 && H_selected < H_pick_count) {
+            int cs = H_pick[H_selected].span < 1 ? 1 : H_pick[H_selected].span;
+            double cx = (double)H_pick[H_selected].col + (cs - 1) * 0.5;
+            double cy = (double)H_pick[H_selected].row + (cs - 1) * 0.5;
+            for (int i = 0; i < H_pick_count && i < II_HOME_TILES; i++) {
+                if (i == H_selected || !H_pick[i].valid) continue;
+                int is = H_pick[i].span < 1 ? 1 : H_pick[i].span;
+                double ix = (double)H_pick[i].col + (is - 1) * 0.5;
+                double iy = (double)H_pick[i].row + (is - 1) * 0.5;
+                double ddx = ix - cx, ddy = iy - cy;
+                if (dirx && ddx * dirx <= 0.01) continue;
+                if (diry && ddy * diry <= 0.01) continue;
+                double primary = dirx ? fabs(ddx) : fabs(ddy);
+                double secondary = dirx ? fabs(ddy) : fabs(ddx);
+                double score = primary + secondary * 2.0;
+                if (score < best_score) {
+                    best_score = score;
+                    best = i;
+                }
+            }
+        }
+        if (best >= 0) {
+            audio_play(SND_NAV);
+            ii_home_set_selected(app, best);
+            return true;
+        }
+        if (action == IN_DOWN) {
+            I.zone = II_ZONE_DOCK;
+            audio_play(SND_NAV);
+            if (I.dock_index >= 0 && I.dock_index < II_DOCK_COUNT &&
+                I.dock_objs[I.dock_index] &&
+                lv_obj_is_valid(I.dock_objs[I.dock_index])) {
+                ui_report_focus_widget(I.dock_objs[I.dock_index]);
+                ii_home_update_title(app, true);
+            }
+        }
+        return true;
+    }
+    if (action == IN_CONFIRM || action == IN_A) {
+        ii_home_launch(app);
+        return true;
+    }
+    if (action == IN_X) {
+        if (H_selected >= 0 && H_selected < H_pick_count &&
+            H_pick[H_selected].valid) {
+            if (H_pick[H_selected].is_app) {
+                int idx = -1;
+                for (int i = 0; i < app->apps.count; i++) {
+                    if (strcmp(app->apps.apps[i].id, H_pick[H_selected].id) == 0) {
+                        idx = i;
+                        break;
+                    }
+                }
+                if (idx < 0 && H_pick[H_selected].app_index >= 0 &&
+                    H_pick[H_selected].app_index < app->apps.count)
+                    idx = H_pick[H_selected].app_index;
+                if (idx >= 0) {
+                    audio_play(SND_NAV);
+                    app_open_app_editor(app, idx);
+                }
+            } else {
+                Game *g = library_find_game(&app->library, H_pick[H_selected].id);
+                if (g) {
+                    audio_play(SND_NAV);
+                    app_open_game_menu(app, g);
+                }
+            }
+        }
+        return true;
+    }
+    if (action == IN_Y) {
+        ii_open_search(app);
+        return true;
+    }
+    if (action == IN_START) {
+        app_open_tool_menu(app);
+        return true;
+    }
+    if (action == IN_SELECT) {
+        app->modal = MODAL_HELP;
+        ui_build_modal(app);
+        return true;
+    }
+    if (action == IN_CANCEL || action == IN_B || action == IN_PAD_BACK)
+        return true;
+    return true;
+}
+
+static void ii_build_home(App *app, lv_obj_t *root_unused)
+{
+    (void)root_unused;
+    if (!app) return;
+    bool animate_layout = H_animate_next && !app->config.reduce_motion;
+    H_animate_next = false;
+    lv_obj_t *root;
+    int W, H;
+    lh_home_prepare(app, &root, &W, &H);
+    float U = lh_layout_scale(app, H);
+    H_U = U;
+    IiSkin k;
+    ii_skin(&k, app);
+
+    memset(I.dock_objs, 0, sizeof(I.dock_objs));
+    memset(H_tiles, 0, sizeof(H_tiles));
+    memset(H_rings, 0, sizeof(H_rings));
+    memset(H_slot_cx, 0, sizeof(H_slot_cx));
+    memset(H_slot_cy, 0, sizeof(H_slot_cy));
+    H_xmenu_layer = NULL;
+    H_xmenu_rows[0] = H_xmenu_rows[1] = NULL;
+    H_xmenu_labels[0] = H_xmenu_labels[1] = NULL;
+    H_xmenu_open = false;
+    H_screen_w = W;
+    H_screen_h = H;
+    ii_collect_invalidate();
+    if (present_page_slide_supported()) {
+        present_page_slide_clear();
+        present_page_slide_reset();
+    }
+    memset(&I.cur_layout, 0, sizeof(I.cur_layout));
+    memset(I.layouts, 0, sizeof(I.layouts));
+    ii_tile_cache_clear_presenter();
+    I.next_tile_id = 1;
+    I.tile_stamp = 0;
+    I.lv_page_dirty = false;
+    I.pages_dirty = false;
+    I.tile_scratch = NULL;
+    I.focus_proxy = NULL;
+    I.tap_valid = false;
+    memset(I.tile_objs, 0, sizeof(I.tile_objs));
+    memset(I.tile_items, 0, sizeof(I.tile_items));
+    memset(I.tile_games, 0, sizeof(I.tile_games));
+    I.tile_count = 0;
+    I.title_pill = NULL;
+    I.title_label = NULL;
+    I.grid_clip = NULL;
+    I.grid_layer = NULL;
+    I.title_is_dock = false;
+    I.title_w = I.title_h = I.title_pad = 0;
+    I.clock = I.date_label = I.batt_label = I.batt_icon = I.batt_fill = NULL;
+    I.batt_fill_maxw = 0;
+    I.last_clock[0] = '\0';
+    I.last_date[0] = '\0';
+    I.last_batt = -999;
+    I.last_charging = -1;
+    I.dots_layer = NULL;
+    I.page_index = I.page_total = 0;
+    {
+        bool keep_dock = (ii_dock_focus_screen == SCREEN_HOME);
+        if (keep_dock) ii_dock_focus_screen = -1;
+        I.zone = keep_dock ? II_ZONE_DOCK : II_ZONE_GRID;
+    }
+    I.dock_index = II_DOCK_HOME;
+    I.mode = II_MODE_ALL;
+    I.platform_id[0] = '\0';
+
+    if (!H_initialized) {
+        if (app->scan_running) {
+            memset(H_pick, 0, sizeof(H_pick));
+            H_pick_count = 0;
+            H_selected = 0;
+        } else if (app->library.game_count == 0 &&
+                   app->config.root_count > 0 && !H_scan_requested) {
+            /* Ensure the game library scan has produced its games before we
+             * either fill Home for the first time or restore a saved layout
+             * that may reference games. */
+            H_scan_requested = true;
+            app_start_background_scan(app);
+            memset(H_pick, 0, sizeof(H_pick));
+            H_pick_count = 0;
+            H_selected = 0;
+        } else if (app->config.home_layout_ready) {
+            ii_home_load_layout(app);
+            H_initialized = true;
+        } else {
+            /* First fill: mixed apps + games, then persisted for later boots. */
+            ii_home_pick_random(app);
+            H_initialized = true;
+            H_layout_dirty = true;
+        }
+    }
+    if (H_selected < 0 || H_selected >= H_pick_count) H_selected = 0;
+    ii_draw_backdrop(root, W, H, U, app, NULL, &k);
+
+    int pad = lh_px(40 * U);
+    if (pad < 12) pad = 12;
+    int top_y = lh_px(26 * U);
+    if (top_y < 8) top_y = 8;
+    int top_h = lh_px(78 * U);
+    if (top_h < 38) top_h = 38;
+    int gap = lh_px(18 * U);
+    if (gap < 6) gap = 6;
+    int avatar_d = top_h;
+    int avatar_x = W - pad - avatar_d;
+
+    char clock_s[16] = "--:--";
+    char date_s[16] = "--/--";
+    time_t now = time(NULL);
+    struct tm tmv;
+    if (localtime_r(&now, &tmv)) {
+        strftime(clock_s, sizeof(clock_s), "%H:%M", &tmv);
+        strftime(date_s, sizeof(date_s), "%m/%d", &tmv);
+    }
+    char batt_s[16] = "--";
+    if (app->sys.battery >= 0 && app->sys.battery <= 100)
+        snprintf(batt_s, sizeof(batt_s), "%d%%", app->sys.battery);
+    int fclk = ui_text_width("88:88", 5, FONT_LG, 0) + lh_px(4 * U);
+    int fdate = ui_text_width("88/88", 5, FONT_MD, 0) + lh_px(4 * U);
+    int fpct = ui_text_width("100%", 4, FONT_MD, 0) + lh_px(4 * U);
+    int c_clock = lh_px(32 * U);
+    if (c_clock < 16) c_clock = 16;
+    int c_bat = lh_px(44 * U);
+    if (c_bat < 20) c_bat = 20;
+    int right_pad = lh_px(18 * U);
+    int sep_w = ui_text_width("|", 1, FONT_MD, 0) + lh_px(18 * U);
+    char lbtok[24], rbtok[24], r2tok[24];
+    ui_button_hint(app, lbtok, sizeof(lbtok), "{L1}");
+    ui_button_hint(app, rbtok, sizeof(rbtok), "{R1}");
+    ui_button_hint(app, r2tok, sizeof(r2tok), "{R2}");
+    int badge_h = lh_px(26 * U);
+    if (badge_h < 16) badge_h = 16;
+    int lb_w = ui_text_width(lbtok, (int)strlen(lbtok), FONT_XS, 0) +
+               lh_px(22 * U);
+    if (lb_w < lh_px(34 * U)) lb_w = lh_px(34 * U);
+    int rb_w = ui_text_width(rbtok, (int)strlen(rbtok), FONT_XS, 0) +
+               lh_px(22 * U);
+    if (rb_w < lh_px(34 * U)) rb_w = lh_px(34 * U);
+    int r2_w = ui_text_width(r2tok, (int)strlen(r2tok), FONT_XS, 0) +
+               lh_px(22 * U);
+    if (r2_w < lh_px(34 * U)) r2_w = lh_px(34 * U);
+    int right_w = right_pad * 2 + c_clock + lh_px(8 * U) + fclk + sep_w +
+                  fdate + lh_px(14 * U) + c_bat + lh_px(6 * U) + fpct;
+    if (right_w > W / 3) right_w = W / 3;
+    int right_x = avatar_x - gap - right_w;
+    int left_x = pad;
+    int left_w = lh_px(280 * U);
+    if (left_w > W / 4) left_w = W / 4;
+    if (left_w < lh_px(150 * U)) left_w = lh_px(150 * U);
+    int center_x = left_x + left_w + gap;
+    int center_w = right_x - gap - center_x;
+    int bw_pill = lh_px(2 * U);
+    if (bw_pill < 1) bw_pill = 1;
+
+    /* Top-left: plain Home pill (the All Games pill belongs to 游戏库). */
+    lv_obj_t *lp = ii_panel(root, left_x, top_y, left_w, top_h, top_h / 2,
+                            k.panel, k.panel_opa, k.border, k.border_opa,
+                            bw_pill, lh_px(18 * U), k.light ? 45 : 75);
+    lv_obj_remove_flag(lp, LV_OBJ_FLAG_CLICKABLE);
+    int bd = lh_px(46 * U);
+    if (bd < 22) bd = 22;
+    int bx = left_x + lh_px(16 * U);
+    int by = top_y + (top_h - bd) / 2;
+    lv_obj_t *bc = lh_box(root, bx, by, bd, bd, bd / 2, k.accent,
+                          LV_OPA_COVER);
+    lv_obj_set_style_bg_grad_color(bc, lv_color_hex(k.accent2), 0);
+    lv_obj_set_style_bg_grad_dir(bc, LV_GRAD_DIR_VER, 0);
+    lv_obj_remove_flag(bc, LV_OBJ_FLAG_CLICKABLE);
+    int bisz = bd * 56 / 100;
+    lh_icon(bc, (bd - bisz) / 2, (bd - bisz) / 2, bisz, ICON_HOME,
+            0xFFFFFFFF, 255);
+    int tx = bx + bd + lh_px(12 * U);
+    int tw = left_x + left_w - tx - lh_px(16 * U);
+    if (tw < lh_px(40 * U)) tw = lh_px(40 * U);
+    int lh_md = lv_font_get_line_height(FONT_MD);
+    int lh_xs = lv_font_get_line_height(FONT_XS);
+    int text_y = top_y + (top_h - lh_md - lh_xs - lh_px(10 * U)) / 2;
+    lh_label(root, tr("主页"), FONT_MD, k.text, 255, tx, text_y, tw, lh_md,
+             LV_TEXT_ALIGN_LEFT);
+    lh_label(root, tr("随机推荐"), FONT_XS, k.muted, 225, tx,
+             text_y + lh_md + lh_px(10 * U), tw, lh_xs, LV_TEXT_ALIGN_LEFT);
+
+    /* Centre title pill. */
+    if (center_w > lh_px(120 * U)) {
+        lv_obj_t *tp = ii_panel(root, center_x, top_y, center_w, top_h,
+                                top_h / 2, k.panel, k.panel_opa, k.border,
+                                k.border_opa, bw_pill, lh_px(24 * U),
+                                k.light ? 55 : 85);
+        I.title_pill = tp;
+        I.title_w = center_w;
+        I.title_h = top_h;
+        I.title_pad = lh_px(28 * U);
+    }
+    /* Right status pill + avatar. */
+    ii_panel(root, right_x, top_y, right_w, top_h, top_h / 2, k.panel,
+             k.panel_opa, k.border, k.border_opa, bw_pill, lh_px(18 * U),
+             k.light ? 45 : 75);
+    int cy = top_y + top_h / 2;
+    int cx = right_x + right_pad;
+    lh_icon(root, cx, cy - c_clock / 2, c_clock, ICON_CLOCK, k.text, 245);
+    cx += c_clock + lh_px(8 * U);
+    I.clock = lh_label(root, clock_s, FONT_LG, k.text, 255, cx, top_y, fclk,
+                       top_h, LV_TEXT_ALIGN_LEFT);
+    cx += fclk + lh_px(6 * U);
+    int sepw = ui_text_width("|", 1, FONT_MD, 0);
+    lh_label(root, "|", FONT_MD, k.muted, 150, cx, top_y, sepw + 2, top_h,
+             LV_TEXT_ALIGN_CENTER);
+    cx += sepw + lh_px(16 * U);
+    I.date_label = lh_label(root, date_s, FONT_MD, k.text, 225, cx, top_y,
+                            fdate, top_h, LV_TEXT_ALIGN_LEFT);
+    cx += fdate + lh_px(14 * U);
+    int bsz = c_bat;
+    int byy = cy - bsz / 2;
+    lv_obj_t *bw = lh_box(root, cx, byy, bsz, bsz, 0, 0, LV_OPA_TRANSP);
+    lv_obj_remove_flag(bw, LV_OBJ_FLAG_CLICKABLE);
+    I.batt_icon = lh_icon(bw, 0, 0, bsz, ICON_BATTERY, k.text, 245);
+    int fx = lh_px((float)bsz * 4.8f / 24.0f);
+    int fy = lh_px((float)bsz * 10.4f / 24.0f);
+    int fmax = lh_px((float)bsz * 11.2f / 24.0f);
+    int fh = lh_px((float)bsz * 4.2f / 24.0f);
+    if (fmax < 4) fmax = 4;
+    if (fh < 2) fh = 2;
+    I.batt_fill_maxw = fmax;
+    I.batt_fill = lh_box(bw, fx, fy, fmax, fh, fh / 3, k.text, 255);
+    cx += bsz + lh_px(6 * U);
+    I.batt_label = lh_label(root, batt_s, FONT_MD, k.text, 235, cx, top_y,
+                            fpct, top_h, LV_TEXT_ALIGN_LEFT);
+    ii_badge(root, right_x + lh_px(8 * U), top_y - badge_h / 2,
+             r2_w, badge_h, U, r2tok);
+    lh_avatar_badge(app, root, avatar_x, top_y, avatar_d, k.accent,
+                    k.accent2);
+
+    /* Panel + dock geometry (no pagination dots on Home). */
+    int dock_h = lh_px(102 * U);
+    if (dock_h < 54) dock_h = 54;
+    int bottom_m = lh_px(24 * U);
+    if (bottom_m < 8) bottom_m = 8;
+    int dock_y = H - bottom_m - dock_h;
+    int dots_h = lh_px(18 * U);
+    if (dots_h < 10) dots_h = 10;
+    int dots_y = dock_y - lh_px(16 * U) - dots_h;
+    int panel_x = pad;
+    int panel_y = top_y + top_h + lh_px(16 * U);
+    int panel_w = W - pad * 2;
+    int panel_bottom = dots_y - lh_px(10 * U);
+    int panel_h = panel_bottom - panel_y;
+    if (panel_h < lh_px(140 * U)) panel_h = lh_px(140 * U);
+    ii_panel(root, panel_x, panel_y, panel_w, panel_h, lh_px(44 * U),
+             k.panel, k.panel_opa - 24, k.border, k.border_opa,
+             lh_px(2 * U) > 1 ? lh_px(2 * U) : 1, lh_px(34 * U),
+             k.light ? 45 : 95);
+
+    int gp = lh_px(26 * U);
+    if (gp < 8) gp = 8;
+    int inner_x = panel_x + gp;
+    int inner_y = panel_y + gp;
+    int inner_w = panel_w - gp * 2;
+    int inner_h = panel_h - gp * 2;
+    /* Same grid dimensions as the Game Library page (8 columns x 3 rows on
+     * the standard panel). */
+    int cols = theme_style()->layout_ui.home_cols;
+    if (cols < 4 || cols > II_MAX_COLS) cols = 8;
+    int min_tw = lh_px(110 * U);
+    if (min_tw < 44) min_tw = 44;
+    int fit_cols = inner_w / min_tw;
+    if (fit_cols < cols) cols = fit_cols;
+    if (cols < 3) cols = 3;
+    if (cols > II_MAX_COLS) cols = II_MAX_COLS;
+    int tgap = lh_px(18 * U);
+    if (tgap < 4) tgap = 4;
+    int tile_w = (inner_w - tgap * (cols - 1)) / cols;
+    if (tile_w < 20) tile_w = 20;
+    int rows = (inner_h + tgap) / (tile_w + tgap);
+    if (rows < 1) rows = 1;
+    if (rows > II_MAX_ROWS) rows = II_MAX_ROWS;
+    int gh = rows * tile_w + (rows - 1) * tgap;
+    int grid_w = cols * tile_w + (cols - 1) * tgap;
+    int gy0 = inner_y + (inner_h - gh) / 2;
+    if (gy0 < inner_y) gy0 = inner_y;
+    /* Light guide dividers for every cell of the shared grid. */
+    uint32_t div_col = k.light ? 0xFF8FA8CC : 0xFF9FB4D6;
+    lv_opa_t div_opa = k.light ? 85 : 70;
+    for (int c = 1; c < cols; c++) {
+        int x = inner_x + c * (tile_w + tgap) - tgap / 2;
+        lh_box(root, x, gy0, 1, gh, 0, div_col, div_opa);
+    }
+    for (int r = 1; r < rows; r++) {
+        int y = gy0 + r * (tile_w + tgap) - tgap / 2;
+        lh_box(root, inner_x, y, grid_w, 1, 0, div_col, div_opa);
+    }
+    int big_rows = rows < 2 ? rows : 2;
+    int big_w = 2 * tile_w + tgap;
+    int big_h = big_rows * tile_w + (big_rows - 1) * tgap;
+    int big_rad = (int)((float)tile_w * 0.16f);
+    if (big_rad < 8) big_rad = 8;
+    int small_rad = (int)((float)tile_w * 0.14f);
+    if (small_rad < 6) small_rad = 6;
+
+    ii_home_ensure_positions(H_pick_count, cols, rows);
+    if (H_layout_dirty && H_initialized) {
+        ii_home_save_layout(app);
+        H_layout_dirty = false;
+    }
+    if (H_pick_count <= 0) {
+        const char *empty_msg =
+            (!app->config.home_layout_ready && app->scan_running)
+                ? "正在准备游戏库..." : "还没有应用或游戏";
+        lh_label(root, tr(empty_msg), FONT_XL, k.muted, 230,
+                 panel_x, panel_y, panel_w, panel_h, LV_TEXT_ALIGN_CENTER);
+    } else {
+        for (int slot = 0; slot < H_pick_count && slot < II_HOME_TILES; slot++) {
+            int span = H_pick[slot].span < 1 ? 1 : H_pick[slot].span;
+            bool big = (span == 2);
+            int tw = big ? big_w : tile_w;
+            int th = big ? big_h : tile_w;
+            int x = inner_x + H_pick[slot].col * (tile_w + tgap);
+            int y = gy0 + H_pick[slot].row * (tile_w + tgap);
+            lv_obj_t *tile = ii_home_make_tile(app, root, slot, x, y,
+                                               tw, th,
+                                               big ? big_rad : small_rad, &k,
+                                               U, big);
+            H_tiles[slot] = tile;
+            if (animate_layout && tile && H_drawn_valid[slot] &&
+                (H_drawn_x[slot] != x || H_drawn_y[slot] != y ||
+                 H_drawn_w[slot] != tw || H_drawn_h[slot] != th)) {
+                int oldx = H_drawn_x[slot];
+                int oldy = H_drawn_y[slot];
+                int dur = (slot == H_selected) ? 220 : 380;
+                ii_home_animate_pos(tile, oldx, oldy, x, y, dur);
+                lv_obj_t *ring = H_rings[slot];
+                if (ring && lv_obj_is_valid(ring)) {
+                    int dx = oldx - x, dy = oldy - y;
+                    int rx = lv_obj_get_x(ring), ry = lv_obj_get_y(ring);
+                    ii_home_animate_pos(ring, rx + dx, ry + dy, rx, ry, dur);
+                }
+            }
+            H_drawn_x[slot] = x;
+            H_drawn_y[slot] = y;
+            H_drawn_w[slot] = tw;
+            H_drawn_h[slot] = th;
+            H_drawn_valid[slot] = true;
+        }
+        for (int slot = H_pick_count; slot < II_HOME_TILES; slot++)
+            H_drawn_valid[slot] = false;
+    }
+
+    /* Corner hint pills. */
+    int hint_w = lh_px(250 * U);
+    int hint_h = lh_px(88 * U);
+    if (hint_h > dock_h) hint_h = dock_h;
+    int hint_y = dock_y + (dock_h - hint_h) / 2;
+    int dock_item = lh_px(64 * U);
+    if (dock_item < 30) dock_item = 30;
+    int dock_gap = lh_px(18 * U);
+    if (dock_gap < 6) dock_gap = 6;
+    int dock_pad = lh_px(28 * U);
+    if (dock_pad < 10) dock_pad = 10;
+    int dock_total = II_DOCK_COUNT * dock_item +
+                     (II_DOCK_COUNT - 1) * dock_gap;
+    int dock_w = dock_total + dock_pad * 2;
+    if (dock_w > W - pad * 2) {
+        dock_w = W - pad * 2;
+        dock_item = (dock_w - dock_pad * 2 -
+                     (II_DOCK_COUNT - 1) * dock_gap) / II_DOCK_COUNT;
+        if (dock_item < 18) dock_item = 18;
+        dock_total = II_DOCK_COUNT * dock_item +
+                     (II_DOCK_COUNT - 1) * dock_gap;
+        dock_w = dock_total + dock_pad * 2;
+    }
+    int dock_x = (W - dock_w) / 2;
+    bool show_hints = (dock_x - pad >= hint_w + lh_px(16 * U)) &&
+                      (W - pad - hint_w >= dock_x + dock_w + lh_px(16 * U));
+    if (show_hints) {
+        lv_obj_t *hl = ii_panel(root, pad, hint_y, hint_w, hint_h,
+                                lh_px(24 * U), k.panel, k.panel_opa - 20,
+                                k.border, k.border_opa, bw_pill,
+                                lh_px(14 * U), k.light ? 35 : 65);
+        lv_obj_t *hr = ii_panel(root, W - pad - hint_w, hint_y, hint_w,
+                                hint_h, lh_px(24 * U), k.panel,
+                                k.panel_opa - 20, k.border, k.border_opa,
+                                bw_pill, lh_px(14 * U), k.light ? 35 : 65);
+        int line_h = lv_font_get_line_height(FONT_SM);
+        int lines_h = line_h * 2 + lh_px(4 * U);
+        int ly = (hint_h - lines_h) / 2;
+        int lpad = lh_px(24 * U);
+        if (H_move_active) {
+            char a_hint[160], b_hint[160];
+            ii_make_hint(app, a_hint, sizeof(a_hint), "{A}", "更新位置");
+            ii_make_hint(app, b_hint, sizeof(b_hint), "{B}", "取消移动");
+            lh_label(hl, "方向键 移动图标", FONT_SM, k.text, 240, lpad,
+                     ly, hint_w - lpad * 2, line_h, LV_TEXT_ALIGN_LEFT);
+            lh_label(hl, a_hint, FONT_SM, k.text, 240, lpad,
+                     ly + line_h + lh_px(4 * U), hint_w - lpad * 2,
+                     line_h, LV_TEXT_ALIGN_LEFT);
+            lh_label(hr, b_hint, FONT_SM, k.text, 240, lpad,
+                     ly, hint_w - lpad * 2, line_h, LV_TEXT_ALIGN_LEFT);
+            lh_label(hr, "正在移动图标", FONT_SM, k.text, 240, lpad,
+                     ly + line_h + lh_px(4 * U), hint_w - lpad * 2,
+                     line_h, LV_TEXT_ALIGN_LEFT);
+        } else {
+            const char *toks[2] = {"{Y}", "{X}"};
+            const char *zh[2] = {"搜索", "选项"};
+            const char *rtoks[2] = {"{A}", "{START}"};
+            const char *rzh[2] = {"启动", "菜单"};
+            for (int i = 0; i < 2; i++) {
+                char b1[160], b2[160];
+                ii_make_hint(app, b1, sizeof(b1), toks[i], zh[i]);
+                ii_make_hint(app, b2, sizeof(b2), rtoks[i], rzh[i]);
+                lh_label(hl, b1, FONT_SM, k.text, 240, lpad,
+                         ly + i * (line_h + lh_px(4 * U)), hint_w - lpad * 2,
+                         line_h, LV_TEXT_ALIGN_LEFT);
+                lh_label(hr, b2, FONT_SM, k.text, 240, lpad,
+                         ly + i * (line_h + lh_px(4 * U)), hint_w - lpad * 2,
+                         line_h, LV_TEXT_ALIGN_LEFT);
+            }
+        }
+    }
+
+    /* Colourful icon dock. */
+    ii_panel(root, dock_x, dock_y, dock_w, dock_h, dock_h / 2, k.panel,
+             k.panel_opa, k.border, k.border_opa, bw_pill, lh_px(30 * U),
+             k.light ? 55 : 105);
+    int di_x = dock_x + (dock_w - dock_total) / 2;
+    int di_y = dock_y + (dock_h - dock_item) / 2;
+    int isz = dock_item * 76 / 100;
+    if (isz < 14) isz = 14;
+    for (int i = 0; i < II_DOCK_COUNT; i++) {
+        int x = di_x + i * (dock_item + dock_gap);
+        lv_obj_t *item = lh_box(root, x, di_y, dock_item, dock_item,
+                                lh_px(18 * U), k.accent, LV_OPA_TRANSP);
+        lv_obj_add_flag(item, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(item, ii_home_dock_clicked, LV_EVENT_CLICKED, app);
+        lv_obj_set_user_data(item, (void *)(intptr_t)i);
+        I.dock_objs[i] = item;
+        uint32_t icon_col = k.light ? II_DOCK_COLORS_LIGHT[i]
+                                    : II_DOCK_COLORS[i];
+        lh_icon(item, (dock_item - isz) / 2, (dock_item - isz) / 2, isz,
+                II_DOCK_ICONS[i], icon_col, 255);
+    }
+
+    if (I.zone == II_ZONE_DOCK && I.dock_index >= 0 &&
+        I.dock_index < II_DOCK_COUNT && I.dock_objs[I.dock_index] &&
+        lv_obj_is_valid(I.dock_objs[I.dock_index])) {
+        ui_report_focus_widget(I.dock_objs[I.dock_index]);
+    } else if (H_selected >= 0 && H_selected < H_pick_count &&
+               H_tiles[H_selected] && lv_obj_is_valid(H_tiles[H_selected])) {
+        ui_report_focus_widget(H_tiles[H_selected]);
+    }
+    ii_home_update_title(app, I.zone == II_ZONE_DOCK);
+    ii_update_status(app);
+}
+
+
+/* ── iiSU App Library: same glass-grid visual language as Game Library ─── */
+#define II_APPS_MAX_TILES (II_MAX_COLS * II_MAX_ROWS)
+static lv_obj_t *A_tiles[II_APPS_MAX_TILES];
+static int A_count;
+static int A_start;
+static int A_per;
+static int A_cols;
+static int A_rows;
+static float A_U = 1.0f;
+
+static void ii_apps_update_title(App *app);
+static void ii_apps_apply_focus(App *app, int filter_pos);
+
+static int ii_apps_cur_filter_pos(App *app)
+{
+    if (!app || app->app_filter_count <= 0) return -1;
+    int f = app->app_focus;
+    if (f < 0) f = 0;
+    if (f >= app->app_filter_count) f = app->app_filter_count - 1;
+    return f;
+}
+
+static void ii_apps_cycle_category(App *app, int dir)
+{
+    int n = apps_category_count();
+    if (n <= 1) return;
+    int cur = apps_category_index(app->app_cat);
+    int next = (cur + dir + n) % n;
+    app->app_page = 0;
+    app_set_app_category(app, apps_category_id(next));
+    audio_play(SND_NAV);
+}
+
+static void ii_apps_platform_clicked(lv_event_t *e)
+{
+    App *app = (App *)lv_event_get_user_data(e);
+    if (app) ii_apps_cycle_category(app, 1);
+}
+
+static void ii_apps_update_title(App *app)
+{
+    if (!app || !I.title_pill || !lv_obj_is_valid(I.title_pill)) return;
+    IiSkin k;
+    ii_skin(&k, app);
+    int w = I.title_w - I.title_pad * 2;
+    int h = I.title_h;
+    if (w < 1) w = 1;
+    int lh = FONT_XL ? FONT_XL->line_height : h;
+    if (lh < 1) lh = h;
+    int ty = (h - lh) / 2;
+    if (ty < 0) ty = 0;
+    const char *txt = tr("应用库");
+    int fp = ii_apps_cur_filter_pos(app);
+    if (fp >= 0 && fp < app->app_filter_count) {
+        int idx = app->app_filter[fp];
+        if (idx >= 0 && idx < app->apps.count && app->apps.apps[idx].name[0])
+            txt = app->apps.apps[idx].name;
+    }
+    int tw = ui_text_width(txt, (int)strlen(txt), FONT_XL, 0);
+    if (tw > w) tw = w;
+    if (tw < 1) tw = 1;
+    int tx = I.title_pad + (w - tw) / 2;
+    if (I.title_label && lv_obj_is_valid(I.title_label) &&
+        lv_obj_get_parent(I.title_label) == I.title_pill) {
+        const char *cur = lv_label_get_text(I.title_label);
+        if (!cur || strcmp(cur, txt) != 0)
+            lv_label_set_text(I.title_label, txt);
+        lv_obj_set_style_text_color(I.title_label, lv_color_hex(k.text), 0);
+        lv_obj_set_style_text_opa(I.title_label, 255, 0);
+        lv_obj_set_pos(I.title_label, tx, ty);
+        lv_obj_set_size(I.title_label, tw, lh);
+    } else {
+        lv_obj_clean(I.title_pill);
+        I.title_label = ii_title_label_create(I.title_pill, txt, k.text, 255,
+                                              tx, ty, tw, lh);
+    }
+    I.title_is_dock = false;
+}
+
+static void ii_apps_apply_focus(App *app, int filter_pos)
+{
+    if (!app) return;
+    IiSkin k;
+    ii_skin(&k, app);
+    int bs = app->config.icon_border;
+    if (bs < 0 || bs > 2) bs = 0;
+    for (int li = 0; li < A_count; li++) {
+        lv_obj_t *tile = A_tiles[li];
+        if (!tile || !lv_obj_is_valid(tile)) continue;
+        int fp = A_start + li;
+        ii_apply_tile_focus_style(tile, bs, fp == filter_pos, &k, A_U);
+    }
+    int li = filter_pos - A_start;
+    if (li >= 0 && li < A_count && A_tiles[li] &&
+        lv_obj_is_valid(A_tiles[li]))
+        ui_report_focus_widget(A_tiles[li]);
+    ii_apps_update_title(app);
+}
+
+static void ii_apps_tile_clicked(lv_event_t *e)
+{
+    App *app = (App *)lv_event_get_user_data(e);
+    if (!app) return;
+    int fp = (int)(intptr_t)lv_obj_get_user_data((lv_obj_t *)lv_event_get_target(e));
+    if (fp < 0 || fp >= app->app_filter_count) return;
+    if (fp == app->app_focus) {
+        int idx = app->app_filter[fp];
+        if (idx >= 0 && idx < app->apps.count) {
+            audio_play(SND_ENTER);
+            app_launch_app_entry(app, idx);
+        }
+        return;
+    }
+    int old_page = app->app_focus / (A_per > 0 ? A_per : 1);
+    int new_page = fp / (A_per > 0 ? A_per : 1);
+    app->app_focus = fp;
+    app->app_page = new_page;
+    audio_play(SND_NAV);
+    if (new_page != old_page) app_rebuild(app);
+    else ii_apps_apply_focus(app, fp);
+}
+
+static void ii_apps_dock_clicked(lv_event_t *e)
+{
+    App *app = (App *)lv_event_get_user_data(e);
+    if (!app) return;
+    int idx = (int)(intptr_t)lv_obj_get_user_data((lv_obj_t *)lv_event_get_target(e));
+    I.zone = II_ZONE_DOCK;
+    ii_activate_dock(app, idx);
+}
+
+static lv_obj_t *ii_apps_make_tile(App *app, lv_obj_t *parent,
+                                   int filter_pos, int x, int y, int w, int h,
+                                   int radius, const IiSkin *k, float U,
+                                   bool selected)
+{
+    if (filter_pos < 0 || filter_pos >= app->app_filter_count) return NULL;
+    int idx = app->app_filter[filter_pos];
+    if (idx < 0 || idx >= app->apps.count) return NULL;
+    const AppEntry *ae = &app->apps.apps[idx];
+    int border_style = app->config.icon_border;
+    if (border_style < 0 || border_style > 2) border_style = 0;
+    if (border_style == 1) {
+        int rp = selected ? lh_px(5 * U) : lh_px(3 * U);
+        if (rp < 2) rp = 2;
+        lv_obj_t *ring = lh_box(parent, x - rp, y - rp, w + rp * 2,
+                                h + rp * 2, radius + rp, k->accent,
+                                selected ? 255 : (k->light ? 200 : 150));
+        lv_obj_set_style_bg_grad_color(ring, lv_color_hex(k->accent2), 0);
+        lv_obj_set_style_bg_grad_dir(ring, LV_GRAD_DIR_HOR, 0);
+        lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
+    }
+    lv_obj_t *tile = lh_box(parent, x, y, w, h, radius, k->tile_bg,
+                            LV_OPA_COVER);
+    lv_obj_set_style_clip_corner(tile, true, 0);
+    lv_obj_set_style_border_width(tile, 1, 0);
+    lv_obj_set_style_border_color(tile, lv_color_hex(k->border), 0);
+    lv_obj_set_style_border_opa(tile, k->border_opa, 0);
+    int isz = (int)((float)(w < h ? w : h) * 0.52f);
+    if (isz < 18) isz = 18;
+    int ix = (w - isz) / 2;
+    int iy = (h - isz) / 2 - lh_px(8 * U);
+    if (ae->icon[0] && file_exists(ae->icon)) {
+        char *src = ui_img_src(ae->icon);
+        if (src) {
+            lv_obj_t *img = lv_image_create(tile);
+            lv_obj_remove_style_all(img);
+            lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE |
+                                    LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_pos(img, ix, iy);
+            lv_obj_set_size(img, isz, isz);
+            lv_image_set_src(img, src);
+            lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CONTAIN);
+            free(src);
+        }
+    } else {
+        lv_obj_t *d = lh_box(tile, ix, iy, isz, isz, isz / 2, k->accent,
+                             LV_OPA_COVER);
+        lv_obj_set_style_bg_grad_color(d, lv_color_hex(k->accent2), 0);
+        lv_obj_set_style_bg_grad_dir(d, LV_GRAD_DIR_VER, 0);
+        lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
+        char init[8];
+        const char *nm = ae->name[0] ? ae->name : ae->id;
+        lh_label(d, ii_home_first_glyph(nm, init, sizeof(init)), FONT_XL,
+                 0xFFFFFFFF, 255, 0, 0, isz, isz, LV_TEXT_ALIGN_CENTER);
+    }
+    int pad_txt = lh_px(8 * U);
+    if (pad_txt < 4) pad_txt = 4;
+    int font_h = lv_font_get_line_height(FONT_XS);
+    int lab_h = font_h + lh_px(12 * U);
+    lv_opa_t scrim_opa = k->light ? 135 : 150;
+    lv_obj_t *scrim = lh_box(tile, 0, h - lab_h, w, lab_h, 0, 0x000000,
+                             scrim_opa);
+    lv_obj_remove_flag(scrim, LV_OBJ_FLAG_CLICKABLE);
+    const char *nm = ae->name[0] ? ae->name : ae->id;
+    lv_obj_t *name = lh_label(tile, nm, FONT_XS, 0xFFFFFFFF, 255, pad_txt,
+                              h - lab_h, w - pad_txt * 2, lab_h,
+                              LV_TEXT_ALIGN_CENTER);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+    ii_apply_tile_focus_style(tile, border_style, selected, k, U);
+    lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(tile, ii_apps_tile_clicked, LV_EVENT_CLICKED, app);
+    lv_obj_set_user_data(tile, (void *)(intptr_t)filter_pos);
+    return tile;
+}
+
+static void ii_build_apps(App *app)
+{
+    if (!app) return;
+    lv_obj_t *root;
+    int W, H;
+    lh_home_prepare(app, &root, &W, &H);
+    float U = lh_layout_scale(app, H);
+    A_U = U;
+    IiSkin k;
+    ii_skin(&k, app);
+
+    app_filter_apps(app);
+    int total_apps = app->app_filter_count;
+    if (total_apps <= 0) app->app_focus = 0;
+    else {
+        if (app->app_focus < 0) app->app_focus = 0;
+        if (app->app_focus >= total_apps) app->app_focus = total_apps - 1;
+    }
+
+    memset(I.dock_objs, 0, sizeof(I.dock_objs));
+    memset(A_tiles, 0, sizeof(A_tiles));
+    A_count = 0;
+    I.title_pill = NULL;
+    I.title_label = NULL;
+    I.title_w = I.title_h = I.title_pad = 0;
+    I.title_is_dock = false;
+    I.clock = I.date_label = I.batt_label = I.batt_icon = I.batt_fill = NULL;
+    I.batt_fill_maxw = 0;
+    I.last_clock[0] = '\0';
+    I.last_date[0] = '\0';
+    I.last_batt = -999;
+    I.last_charging = -1;
+    I.dots_layer = NULL;
+    I.screen_w = W;
+    {
+        bool keep_dock = (ii_dock_focus_screen == SCREEN_APPS);
+        if (keep_dock) ii_dock_focus_screen = -1;
+        I.zone = keep_dock ? II_ZONE_DOCK : II_ZONE_GRID;
+    }
+    I.dock_index = II_DOCK_APPS;
+
+    ii_draw_backdrop(root, W, H, U, app, NULL, &k);
+
+    int pad = lh_px(40 * U);
+    if (pad < 12) pad = 12;
+    int top_y = lh_px(26 * U);
+    if (top_y < 8) top_y = 8;
+    int top_h = lh_px(78 * U);
+    if (top_h < 38) top_h = 38;
+    int gap = lh_px(18 * U);
+    if (gap < 6) gap = 6;
+    int avatar_d = top_h;
+    int avatar_x = W - pad - avatar_d;
+
+    char clock_s[16] = "--:--";
+    char date_s[16] = "--/--";
+    time_t now = time(NULL);
+    struct tm tmv;
+    if (localtime_r(&now, &tmv)) {
+        strftime(clock_s, sizeof(clock_s), "%H:%M", &tmv);
+        strftime(date_s, sizeof(date_s), "%m/%d", &tmv);
+    }
+    char batt_s[16] = "--";
+    if (app->sys.battery >= 0 && app->sys.battery <= 100)
+        snprintf(batt_s, sizeof(batt_s), "%d%%", app->sys.battery);
+    int fclk = ui_text_width("88:88", 5, FONT_LG, 0) + lh_px(4 * U);
+    int fdate = ui_text_width("88/88", 5, FONT_MD, 0) + lh_px(4 * U);
+    int fpct = ui_text_width("100%", 4, FONT_MD, 0) + lh_px(4 * U);
+    int c_clock = lh_px(32 * U);
+    if (c_clock < 16) c_clock = 16;
+    int c_bat = lh_px(44 * U);
+    if (c_bat < 20) c_bat = 20;
+    int right_pad = lh_px(18 * U);
+    int sep_w = ui_text_width("|", 1, FONT_MD, 0) + lh_px(18 * U);
+    char lbtok[24], rbtok[24], r2tok[24];
+    ui_button_hint(app, lbtok, sizeof(lbtok), "{L1}");
+    ui_button_hint(app, rbtok, sizeof(rbtok), "{R1}");
+    ui_button_hint(app, r2tok, sizeof(r2tok), "{R2}");
+    int badge_h = lh_px(26 * U);
+    if (badge_h < 16) badge_h = 16;
+    int lb_w = ui_text_width(lbtok, (int)strlen(lbtok), FONT_XS, 0) +
+               lh_px(22 * U);
+    if (lb_w < lh_px(34 * U)) lb_w = lh_px(34 * U);
+    int rb_w = ui_text_width(rbtok, (int)strlen(rbtok), FONT_XS, 0) +
+               lh_px(22 * U);
+    if (rb_w < lh_px(34 * U)) rb_w = lh_px(34 * U);
+    int r2_w = ui_text_width(r2tok, (int)strlen(r2tok), FONT_XS, 0) +
+               lh_px(22 * U);
+    if (r2_w < lh_px(34 * U)) r2_w = lh_px(34 * U);
+    int right_w = right_pad * 2 + c_clock + lh_px(8 * U) + fclk + sep_w +
+                  fdate + lh_px(14 * U) + c_bat + lh_px(6 * U) + fpct;
+    if (right_w > W / 3) right_w = W / 3;
+    int right_x = avatar_x - gap - right_w;
+    int left_x = pad;
+    int left_w = lh_px(340 * U);
+    if (left_w > W / 4) left_w = W / 4;
+    if (left_w < lh_px(140 * U)) left_w = lh_px(140 * U);
+    int center_x = left_x + left_w + gap;
+    int center_w = right_x - gap - center_x;
+    int bw_pill = lh_px(2 * U);
+    if (bw_pill < 1) bw_pill = 1;
+
+    /* Top-left: app category pill (click or LB/RB cycles categories). */
+    lv_obj_t *lp = ii_panel(root, left_x, top_y, left_w, top_h, top_h / 2,
+                            k.panel, k.panel_opa, k.border, k.border_opa,
+                            bw_pill, lh_px(18 * U), k.light ? 45 : 75);
+    lv_obj_add_flag(lp, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(lp, ii_apps_platform_clicked, LV_EVENT_CLICKED, app);
+    int bd = lh_px(46 * U);
+    if (bd < 22) bd = 22;
+    int bx = left_x + lh_px(16 * U);
+    int by = top_y + (top_h - bd) / 2;
+    lv_obj_t *bc = lh_box(root, bx, by, bd, bd, bd / 2, k.accent,
+                          LV_OPA_COVER);
+    lv_obj_set_style_bg_grad_color(bc, lv_color_hex(k.accent2), 0);
+    lv_obj_set_style_bg_grad_dir(bc, LV_GRAD_DIR_VER, 0);
+    lv_obj_remove_flag(bc, LV_OBJ_FLAG_CLICKABLE);
+    int bisz = bd * 56 / 100;
+    lh_icon(bc, (bd - bisz) / 2, (bd - bisz) / 2, bisz, ICON_BAG,
+            0xFFFFFFFF, 255);
+    int tx = bx + bd + lh_px(12 * U);
+    int tw = left_x + left_w - tx - lh_px(16 * U);
+    if (tw < lh_px(40 * U)) tw = lh_px(40 * U);
+    int lh_md = lv_font_get_line_height(FONT_MD);
+    int lh_xs = lv_font_get_line_height(FONT_XS);
+    int text_y = top_y + (top_h - lh_md - lh_xs - lh_px(10 * U)) / 2;
+    int cidx = apps_category_index(app->app_cat);
+    const char *cat_label = apps_category_label(cidx);
+    if (strcmp(app->app_cat, "all") == 0) cat_label = "全部应用";
+    lh_label(root, cat_label, FONT_MD, k.text, 255, tx, text_y, tw, lh_md,
+             LV_TEXT_ALIGN_LEFT);
+    char cntbuf[96];
+    snprintf(cntbuf, sizeof(cntbuf), "%d %s", total_apps, tr("个应用"));
+    lh_label(root, cntbuf, FONT_XS, k.muted, 225, tx,
+             text_y + lh_md + lh_px(10 * U), tw, lh_xs, LV_TEXT_ALIGN_LEFT);
+    ii_badge(root, left_x - lh_px(10 * U), top_y - badge_h / 2,
+             lb_w, badge_h, U, lbtok);
+    ii_badge(root, left_x + left_w - rb_w + lh_px(10 * U),
+             top_y - badge_h / 2, rb_w, badge_h, U, rbtok);
+
+    if (center_w > lh_px(120 * U)) {
+        lv_obj_t *tp = ii_panel(root, center_x, top_y, center_w, top_h,
+                                top_h / 2, k.panel, k.panel_opa, k.border,
+                                k.border_opa, bw_pill, lh_px(24 * U),
+                                k.light ? 55 : 85);
+        I.title_pill = tp;
+        I.title_w = center_w;
+        I.title_h = top_h;
+        I.title_pad = lh_px(28 * U);
+    }
+    ii_panel(root, right_x, top_y, right_w, top_h, top_h / 2, k.panel,
+             k.panel_opa, k.border, k.border_opa, bw_pill, lh_px(18 * U),
+             k.light ? 45 : 75);
+    int cy = top_y + top_h / 2;
+    int cx = right_x + right_pad;
+    lh_icon(root, cx, cy - c_clock / 2, c_clock, ICON_CLOCK, k.text, 245);
+    cx += c_clock + lh_px(8 * U);
+    I.clock = lh_label(root, clock_s, FONT_LG, k.text, 255, cx, top_y, fclk,
+                       top_h, LV_TEXT_ALIGN_LEFT);
+    cx += fclk + lh_px(6 * U);
+    int sepw = ui_text_width("|", 1, FONT_MD, 0);
+    lh_label(root, "|", FONT_MD, k.muted, 150, cx, top_y, sepw + 2, top_h,
+             LV_TEXT_ALIGN_CENTER);
+    cx += sepw + lh_px(16 * U);
+    I.date_label = lh_label(root, date_s, FONT_MD, k.text, 225, cx, top_y,
+                            fdate, top_h, LV_TEXT_ALIGN_LEFT);
+    cx += fdate + lh_px(14 * U);
+    int bsz = c_bat;
+    int byy = cy - bsz / 2;
+    lv_obj_t *bw = lh_box(root, cx, byy, bsz, bsz, 0, 0, LV_OPA_TRANSP);
+    lv_obj_remove_flag(bw, LV_OBJ_FLAG_CLICKABLE);
+    I.batt_icon = lh_icon(bw, 0, 0, bsz, ICON_BATTERY, k.text, 245);
+    int fx = lh_px((float)bsz * 4.8f / 24.0f);
+    int fy = lh_px((float)bsz * 10.4f / 24.0f);
+    int fmax = lh_px((float)bsz * 11.2f / 24.0f);
+    int fh = lh_px((float)bsz * 4.2f / 24.0f);
+    if (fmax < 4) fmax = 4;
+    if (fh < 2) fh = 2;
+    I.batt_fill_maxw = fmax;
+    I.batt_fill = lh_box(bw, fx, fy, fmax, fh, fh / 3, k.text, 255);
+    cx += bsz + lh_px(6 * U);
+    I.batt_label = lh_label(root, batt_s, FONT_MD, k.text, 235, cx, top_y,
+                            fpct, top_h, LV_TEXT_ALIGN_LEFT);
+    ii_badge(root, right_x + lh_px(8 * U), top_y - badge_h / 2,
+             r2_w, badge_h, U, r2tok);
+    lh_avatar_badge(app, root, avatar_x, top_y, avatar_d, k.accent,
+                    k.accent2);
+
+    /* Panel + dock + pagination geometry (matches Game Library). */
+    int dock_h = lh_px(102 * U);
+    if (dock_h < 54) dock_h = 54;
+    int bottom_m = lh_px(24 * U);
+    if (bottom_m < 8) bottom_m = 8;
+    int dock_y = H - bottom_m - dock_h;
+    int dots_h = lh_px(18 * U);
+    if (dots_h < 10) dots_h = 10;
+    int dots_y = dock_y - lh_px(16 * U) - dots_h;
+    int panel_x = pad;
+    int panel_y = top_y + top_h + lh_px(16 * U);
+    int panel_w = W - pad * 2;
+    int panel_bottom = dots_y - lh_px(10 * U);
+    int panel_h = panel_bottom - panel_y;
+    if (panel_h < lh_px(140 * U)) panel_h = lh_px(140 * U);
+    ii_panel(root, panel_x, panel_y, panel_w, panel_h, lh_px(44 * U),
+             k.panel, k.panel_opa - 24, k.border, k.border_opa,
+             lh_px(2 * U) > 1 ? lh_px(2 * U) : 1, lh_px(34 * U),
+             k.light ? 45 : 95);
+
+    int gp = lh_px(26 * U);
+    if (gp < 8) gp = 8;
+    int inner_x = panel_x + gp;
+    int inner_y = panel_y + gp;
+    int inner_w = panel_w - gp * 2;
+    int inner_h = panel_h - gp * 2;
+    int cols = theme_style()->layout_ui.home_cols;
+    if (cols < 4 || cols > II_MAX_COLS) cols = 8;
+    int min_tw = lh_px(110 * U);
+    if (min_tw < 44) min_tw = 44;
+    int fit_cols = inner_w / min_tw;
+    if (fit_cols < cols) cols = fit_cols;
+    if (cols < 3) cols = 3;
+    if (cols > II_MAX_COLS) cols = II_MAX_COLS;
+    int tgap = lh_px(18 * U);
+    if (tgap < 4) tgap = 4;
+    int tile_w = (inner_w - tgap * (cols - 1)) / cols;
+    if (tile_w < 20) tile_w = 20;
+    int rows = (inner_h + tgap) / (tile_w + tgap);
+    if (rows < 1) rows = 1;
+    if (rows > II_MAX_ROWS) rows = II_MAX_ROWS;
+    int per = cols * rows;
+    if (per < 1) per = 1;
+    A_cols = cols;
+    A_rows = rows;
+    A_per = per;
+    int gh = rows * tile_w + (rows - 1) * tgap;
+    int gy0 = inner_y + (inner_h - gh) / 2;
+    if (gy0 < inner_y) gy0 = inner_y;
+    int radius = (int)((float)tile_w * 0.14f);
+    if (radius < 6) radius = 6;
+
+    int pages = total_apps > 0 ? (total_apps + per - 1) / per : 1;
+    int page = app->app_focus / per;
+    if (page < 0) page = 0;
+    if (page >= pages) page = pages - 1;
+    app->app_page = page;
+    A_start = page * per;
+    A_count = total_apps - A_start;
+    if (A_count > per) A_count = per;
+
+    if (total_apps <= 0) {
+        lh_label(root, tr("还没有应用"), FONT_XL, k.muted, 230,
+                 panel_x, panel_y, panel_w, panel_h, LV_TEXT_ALIGN_CENTER);
+    } else {
+        for (int li = 0; li < A_count; li++) {
+            int fp = A_start + li;
+            int r = li / cols, c = li % cols;
+            int x = inner_x + c * (tile_w + tgap);
+            int y = gy0 + r * (tile_w + tgap);
+            A_tiles[li] = ii_apps_make_tile(app, root, fp, x, y, tile_w,
+                                            tile_w, radius, &k, U,
+                                            fp == app->app_focus);
+        }
+    }
+
+    /* Page indicator dots. */
+    I.page_dots_y = dots_y;
+    I.page_dots_h = dots_h;
+    I.tile_U = U;
+    {
+        lv_obj_t *dl = lv_obj_create(root);
+        lv_obj_remove_style_all(dl);
+        lv_obj_set_pos(dl, 0, dots_y);
+        lv_obj_set_size(dl, W, dots_h);
+        lv_obj_add_flag(dl, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+        lv_obj_set_style_bg_opa(dl, LV_OPA_TRANSP, 0);
+        lv_obj_remove_flag(dl, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(dl, LV_OBJ_FLAG_CLICKABLE);
+        I.dots_layer = dl;
+        ii_draw_dots(app, &k, page, pages);
+    }
+
+    /* Hints. */
+    int hint_w = lh_px(250 * U);
+    int hint_h = lh_px(88 * U);
+    if (hint_h > dock_h) hint_h = dock_h;
+    int hint_y = dock_y + (dock_h - hint_h) / 2;
+    int dock_item = lh_px(64 * U);
+    if (dock_item < 30) dock_item = 30;
+    int dock_gap = lh_px(18 * U);
+    if (dock_gap < 6) dock_gap = 6;
+    int dock_pad = lh_px(28 * U);
+    if (dock_pad < 10) dock_pad = 10;
+    int dock_total = II_DOCK_COUNT * dock_item +
+                     (II_DOCK_COUNT - 1) * dock_gap;
+    int dock_w = dock_total + dock_pad * 2;
+    if (dock_w > W - pad * 2) {
+        dock_w = W - pad * 2;
+        dock_item = (dock_w - dock_pad * 2 -
+                     (II_DOCK_COUNT - 1) * dock_gap) / II_DOCK_COUNT;
+        if (dock_item < 18) dock_item = 18;
+        dock_total = II_DOCK_COUNT * dock_item +
+                     (II_DOCK_COUNT - 1) * dock_gap;
+        dock_w = dock_total + dock_pad * 2;
+    }
+    int dock_x = (W - dock_w) / 2;
+    bool show_hints = (dock_x - pad >= hint_w + lh_px(16 * U)) &&
+                      (W - pad - hint_w >= dock_x + dock_w + lh_px(16 * U));
+    if (show_hints) {
+        const char *toks[2] = {"{Y}", "{X}"};
+        const char *zh[2] = {"新增", "编辑"};
+        const char *rtoks[2] = {"{A}", "{START}"};
+        const char *rzh[2] = {"打开", "菜单"};
+        lv_obj_t *hl = ii_panel(root, pad, hint_y, hint_w, hint_h,
+                                lh_px(24 * U), k.panel, k.panel_opa - 20,
+                                k.border, k.border_opa, bw_pill,
+                                lh_px(14 * U), k.light ? 35 : 65);
+        lv_obj_t *hr = ii_panel(root, W - pad - hint_w, hint_y, hint_w,
+                                hint_h, lh_px(24 * U), k.panel,
+                                k.panel_opa - 20, k.border, k.border_opa,
+                                bw_pill, lh_px(14 * U), k.light ? 35 : 65);
+        int line_h = lv_font_get_line_height(FONT_SM);
+        int lines_h = line_h * 2 + lh_px(4 * U);
+        int ly = (hint_h - lines_h) / 2;
+        int lpad = lh_px(24 * U);
+        for (int i = 0; i < 2; i++) {
+            char b1[160], b2[160];
+            ii_make_hint(app, b1, sizeof(b1), toks[i], zh[i]);
+            ii_make_hint(app, b2, sizeof(b2), rtoks[i], rzh[i]);
+            lh_label(hl, b1, FONT_SM, k.text, 240, lpad,
+                     ly + i * (line_h + lh_px(4 * U)), hint_w - lpad * 2,
+                     line_h, LV_TEXT_ALIGN_LEFT);
+            lh_label(hr, b2, FONT_SM, k.text, 240, lpad,
+                     ly + i * (line_h + lh_px(4 * U)), hint_w - lpad * 2,
+                     line_h, LV_TEXT_ALIGN_LEFT);
+        }
+    }
+
+    ii_panel(root, dock_x, dock_y, dock_w, dock_h, dock_h / 2, k.panel,
+             k.panel_opa, k.border, k.border_opa, bw_pill, lh_px(30 * U),
+             k.light ? 55 : 105);
+    int di_x = dock_x + (dock_w - dock_total) / 2;
+    int di_y = dock_y + (dock_h - dock_item) / 2;
+    int isz = dock_item * 76 / 100;
+    if (isz < 14) isz = 14;
+    for (int i = 0; i < II_DOCK_COUNT; i++) {
+        int x = di_x + i * (dock_item + dock_gap);
+        lv_obj_t *item = lh_box(root, x, di_y, dock_item, dock_item,
+                                lh_px(18 * U), k.accent, LV_OPA_TRANSP);
+        lv_obj_add_flag(item, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(item, ii_apps_dock_clicked, LV_EVENT_CLICKED, app);
+        lv_obj_set_user_data(item, (void *)(intptr_t)i);
+        I.dock_objs[i] = item;
+        uint32_t icon_col = k.light ? II_DOCK_COLORS_LIGHT[i]
+                                    : II_DOCK_COLORS[i];
+        lh_icon(item, (dock_item - isz) / 2, (dock_item - isz) / 2, isz,
+                II_DOCK_ICONS[i], icon_col, 255);
+    }
+
+    if (I.zone == II_ZONE_DOCK && I.dock_index >= 0 &&
+        I.dock_index < II_DOCK_COUNT && I.dock_objs[I.dock_index] &&
+        lv_obj_is_valid(I.dock_objs[I.dock_index])) {
+        ui_report_focus_widget(I.dock_objs[I.dock_index]);
+    } else if (A_count > 0) {
+        int li = app->app_focus - A_start;
+        if (li >= 0 && li < A_count && A_tiles[li] &&
+            lv_obj_is_valid(A_tiles[li]))
+            ui_report_focus_widget(A_tiles[li]);
+    }
+    ii_apps_update_title(app);
+    ii_update_status(app);
+}
+
+static bool ii_apps_input(App *app, InputAction action)
+{
+    if (!app || action == IN_NONE) return false;
+    app_filter_apps(app);
+    if (I.zone == II_ZONE_DOCK) {
+        if (action == IN_LEFT || action == IN_RIGHT) {
+            int dir = action == IN_LEFT ? -1 : 1;
+            I.dock_index = (I.dock_index + dir + II_DOCK_COUNT) % II_DOCK_COUNT;
+            audio_play(SND_NAV);
+            if (I.dock_objs[I.dock_index] &&
+                lv_obj_is_valid(I.dock_objs[I.dock_index]))
+                ui_report_focus_widget(I.dock_objs[I.dock_index]);
+            return true;
+        }
+        if (action == IN_UP) {
+            I.zone = II_ZONE_GRID;
+            audio_play(SND_NAV);
+            ii_apps_apply_focus(app, ii_apps_cur_filter_pos(app));
+            return true;
+        }
+        if (action == IN_CONFIRM || action == IN_A) {
+            int idx = I.dock_index;
+            ii_activate_dock(app, idx);
+            return true;
+        }
+        if (action == IN_CANCEL || action == IN_B || action == IN_PAD_BACK) {
+            I.zone = II_ZONE_GRID;
+            audio_play(SND_BACK);
+            ii_apps_apply_focus(app, ii_apps_cur_filter_pos(app));
+            return true;
+        }
+        if (action == IN_Y || action == IN_START) {
+            app_open_tool_menu(app);
+            return true;
+        }
+        return true;
+    }
+    int count = app->app_filter_count;
+    int f = ii_apps_cur_filter_pos(app);
+    if (action == IN_LEFT || action == IN_RIGHT || action == IN_UP ||
+        action == IN_DOWN) {
+        if (count <= 0) {
+            if (action == IN_DOWN) {
+                I.zone = II_ZONE_DOCK;
+                audio_play(SND_NAV);
+                if (I.dock_objs[I.dock_index] &&
+                    lv_obj_is_valid(I.dock_objs[I.dock_index]))
+                    ui_report_focus_widget(I.dock_objs[I.dock_index]);
+            }
+            return true;
+        }
+        int cols = A_cols > 0 ? A_cols : 8;
+        int per = A_per > 0 ? A_per : 24;
+        int next = f;
+        if (action == IN_LEFT) {
+            if (f % cols > 0) next = f - 1;
+        } else if (action == IN_RIGHT) {
+            if (f % cols < cols - 1 && f + 1 < count) next = f + 1;
+        } else if (action == IN_UP) {
+            if (f - cols >= 0) next = f - cols;
+        } else if (action == IN_DOWN) {
+            if (f + cols < count) next = f + cols;
+            else {
+                I.zone = II_ZONE_DOCK;
+                audio_play(SND_NAV);
+                if (I.dock_objs[I.dock_index] &&
+                    lv_obj_is_valid(I.dock_objs[I.dock_index]))
+                    ui_report_focus_widget(I.dock_objs[I.dock_index]);
+                return true;
+            }
+        }
+        if (next != f && next >= 0 && next < count) {
+            int old_page = f / per;
+            int new_page = next / per;
+            app->app_focus = next;
+            app->app_page = new_page;
+            audio_play(SND_NAV);
+            if (new_page != old_page) app_rebuild(app);
+            else ii_apps_apply_focus(app, next);
+        }
+        return true;
+    }
+    if (action == IN_CONFIRM || action == IN_A) {
+        if (f >= 0 && f < count) {
+            int idx = app->app_filter[f];
+            if (idx >= 0 && idx < app->apps.count) {
+                audio_play(SND_ENTER);
+                app_launch_app_entry(app, idx);
+            }
+        }
+        return true;
+    }
+    if (action == IN_X) {
+        if (f >= 0 && f < count) {
+            int idx = app->app_filter[f];
+            if (idx >= 0 && idx < app->apps.count)
+                app_open_app_editor(app, idx);
+        }
+        return true;
+    }
+    if (action == IN_Y) {
+        int idx = apps_add(&app->apps, "新应用", "true");
+        if (idx >= 0) {
+            app_set_app_category(app, "all");
+            app_filter_apps(app);
+            app->app_focus = app->app_filter_count > 0
+                                 ? app->app_filter_count - 1 : 0;
+            app_open_app_editor(app, idx);
+        }
+        return true;
+    }
+    if (action == IN_SELECT) {
+        app->modal = MODAL_HELP;
+        ui_build_modal(app);
+        return true;
+    }
+    if (action == IN_START) {
+        app_open_tool_menu(app);
+        return true;
+    }
+    if (action == IN_LB || action == IN_RB) {
+        ii_apps_cycle_category(app, action == IN_LB ? -1 : 1);
+        return true;
+    }
+    if (action == IN_CANCEL || action == IN_B || action == IN_PAD_BACK) {
+        audio_play(SND_BACK);
+        app_goto_screen(app, SCREEN_HOME);
+        return true;
+    }
+    return true;
+}
+
+/* ── iiSU Screenshots: same glass-grid visual language as Game/App Library ── */
+#define II_GAL_MAX_TILES (II_MAX_COLS * II_MAX_ROWS)
+static lv_obj_t *G_tiles[II_GAL_MAX_TILES];
+static int G_count;
+static int G_start;
+static int G_per;
+static int G_cols;
+static int G_rows;
+static float G_U = 1.0f;
+
+static void ii_gallery_update_title(App *app);
+static void ii_gallery_apply_focus(App *app, int focus);
+
+static void ii_gallery_update_title(App *app)
+{
+    if (!app || !I.title_pill || !lv_obj_is_valid(I.title_pill)) return;
+    IiSkin k;
+    ii_skin(&k, app);
+    int w = I.title_w - I.title_pad * 2;
+    int h = I.title_h;
+    if (w < 1) w = 1;
+    int lh = FONT_XL ? FONT_XL->line_height : h;
+    if (lh < 1) lh = h;
+    int ty = (h - lh) / 2;
+    if (ty < 0) ty = 0;
+    char shown[128] = "";
+    int total = gallery_shot_total();
+    int f = gallery_focus_index();
+    if (total > 0 && f >= 0 && f < total) {
+        const char *nm = gallery_shot_name_at(f);
+        if (nm && nm[0]) snprintf(shown, sizeof(shown), "%s", nm);
+        char *dot = strrchr(shown, '.');
+        if (dot && dot != shown) *dot = '\0';
+    }
+    const char *txt = shown[0] ? shown : tr("截图");
+    int tw = ui_text_width(txt, (int)strlen(txt), FONT_XL, 0);
+    if (tw > w) tw = w;
+    if (tw < 1) tw = 1;
+    int tx = I.title_pad + (w - tw) / 2;
+    if (I.title_label && lv_obj_is_valid(I.title_label) &&
+        lv_obj_get_parent(I.title_label) == I.title_pill) {
+        const char *cur = lv_label_get_text(I.title_label);
+        if (!cur || strcmp(cur, txt) != 0)
+            lv_label_set_text(I.title_label, txt);
+        lv_obj_set_style_text_color(I.title_label, lv_color_hex(k.text), 0);
+        lv_obj_set_style_text_opa(I.title_label, 255, 0);
+        lv_obj_set_pos(I.title_label, tx, ty);
+        lv_obj_set_size(I.title_label, tw, lh);
+    } else {
+        lv_obj_clean(I.title_pill);
+        I.title_label = ii_title_label_create(I.title_pill, txt, k.text, 255,
+                                              tx, ty, tw, lh);
+    }
+    I.title_is_dock = false;
+}
+
+static void ii_gallery_apply_focus(App *app, int focus)
+{
+    if (!app) return;
+    gallery_set_focus_index(focus);
+    IiSkin k;
+    ii_skin(&k, app);
+    int bs = app->config.icon_border;
+    if (bs < 0 || bs > 2) bs = 0;
+    for (int li = 0; li < G_count; li++) {
+        lv_obj_t *tile = G_tiles[li];
+        if (!tile || !lv_obj_is_valid(tile)) continue;
+        int idx = G_start + li;
+        bool sel = gallery_shot_is_selected(idx);
+        ii_apply_tile_focus_style(tile, bs, idx == focus, &k, G_U);
+        if (sel && idx != focus) {
+            int bw = lh_px(3 * G_U);
+            if (bw < 2) bw = 2;
+            lv_obj_set_style_border_width(tile, bw, 0);
+            lv_obj_set_style_border_color(tile, lv_color_hex(k.accent), 0);
+            lv_obj_set_style_border_opa(tile, 255, 0);
+        }
+    }
+    int li = focus - G_start;
+    if (li >= 0 && li < G_count && G_tiles[li] &&
+        lv_obj_is_valid(G_tiles[li]))
+        ui_report_focus_widget(G_tiles[li]);
+    ii_gallery_update_title(app);
+}
+
+static void ii_gallery_tile_clicked(lv_event_t *e)
+{
+    App *app = (App *)lv_event_get_user_data(e);
+    if (!app) return;
+    int idx = (int)(intptr_t)lv_obj_get_user_data(
+        (lv_obj_t *)lv_event_get_target(e));
+    int total = gallery_shot_total();
+    if (idx < 0 || idx >= total) return;
+    int f = gallery_focus_index();
+    if (idx == f) {
+        audio_play(SND_ENTER);
+        gallery_open_at(app, idx);
+        return;
+    }
+    int per = G_per > 0 ? G_per : 1;
+    int old_page = f / per;
+    int new_page = idx / per;
+    gallery_set_focus_index(idx);
+    audio_play(SND_NAV);
+    if (new_page != old_page) app_rebuild(app);
+    else ii_gallery_apply_focus(app, idx);
+}
+
+static lv_obj_t *ii_gallery_make_tile(App *app, lv_obj_t *parent, int idx,
+                                      int x, int y, int w, int h, int radius,
+                                      const IiSkin *k, float U, bool focused)
+{
+    int total = gallery_shot_total();
+    if (idx < 0 || idx >= total) return NULL;
+    bool selected = gallery_shot_is_selected(idx);
+    int border_style = app ? app->config.icon_border : 0;
+    if (border_style < 0 || border_style > 2) border_style = 0;
+    if (border_style == 1) {
+        int rp = focused ? lh_px(5 * U) : lh_px(3 * U);
+        if (rp < 2) rp = 2;
+        lv_obj_t *ring = lh_box(parent, x - rp, y - rp, w + rp * 2,
+                                h + rp * 2, radius + rp, k->accent,
+                                focused ? 255 : (k->light ? 200 : 150));
+        lv_obj_set_style_bg_grad_color(ring, lv_color_hex(k->accent2), 0);
+        lv_obj_set_style_bg_grad_dir(ring, LV_GRAD_DIR_HOR, 0);
+        lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
+    }
+    lv_obj_t *tile = lh_box(parent, x, y, w, h, radius, k->tile_bg,
+                            LV_OPA_COVER);
+    lv_obj_set_style_clip_corner(tile, true, 0);
+    lv_obj_set_style_border_width(tile, 1, 0);
+    lv_obj_set_style_border_color(tile, lv_color_hex(k->border), 0);
+    lv_obj_set_style_border_opa(tile, k->border_opa, 0);
+
+    gallery_ensure_thumb(idx);
+    const char *path = gallery_shot_thumb_at(idx);
+    if (!path || !*path || !file_exists(path))
+        path = gallery_shot_path_at(idx);
+    if (path && *path && file_exists(path)) {
+        char *src = ui_img_src(path);
+        if (src) {
+            lv_obj_t *img = lv_image_create(tile);
+            lv_obj_remove_style_all(img);
+            lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE |
+                                    LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_pos(img, 0, 0);
+            lv_obj_set_size(img, w, h);
+            lv_image_set_src(img, src);
+            lv_image_set_inner_align(img, LV_IMAGE_ALIGN_COVER);
+            free(src);
+        }
+    } else {
+        int isz = w < h ? w : h;
+        int icz = isz * 34 / 100;
+        if (icz < 16) icz = 16;
+        lh_icon(tile, (w - icz) / 2, (h - icz) / 2, icz, ICON_CAMERA,
+                k->text, 150);
+    }
+
+    int pad_txt = lh_px(10 * U);
+    if (pad_txt < 4) pad_txt = 4;
+    int font_h = lv_font_get_line_height(FONT_XS);
+    int lab_h = font_h + lh_px(12 * U);
+    if (lab_h > h) lab_h = h;
+    lv_opa_t scrim_opa = k->light ? 150 : 165;
+    lv_obj_t *scrim = lh_box(tile, 0, h - lab_h, w, lab_h, 0, 0x000000,
+                             scrim_opa);
+    lv_obj_remove_flag(scrim, LV_OBJ_FLAG_CLICKABLE);
+
+    char shown[96];
+    const char *nm = gallery_shot_name_at(idx);
+    snprintf(shown, sizeof(shown), "%s", nm ? nm : "");
+    char *dot = strrchr(shown, '.');
+    if (dot && dot != shown) *dot = '\0';
+    lv_obj_t *name = lh_label(tile, shown, FONT_XS, 0xFFFFFFFF, 255, pad_txt,
+                              h - lab_h, w - pad_txt * 2, lab_h,
+                              LV_TEXT_ALIGN_CENTER);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+
+    if (selected) {
+        int d = w < h ? w : h;
+        d = d * 30 / 100;
+        if (d < 18) d = 18;
+        if (d > 34) d = 34;
+        lv_obj_t *badge = lh_box(tile, w - d - 8, 8, d, d, d / 2, k->accent,
+                                 LV_OPA_COVER);
+        lv_obj_remove_flag(badge, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *mark = lv_label_create(badge);
+        lv_obj_remove_style_all(mark);
+        lv_label_set_text(mark, LV_SYMBOL_OK);
+        lv_obj_set_style_text_font(mark, FONT_XS, 0);
+        lv_obj_set_style_text_color(mark, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_center(mark);
+    }
+
+    ii_apply_tile_focus_style(tile, border_style, focused, k, U);
+    if (selected && !focused) {
+        int bw = lh_px(3 * U);
+        if (bw < 2) bw = 2;
+        lv_obj_set_style_border_width(tile, bw, 0);
+        lv_obj_set_style_border_color(tile, lv_color_hex(k->accent), 0);
+        lv_obj_set_style_border_opa(tile, 255, 0);
+    }
+    lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(tile, ii_gallery_tile_clicked, LV_EVENT_CLICKED, app);
+    lv_obj_set_user_data(tile, (void *)(intptr_t)idx);
+    return tile;
+}
+
+static void ii_build_gallery(App *app)
+{
+    if (!app) return;
+    lv_obj_t *root;
+    int W, H;
+    lh_home_prepare(app, &root, &W, &H);
+    float U = lh_layout_scale(app, H);
+    G_U = U;
+    IiSkin k;
+    ii_skin(&k, app);
+
+    gallery_scan_now();
+    int total = gallery_shot_total();
+    int focus = gallery_focus_index();
+    if (total <= 0) focus = 0;
+    else {
+        if (focus < 0) focus = 0;
+        if (focus >= total) focus = total - 1;
+    }
+    gallery_set_focus_index(focus);
+
+    memset(I.dock_objs, 0, sizeof(I.dock_objs));
+    memset(G_tiles, 0, sizeof(G_tiles));
+    G_count = 0;
+    G_start = 0;
+    G_per = 0;
+    G_cols = 0;
+    G_rows = 0;
+    I.title_pill = NULL;
+    I.title_label = NULL;
+    I.title_w = I.title_h = I.title_pad = 0;
+    I.title_is_dock = false;
+    I.clock = I.date_label = I.batt_label = I.batt_icon = I.batt_fill = NULL;
+    I.batt_fill_maxw = 0;
+    I.last_clock[0] = '\0';
+    I.last_date[0] = '\0';
+    I.last_batt = -999;
+    I.last_charging = -1;
+    I.dots_layer = NULL;
+    I.screen_w = W;
+    {
+        bool keep_dock = (ii_dock_focus_screen == SCREEN_GALLERY);
+        if (keep_dock) ii_dock_focus_screen = -1;
+        I.zone = keep_dock ? II_ZONE_DOCK : II_ZONE_GRID;
+    }
+    I.dock_index = II_DOCK_GALLERY;
+
+    ii_draw_backdrop(root, W, H, U, app, NULL, &k);
+
+    int pad = lh_px(40 * U);
+    if (pad < 12) pad = 12;
+    int top_y = lh_px(26 * U);
+    if (top_y < 8) top_y = 8;
+    int top_h = lh_px(78 * U);
+    if (top_h < 38) top_h = 38;
+    int gap = lh_px(18 * U);
+    if (gap < 6) gap = 6;
+    int avatar_d = top_h;
+    int avatar_x = W - pad - avatar_d;
+
+    char clock_s[16] = "--:--";
+    char date_s[16] = "--/--";
+    time_t now = time(NULL);
+    struct tm tmv;
+    if (localtime_r(&now, &tmv)) {
+        strftime(clock_s, sizeof(clock_s), "%H:%M", &tmv);
+        strftime(date_s, sizeof(date_s), "%m/%d", &tmv);
+    }
+    char batt_s[16] = "--";
+    if (app->sys.battery >= 0 && app->sys.battery <= 100)
+        snprintf(batt_s, sizeof(batt_s), "%d%%", app->sys.battery);
+    int fclk = ui_text_width("88:88", 5, FONT_LG, 0) + lh_px(4 * U);
+    int fdate = ui_text_width("88/88", 5, FONT_MD, 0) + lh_px(4 * U);
+    int fpct = ui_text_width("100%", 4, FONT_MD, 0) + lh_px(4 * U);
+    int c_clock = lh_px(32 * U);
+    if (c_clock < 16) c_clock = 16;
+    int c_bat = lh_px(44 * U);
+    if (c_bat < 20) c_bat = 20;
+    int right_pad = lh_px(18 * U);
+    int sep_w = ui_text_width("|", 1, FONT_MD, 0) + lh_px(18 * U);
+    char r2tok[24];
+    ui_button_hint(app, r2tok, sizeof(r2tok), "{R2}");
+    int badge_h = lh_px(26 * U);
+    if (badge_h < 16) badge_h = 16;
+    int r2_w = ui_text_width(r2tok, (int)strlen(r2tok), FONT_XS, 0) +
+               lh_px(22 * U);
+    if (r2_w < lh_px(34 * U)) r2_w = lh_px(34 * U);
+    int right_w = right_pad * 2 + c_clock + lh_px(8 * U) + fclk + sep_w +
+                  fdate + lh_px(14 * U) + c_bat + lh_px(6 * U) + fpct;
+    if (right_w > W / 3) right_w = W / 3;
+    int right_x = avatar_x - gap - right_w;
+    int left_x = pad;
+    int left_w = lh_px(340 * U);
+    if (left_w > W / 4) left_w = W / 4;
+    if (left_w < lh_px(140 * U)) left_w = lh_px(140 * U);
+    int center_x = left_x + left_w + gap;
+    int center_w = right_x - gap - center_x;
+    int bw_pill = lh_px(2 * U);
+    if (bw_pill < 1) bw_pill = 1;
+
+    /* Top-left pill: screenshot count. */
+    ii_panel(root, left_x, top_y, left_w, top_h, top_h / 2,
+             k.panel, k.panel_opa, k.border, k.border_opa,
+             bw_pill, lh_px(18 * U), k.light ? 45 : 75);
+    int bd = lh_px(46 * U);
+    if (bd < 22) bd = 22;
+    int bx = left_x + lh_px(16 * U);
+    int by = top_y + (top_h - bd) / 2;
+    lv_obj_t *bc = lh_box(root, bx, by, bd, bd, bd / 2, k.accent,
+                          LV_OPA_COVER);
+    lv_obj_set_style_bg_grad_color(bc, lv_color_hex(k.accent2), 0);
+    lv_obj_set_style_bg_grad_dir(bc, LV_GRAD_DIR_VER, 0);
+    lv_obj_remove_flag(bc, LV_OBJ_FLAG_CLICKABLE);
+    int bisz = bd * 56 / 100;
+    lh_icon(bc, (bd - bisz) / 2, (bd - bisz) / 2, bisz, ICON_CAMERA,
+            0xFFFFFFFF, 255);
+    int tx = bx + bd + lh_px(12 * U);
+    int tw = left_x + left_w - tx - lh_px(16 * U);
+    if (tw < lh_px(40 * U)) tw = lh_px(40 * U);
+    int lh_md = lv_font_get_line_height(FONT_MD);
+    int lh_xs = lv_font_get_line_height(FONT_XS);
+    int text_y = top_y + (top_h - lh_md - lh_xs - lh_px(10 * U)) / 2;
+    lh_label(root, "截图", FONT_MD, k.text, 255, tx, text_y, tw, lh_md,
+             LV_TEXT_ALIGN_LEFT);
+    char cntbuf[96];
+    snprintf(cntbuf, sizeof(cntbuf), "%d %s", total, tr("张截图"));
+    lh_label(root, cntbuf, FONT_XS, k.muted, 225, tx,
+             text_y + lh_md + lh_px(10 * U), tw, lh_xs, LV_TEXT_ALIGN_LEFT);
+
+    if (center_w > lh_px(120 * U)) {
+        lv_obj_t *tp = ii_panel(root, center_x, top_y, center_w, top_h,
+                                top_h / 2, k.panel, k.panel_opa, k.border,
+                                k.border_opa, bw_pill, lh_px(24 * U),
+                                k.light ? 55 : 85);
+        I.title_pill = tp;
+        I.title_w = center_w;
+        I.title_h = top_h;
+        I.title_pad = lh_px(28 * U);
+    }
+    ii_panel(root, right_x, top_y, right_w, top_h, top_h / 2, k.panel,
+             k.panel_opa, k.border, k.border_opa, bw_pill, lh_px(18 * U),
+             k.light ? 45 : 75);
+    int cy = top_y + top_h / 2;
+    int cx = right_x + right_pad;
+    lh_icon(root, cx, cy - c_clock / 2, c_clock, ICON_CLOCK, k.text, 245);
+    cx += c_clock + lh_px(8 * U);
+    I.clock = lh_label(root, clock_s, FONT_LG, k.text, 255, cx, top_y, fclk,
+                       top_h, LV_TEXT_ALIGN_LEFT);
+    cx += fclk + lh_px(6 * U);
+    int sepw = ui_text_width("|", 1, FONT_MD, 0);
+    lh_label(root, "|", FONT_MD, k.muted, 150, cx, top_y, sepw + 2, top_h,
+             LV_TEXT_ALIGN_CENTER);
+    cx += sepw + lh_px(16 * U);
+    I.date_label = lh_label(root, date_s, FONT_MD, k.text, 225, cx, top_y,
+                            fdate, top_h, LV_TEXT_ALIGN_LEFT);
+    cx += fdate + lh_px(14 * U);
+    int bsz = c_bat;
+    int byy = cy - bsz / 2;
+    lv_obj_t *bw = lh_box(root, cx, byy, bsz, bsz, 0, 0, LV_OPA_TRANSP);
+    lv_obj_remove_flag(bw, LV_OBJ_FLAG_CLICKABLE);
+    I.batt_icon = lh_icon(bw, 0, 0, bsz, ICON_BATTERY, k.text, 245);
+    int fx = lh_px((float)bsz * 4.8f / 24.0f);
+    int fy = lh_px((float)bsz * 10.4f / 24.0f);
+    int fmax = lh_px((float)bsz * 11.2f / 24.0f);
+    int fh = lh_px((float)bsz * 4.2f / 24.0f);
+    if (fmax < 4) fmax = 4;
+    if (fh < 2) fh = 2;
+    I.batt_fill_maxw = fmax;
+    I.batt_fill = lh_box(bw, fx, fy, fmax, fh, fh / 3, k.text, 255);
+    cx += bsz + lh_px(6 * U);
+    I.batt_label = lh_label(root, batt_s, FONT_MD, k.text, 235, cx, top_y,
+                            fpct, top_h, LV_TEXT_ALIGN_LEFT);
+    ii_badge(root, right_x + lh_px(8 * U), top_y - badge_h / 2,
+             r2_w, badge_h, U, r2tok);
+    lh_avatar_badge(app, root, avatar_x, top_y, avatar_d, k.accent,
+                    k.accent2);
+
+    /* Panel + dock + pagination geometry (matches Game/App Library). */
+    int dock_h = lh_px(102 * U);
+    if (dock_h < 54) dock_h = 54;
+    int bottom_m = lh_px(24 * U);
+    if (bottom_m < 8) bottom_m = 8;
+    int dock_y = H - bottom_m - dock_h;
+    int dots_h = lh_px(18 * U);
+    if (dots_h < 10) dots_h = 10;
+    int dots_y = dock_y - lh_px(16 * U) - dots_h;
+    int panel_x = pad;
+    int panel_y = top_y + top_h + lh_px(16 * U);
+    int panel_w = W - pad * 2;
+    int panel_bottom = dots_y - lh_px(10 * U);
+    int panel_h = panel_bottom - panel_y;
+    if (panel_h < lh_px(140 * U)) panel_h = lh_px(140 * U);
+    ii_panel(root, panel_x, panel_y, panel_w, panel_h, lh_px(44 * U),
+             k.panel, k.panel_opa - 24, k.border, k.border_opa,
+             lh_px(2 * U) > 1 ? lh_px(2 * U) : 1, lh_px(34 * U),
+             k.light ? 45 : 95);
+
+    int gp = lh_px(26 * U);
+    if (gp < 8) gp = 8;
+    int inner_x = panel_x + gp;
+    int inner_y = panel_y + gp;
+    int inner_w = panel_w - gp * 2;
+    int inner_h = panel_h - gp * 2;
+    int cols = 5;
+    if (inner_w < lh_px(760 * U)) cols = 4;
+    if (inner_w < lh_px(540 * U)) cols = 3;
+    if (cols < 2) cols = 2;
+    int tgap = lh_px(18 * U);
+    if (tgap < 4) tgap = 4;
+    int tile_w = 0, tile_h = 0, rows = 1;
+    for (int tries = 0; tries < 4; tries++) {
+        tile_w = (inner_w - tgap * (cols - 1)) / cols;
+        if (tile_w < 20) tile_w = 20;
+        tile_h = tile_w * 9 / 16;
+        if (tile_h < 20) tile_h = 20;
+        rows = (inner_h + tgap) / (tile_h + tgap);
+        if (rows < 1) rows = 1;
+        if (rows > 3) rows = 3;
+        if (rows >= 2 || cols <= 2) break;
+        cols--;
+    }
+    int per = cols * rows;
+    if (per < 1) per = 1;
+    G_cols = cols;
+    G_rows = rows;
+    G_per = per;
+    int gh = rows * tile_h + (rows - 1) * tgap;
+    int gy0 = inner_y + (inner_h - gh) / 2;
+    if (gy0 < inner_y) gy0 = inner_y;
+    int radius = (int)((float)tile_w * 0.12f);
+    if (radius < 6) radius = 6;
+
+    int pages = total > 0 ? (total + per - 1) / per : 1;
+    int page = focus / per;
+    if (page < 0) page = 0;
+    if (page >= pages) page = pages - 1;
+    G_start = page * per;
+    G_count = total - G_start;
+    if (G_count > per) G_count = per;
+    if (G_count < 0) G_count = 0;
+
+    if (total <= 0) {
+        int empty_lh = lv_font_get_line_height(FONT_XL);
+        int sub_lh = lv_font_get_line_height(FONT_MD);
+        int empty_gap = lh_px(16 * U);
+        int empty_y = panel_y + (panel_h - empty_lh - empty_gap - sub_lh) / 2;
+        lh_label(root, "还没有截图", FONT_XL, k.muted, 230,
+                 panel_x, empty_y, panel_w, empty_lh, LV_TEXT_ALIGN_CENTER);
+        lh_label(root, "按手柄截图键拍一张，截取的画面会出现在这里", FONT_MD,
+                 k.muted, 190, panel_x + lh_px(40 * U),
+                 empty_y + empty_lh + empty_gap,
+                 panel_w - lh_px(80 * U), sub_lh, LV_TEXT_ALIGN_CENTER);
+    } else {
+        for (int li = 0; li < G_count; li++) {
+            int idx = G_start + li;
+            int r = li / cols, c = li % cols;
+            int x = inner_x + c * (tile_w + tgap);
+            int y = gy0 + r * (tile_h + tgap);
+            G_tiles[li] = ii_gallery_make_tile(app, root, idx, x, y,
+                                               tile_w, tile_h, radius, &k,
+                                               U, idx == focus);
+        }
+    }
+
+    /* Page indicator dots. */
+    I.page_dots_y = dots_y;
+    I.page_dots_h = dots_h;
+    I.tile_U = U;
+    {
+        lv_obj_t *dl = lv_obj_create(root);
+        lv_obj_remove_style_all(dl);
+        lv_obj_set_pos(dl, 0, dots_y);
+        lv_obj_set_size(dl, W, dots_h);
+        lv_obj_add_flag(dl, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+        lv_obj_set_style_bg_opa(dl, LV_OPA_TRANSP, 0);
+        lv_obj_remove_flag(dl, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(dl, LV_OBJ_FLAG_CLICKABLE);
+        I.dots_layer = dl;
+        ii_draw_dots(app, &k, page, pages);
+    }
+
+    /* Hints. */
+    int hint_w = lh_px(250 * U);
+    int hint_h = lh_px(88 * U);
+    if (hint_h > dock_h) hint_h = dock_h;
+    int hint_y = dock_y + (dock_h - hint_h) / 2;
+    int dock_item = lh_px(64 * U);
+    if (dock_item < 30) dock_item = 30;
+    int dock_gap = lh_px(18 * U);
+    if (dock_gap < 6) dock_gap = 6;
+    int dock_pad = lh_px(28 * U);
+    if (dock_pad < 10) dock_pad = 10;
+    int dock_total = II_DOCK_COUNT * dock_item +
+                     (II_DOCK_COUNT - 1) * dock_gap;
+    int dock_w = dock_total + dock_pad * 2;
+    if (dock_w > W - pad * 2) {
+        dock_w = W - pad * 2;
+        dock_item = (dock_w - dock_pad * 2 -
+                     (II_DOCK_COUNT - 1) * dock_gap) / II_DOCK_COUNT;
+        if (dock_item < 18) dock_item = 18;
+        dock_total = II_DOCK_COUNT * dock_item +
+                     (II_DOCK_COUNT - 1) * dock_gap;
+        dock_w = dock_total + dock_pad * 2;
+    }
+    int dock_x = (W - dock_w) / 2;
+    bool show_hints = (dock_x - pad >= hint_w + lh_px(16 * U)) &&
+                      (W - pad - hint_w >= dock_x + dock_w + lh_px(16 * U));
+    if (show_hints) {
+        int sel = gallery_selected_total();
+        const char *yzh = sel <= 0 ? "多选"
+                          : (sel < total ? "全选" : "取消");
+        const char *toks[2] = {"{Y}", "{X}"};
+        const char *zh[2] = {yzh, "删除"};
+        const char *rtoks[2] = {"{A}", "{START}"};
+        const char *rzh[2] = {"预览", "菜单"};
+        lv_obj_t *hl = ii_panel(root, pad, hint_y, hint_w, hint_h,
+                                lh_px(24 * U), k.panel, k.panel_opa - 20,
+                                k.border, k.border_opa, bw_pill,
+                                lh_px(14 * U), k.light ? 35 : 65);
+        lv_obj_t *hr = ii_panel(root, W - pad - hint_w, hint_y, hint_w,
+                                hint_h, lh_px(24 * U), k.panel,
+                                k.panel_opa - 20, k.border, k.border_opa,
+                                bw_pill, lh_px(14 * U), k.light ? 35 : 65);
+        int line_h = lv_font_get_line_height(FONT_SM);
+        int lines_h = line_h * 2 + lh_px(4 * U);
+        int ly = (hint_h - lines_h) / 2;
+        int lpad = lh_px(24 * U);
+        for (int i = 0; i < 2; i++) {
+            char b1[160], b2[160];
+            ii_make_hint(app, b1, sizeof(b1), toks[i], zh[i]);
+            ii_make_hint(app, b2, sizeof(b2), rtoks[i], rzh[i]);
+            lh_label(hl, b1, FONT_SM, k.text, 240, lpad,
+                     ly + i * (line_h + lh_px(4 * U)), hint_w - lpad * 2,
+                     line_h, LV_TEXT_ALIGN_LEFT);
+            lh_label(hr, b2, FONT_SM, k.text, 240, lpad,
+                     ly + i * (line_h + lh_px(4 * U)), hint_w - lpad * 2,
+                     line_h, LV_TEXT_ALIGN_LEFT);
+        }
+    }
+
+    ii_panel(root, dock_x, dock_y, dock_w, dock_h, dock_h / 2, k.panel,
+             k.panel_opa, k.border, k.border_opa, bw_pill, lh_px(30 * U),
+             k.light ? 55 : 105);
+    int di_x = dock_x + (dock_w - dock_total) / 2;
+    int di_y = dock_y + (dock_h - dock_item) / 2;
+    int isz = dock_item * 76 / 100;
+    if (isz < 14) isz = 14;
+    for (int i = 0; i < II_DOCK_COUNT; i++) {
+        int x = di_x + i * (dock_item + dock_gap);
+        lv_obj_t *item = lh_box(root, x, di_y, dock_item, dock_item,
+                                lh_px(18 * U), k.accent, LV_OPA_TRANSP);
+        lv_obj_add_flag(item, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(item, ii_apps_dock_clicked, LV_EVENT_CLICKED, app);
+        lv_obj_set_user_data(item, (void *)(intptr_t)i);
+        I.dock_objs[i] = item;
+        uint32_t icon_col = k.light ? II_DOCK_COLORS_LIGHT[i]
+                                    : II_DOCK_COLORS[i];
+        lh_icon(item, (dock_item - isz) / 2, (dock_item - isz) / 2, isz,
+                II_DOCK_ICONS[i], icon_col, 255);
+    }
+
+    if (I.zone == II_ZONE_DOCK && I.dock_index >= 0 &&
+        I.dock_index < II_DOCK_COUNT && I.dock_objs[I.dock_index] &&
+        lv_obj_is_valid(I.dock_objs[I.dock_index])) {
+        ui_report_focus_widget(I.dock_objs[I.dock_index]);
+    } else if (G_count > 0) {
+        int li = focus - G_start;
+        if (li >= 0 && li < G_count && G_tiles[li] &&
+            lv_obj_is_valid(G_tiles[li]))
+            ui_report_focus_widget(G_tiles[li]);
+    }
+    ii_gallery_update_title(app);
+    ii_update_status(app);
+    gallery_build_overlays(app);
+}
+
+static bool ii_gallery_input(App *app, InputAction action)
+{
+    if (!app || action == IN_NONE) return false;
+    if (gallery_overlay_input(app, action)) return true;
+    int total = gallery_shot_total();
+    int f = gallery_focus_index();
+    if (total <= 0) f = 0;
+    else {
+        if (f < 0) f = 0;
+        if (f >= total) f = total - 1;
+    }
+    if (I.zone == II_ZONE_DOCK) {
+        if (action == IN_LEFT || action == IN_RIGHT) {
+            int dir = action == IN_LEFT ? -1 : 1;
+            I.dock_index = (I.dock_index + dir + II_DOCK_COUNT) % II_DOCK_COUNT;
+            audio_play(SND_NAV);
+            if (I.dock_objs[I.dock_index] &&
+                lv_obj_is_valid(I.dock_objs[I.dock_index]))
+                ui_report_focus_widget(I.dock_objs[I.dock_index]);
+            return true;
+        }
+        if (action == IN_UP) {
+            I.zone = II_ZONE_GRID;
+            audio_play(SND_NAV);
+            ii_gallery_apply_focus(app, f);
+            return true;
+        }
+        if (action == IN_CONFIRM || action == IN_A) {
+            int idx = I.dock_index;
+            ii_activate_dock(app, idx);
+            return true;
+        }
+        if (action == IN_CANCEL || action == IN_B || action == IN_PAD_BACK) {
+            I.zone = II_ZONE_GRID;
+            audio_play(SND_BACK);
+            ii_gallery_apply_focus(app, f);
+            return true;
+        }
+        if (action == IN_Y || action == IN_START) {
+            app_open_tool_menu(app);
+            return true;
+        }
+        return true;
+    }
+    if (total <= 0) {
+        if (action == IN_DOWN) {
+            I.zone = II_ZONE_DOCK;
+            audio_play(SND_NAV);
+            if (I.dock_objs[I.dock_index] &&
+                lv_obj_is_valid(I.dock_objs[I.dock_index]))
+                ui_report_focus_widget(I.dock_objs[I.dock_index]);
+            return true;
+        }
+        if (action == IN_START) {
+            app_open_tool_menu(app);
+            return true;
+        }
+        if (action == IN_CANCEL || action == IN_B || action == IN_PAD_BACK) {
+            audio_play(SND_BACK);
+            app_goto_screen(app, SCREEN_HOME);
+            return true;
+        }
+        return true;
+    }
+    if (action == IN_LEFT || action == IN_RIGHT || action == IN_UP ||
+        action == IN_DOWN) {
+        int cols = G_cols > 0 ? G_cols : 5;
+        int per = G_per > 0 ? G_per : 15;
+        int next = f;
+        if (action == IN_LEFT) {
+            if (f % cols > 0) next = f - 1;
+        } else if (action == IN_RIGHT) {
+            if (f % cols < cols - 1 && f + 1 < total) next = f + 1;
+        } else if (action == IN_UP) {
+            if (f - cols >= 0) next = f - cols;
+        } else if (action == IN_DOWN) {
+            if (f + cols < total) next = f + cols;
+            else {
+                I.zone = II_ZONE_DOCK;
+                audio_play(SND_NAV);
+                if (I.dock_objs[I.dock_index] &&
+                    lv_obj_is_valid(I.dock_objs[I.dock_index]))
+                    ui_report_focus_widget(I.dock_objs[I.dock_index]);
+                return true;
+            }
+        }
+        if (next != f && next >= 0 && next < total) {
+            int old_page = f / per;
+            int new_page = next / per;
+            gallery_set_focus_index(next);
+            audio_play(SND_NAV);
+            if (new_page != old_page) app_rebuild(app);
+            else ii_gallery_apply_focus(app, next);
+        }
+        return true;
+    }
+    if (action == IN_CONFIRM || action == IN_A) {
+        audio_play(SND_ENTER);
+        gallery_open_at(app, f);
+        return true;
+    }
+    if (action == IN_X) {
+        gallery_request_delete(app);
+        return true;
+    }
+    if (action == IN_Y) {
+        gallery_select_cycle_y(app);
+        return true;
+    }
+    if (action == IN_START) {
+        app_open_tool_menu(app);
+        return true;
+    }
+    if (action == IN_LB || action == IN_RB) return true;
+    if (action == IN_CANCEL || action == IN_B || action == IN_PAD_BACK) {
+        if (gallery_selected_total() > 0) {
+            gallery_clear_selection();
+            audio_play(SND_BACK);
+            app_rebuild(app);
+            return true;
+        }
+        audio_play(SND_BACK);
+        app_goto_screen(app, SCREEN_HOME);
+        return true;
+    }
+    return true;
+}
+
 static void ii_build(App *app, lv_obj_t *root_unused)
 {
     (void)root_unused;
@@ -4105,6 +7269,15 @@ static void ii_build(App *app, lv_obj_t *root_unused)
     ii_skin(&k, app);
 
     memset(I.dock_objs, 0, sizeof(I.dock_objs));
+    {
+        bool keep_dock = (ii_dock_focus_screen == app->screen &&
+                          (app->screen == SCREEN_GAMES ||
+                           app->screen == SCREEN_FAVORITES));
+        if (keep_dock) ii_dock_focus_screen = -1;
+        I.zone = keep_dock ? II_ZONE_DOCK : II_ZONE_GRID;
+    }
+    if (app->screen == SCREEN_FAVORITES) I.dock_index = II_DOCK_FAVORITES;
+    else if (app->screen == SCREEN_GAMES) I.dock_index = II_DOCK_GAMES;
     ii_collect_invalidate();
     if (I.drag_animating || I.drag_tracking || I.drag_locked || I.gpu_drag)
         lv_anim_delete(&I, ii_drag_anim_exec);
@@ -4245,8 +7418,10 @@ static void ii_build(App *app, lv_obj_t *root_unused)
     lv_obj_t *lp = ii_panel(root, left_x, top_y, left_w, top_h, top_h / 2,
                             k.panel, k.panel_opa, k.border, k.border_opa,
                             bw_pill, lh_px(18 * U), k.light ? 45 : 75);
-    lv_obj_add_flag(lp, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(lp, ii_platform_clicked, LV_EVENT_CLICKED, app);
+    if (app->screen != SCREEN_FAVORITES) {
+        lv_obj_add_flag(lp, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(lp, ii_platform_clicked, LV_EVENT_CLICKED, app);
+    }
     int bd = lh_px(46 * U);
     if (bd < 22) bd = 22;
     int bx = left_x + lh_px(16 * U);
@@ -4257,24 +7432,27 @@ static void ii_build(App *app, lv_obj_t *root_unused)
     lv_obj_set_style_bg_grad_dir(bc, LV_GRAD_DIR_VER, 0);
     lv_obj_remove_flag(bc, LV_OBJ_FLAG_CLICKABLE);
     int bisz = bd * 56 / 100;
-    lh_icon(bc, (bd - bisz) / 2, (bd - bisz) / 2, bisz, ICON_HOME,
+    lh_icon(bc, (bd - bisz) / 2, (bd - bisz) / 2, bisz,
+            app->screen == SCREEN_FAVORITES ? ICON_HEART : ICON_HOME,
             0xFFFFFFFF, 255);
     int tx = bx + bd + lh_px(12 * U);
     int tw = left_x + left_w - tx - lh_px(16 * U);
     if (tw < lh_px(40 * U)) tw = lh_px(40 * U);
     int lh_md = lv_font_get_line_height(FONT_MD);
     int lh_xs = lv_font_get_line_height(FONT_XS);
-    int text_y = top_y + (top_h - lh_md - lh_xs - lh_px(4 * U)) / 2;
+    int text_y = top_y + (top_h - lh_md - lh_xs - lh_px(10 * U)) / 2;
     lh_label(root, ii_platform_label(app), FONT_MD, k.text, 255, tx, text_y,
              tw, lh_md, LV_TEXT_ALIGN_LEFT);
     char cntbuf[96];
     snprintf(cntbuf, sizeof(cntbuf), "%d %s", total, tr("个游戏"));
     lh_label(root, cntbuf, FONT_XS, k.muted, 225, tx,
-             text_y + lh_md + lh_px(4 * U), tw, lh_xs, LV_TEXT_ALIGN_LEFT);
-    ii_badge(root, left_x - lh_px(10 * U), top_y - badge_h / 2,
-             lb_w, badge_h, U, lbtok);
-    ii_badge(root, left_x + left_w - rb_w + lh_px(10 * U),
-             top_y - badge_h / 2, rb_w, badge_h, U, rbtok);
+             text_y + lh_md + lh_px(10 * U), tw, lh_xs, LV_TEXT_ALIGN_LEFT);
+    if (app->screen != SCREEN_FAVORITES) {
+        ii_badge(root, left_x - lh_px(10 * U), top_y - badge_h / 2,
+                 lb_w, badge_h, U, lbtok);
+        ii_badge(root, left_x + left_w - rb_w + lh_px(10 * U),
+                 top_y - badge_h / 2, rb_w, badge_h, U, rbtok);
+    }
 
     /* ── Centre glass pill: focused game title ─────────────────────── */
     if (center_w > lh_px(120 * U)) {
@@ -4330,51 +7508,8 @@ static void ii_build(App *app, lv_obj_t *root_unused)
     ii_badge(root, right_x + lh_px(8 * U), top_y - badge_h / 2,
              r2_w, badge_h, U, r2tok);
     /* ── User avatar badge (same look as the lock-screen avatar) ───── */
-    lv_obj_t *ring = lh_box(root, avatar_x, top_y, avatar_d, avatar_d,
-                            avatar_d / 2, k.accent, LV_OPA_COVER);
-    lv_obj_set_style_bg_grad_color(ring, lv_color_hex(k.accent2), 0);
-    lv_obj_set_style_bg_grad_dir(ring, LV_GRAD_DIR_VER, 0);
-    int av_bw = lh_px(3 * U);
-    if (av_bw < 2) av_bw = 2;
-    lv_obj_set_style_border_width(ring, av_bw, 0);
-    lv_obj_set_style_border_color(ring, lv_color_hex(0xFFFFFFFF), 0);
-    lv_obj_set_style_border_opa(ring, k.light ? 235 : 120, 0);
-    lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
-    int inset = lh_px(4 * U);
-    if (inset < 2) inset = 2;
-    int inner_d = avatar_d - inset * 2;
-    lv_obj_t *inner = lh_box(root, avatar_x + inset, top_y + inset, inner_d,
-                             inner_d, inner_d / 2, k.accent, LV_OPA_COVER);
-    lv_obj_set_style_bg_grad_color(inner, lv_color_hex(k.accent2), 0);
-    lv_obj_set_style_bg_grad_dir(inner, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_clip_corner(inner, true, 0);
-    lv_obj_remove_flag(inner, LV_OBJ_FLAG_CLICKABLE);
-    if (app->avatar_path[0] && file_exists(app->avatar_path)) {
-        char *src = ui_img_src(app->avatar_path);
-        if (src) {
-            lv_obj_t *img = lv_image_create(inner);
-            lv_obj_remove_style_all(img);
-            lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_set_pos(img, 0, 0);
-            lv_obj_set_size(img, inner_d, inner_d);
-            lv_image_set_src(img, src);
-            lv_image_set_inner_align(img, LV_IMAGE_ALIGN_COVER);
-            free(src);
-        }
-    } else {
-        int head_d = (int)(inner_d * 0.30f);
-        if (head_d < 4) head_d = 4;
-        lv_obj_t *head = lh_box(inner, (inner_d - head_d) / 2,
-                                (int)(inner_d * 0.17f), head_d, head_d,
-                                LV_RADIUS_CIRCLE, 0xFFFFFF, 242);
-        lv_obj_remove_flag(head, LV_OBJ_FLAG_CLICKABLE);
-        int torso_w = (int)(inner_d * 0.60f);
-        int torso_h = (int)(inner_d * 0.40f);
-        lv_obj_t *torso = lh_box(inner, (inner_d - torso_w) / 2,
-                                 (int)(inner_d * 0.53f), torso_w, torso_h,
-                                 (int)(inner_d * 0.17f), 0xFFFFFF, 242);
-        lv_obj_remove_flag(torso, LV_OBJ_FLAG_CLICKABLE);
-    }
+    lh_avatar_badge(app, root, avatar_x, top_y, avatar_d, k.accent,
+                    k.accent2);
 
     /* ── Bottom dock / hint geometry ───────────────────────────────── */
     int dock_h = lh_px(102 * U);
@@ -4763,6 +7898,9 @@ static bool ii_switch_focus_zone(App *app, int zone)
 static bool ii_input(App *app, InputAction action)
 {
     if (!app || action == IN_NONE) return false;
+    if (app->screen == SCREEN_HOME) return ii_home_input(app, action);
+    if (app->screen == SCREEN_APPS) return ii_apps_input(app, action);
+    if (app->screen == SCREEN_GALLERY) return ii_gallery_input(app, action);
     if (I.drag_animating || I.drag_tracking || I.drag_locked) return true;
 
     if (action == IN_PAGE_PREV || action == IN_PAGE_NEXT) {
@@ -4801,6 +7939,7 @@ static bool ii_input(App *app, InputAction action)
     }
 
     if (action == IN_LB || action == IN_RB) {
+        if (app->screen == SCREEN_FAVORITES) return true;
         ii_cycle_platform(app, action == IN_LB ? -1 : 1);
         return true;
     }
@@ -4878,6 +8017,15 @@ static bool ii_input(App *app, InputAction action)
             game_list_free(&list);
             app->modal = MODAL_HELP;
             ui_build_modal(app);
+            return true;
+        }
+        if (action == IN_CANCEL || action == IN_B || action == IN_PAD_BACK) {
+            game_list_free(&list);
+            if (app->screen == SCREEN_GAMES ||
+                app->screen == SCREEN_FAVORITES) {
+                audio_play(SND_BACK);
+                app_goto_screen(app, SCREEN_HOME);
+            }
             return true;
         }
         game_list_free(&list);
@@ -4960,6 +8108,9 @@ static bool ii_input(App *app, InputAction action)
     }
     if (action == IN_CANCEL || action == IN_B || action == IN_PAD_BACK) {
         game_list_free(&list);
+        if (app->screen == SCREEN_GAMES || app->screen == SCREEN_FAVORITES) {
+            app_goto_screen(app, SCREEN_HOME);
+        }
         return true;
     }
     game_list_free(&list);
@@ -4971,6 +8122,36 @@ static void ii_clamp(App *app)
     if (!app) return;
     if (I.zone != II_ZONE_GRID && I.zone != II_ZONE_DOCK)
         I.zone = II_ZONE_GRID;
+    if (I.dock_index < 0) I.dock_index = 0;
+    if (I.dock_index >= II_DOCK_COUNT) I.dock_index = II_DOCK_COUNT - 1;
+    if (app->screen == SCREEN_HOME) {
+        if (H_pick_count <= 0) H_selected = 0;
+        else {
+            if (H_selected < 0) H_selected = 0;
+            if (H_selected >= H_pick_count) H_selected = H_pick_count - 1;
+        }
+        return;
+    }
+    if (app->screen == SCREEN_APPS) {
+        app_filter_apps(app);
+        if (app->app_focus < 0) app->app_focus = 0;
+        if (app->app_filter_count > 0 &&
+            app->app_focus >= app->app_filter_count)
+            app->app_focus = app->app_filter_count - 1;
+        if (app->app_focus < 0) app->app_focus = 0;
+        return;
+    }
+    if (app->screen == SCREEN_GALLERY) {
+        int total = gallery_shot_total();
+        int f = gallery_focus_index();
+        if (total <= 0) f = 0;
+        else {
+            if (f < 0) f = 0;
+            if (f >= total) f = total - 1;
+        }
+        gallery_set_focus_index(f);
+        return;
+    }
     if (I.dock_index < 0) I.dock_index = 0;
     if (I.dock_index >= II_DOCK_COUNT) I.dock_index = II_DOCK_COUNT - 1;
     if (I.mode == II_MODE_PLATFORM && I.platform_id[0]) {
@@ -4999,6 +8180,13 @@ static void ii_clamp(App *app)
 
 static Game *ii_focused(App *app)
 {
+    if (app && (app->screen == SCREEN_APPS ||
+                app->screen == SCREEN_GALLERY)) return NULL;
+    if (app && app->screen == SCREEN_HOME) {
+        if (H_selected < 0 || H_selected >= H_pick_count) return NULL;
+        if (H_pick[H_selected].is_app) return NULL;
+        return library_find_game(&app->library, H_pick[H_selected].id);
+    }
     GameList list;
     ii_collect(app, &list);
     Game *hero = ii_recent_game(&list);
@@ -5013,7 +8201,8 @@ static void ii_resume(App *app)
 {
     ii_collect_invalidate();
     ii_update_status(app);
-    if (app && app->screen == SCREEN_HOME && I.grid_override) {
+    if (app && (app->screen == SCREEN_GAMES ||
+                app->screen == SCREEN_FAVORITES) && I.grid_override) {
         if (!I.snap_bg_ok || !I.cur_layout.valid) {
             I.grid_override = false;
             present_page_slide_clear();
@@ -5034,7 +8223,8 @@ static void ii_resume(App *app)
 static void ii_update(App *app)
 {
     ii_update_status(app);
-    if (app && app->screen == SCREEN_HOME) {
+    if (app && (app->screen == SCREEN_GAMES ||
+                app->screen == SCREEN_FAVORITES)) {
         ii_slide_cache_tick(app);
         ii_drag_update(app);
     }
@@ -5042,6 +8232,12 @@ static void ii_update(App *app)
 static void ii_destroy(App *app)
 {
     (void)app;
+    H_xmenu_open = false;
+    H_xmenu_layer = NULL;
+    H_xmenu_rows[0] = H_xmenu_rows[1] = NULL;
+    H_xmenu_labels[0] = H_xmenu_labels[1] = NULL;
+    H_move_active = false;
+    H_move_slot = -1;
     ii_collect_invalidate();
     lh_cover_set_prefetch_paused(true);
     if (I.gpu_drag || I.drag_animating || I.drag_locked)
@@ -5074,598 +8270,64 @@ static void ii_destroy(App *app)
     I.drag_offset = 0;
 }
 
-enum { DK_FILTER_ALL = 0, DK_FILTER_FAV, DK_FILTER_MULTI };
-enum { DK_SORT_NAME = 0, DK_SORT_RECENT, DK_SORT_MOST };
-
-static const char *const DK_FILTER_LABELS[3] = {"全部", "收藏", "多人"};
-static const char *const DK_SORT_LABELS[3] = {"名称", "最近游玩", "最多游玩"};
-
-typedef struct {
-    char id[128];
-    char name[256];
-    char short_name[64];
-    bool is_platform;
-} DkCollection;
-
-typedef struct {
-    int collection;
-    int selected;
-    int filter_mode;
-    int sort_mode;
-    bool panel_open;
-    int cols;
-} DkState;
-
-static DkState K = {
-    .collection = 0,
-    .selected = 0,
-    .filter_mode = DK_FILTER_ALL,
-    .sort_mode = DK_SORT_RECENT,
-    .panel_open = false,
-    .cols = 5,
-};
-
-static int dk_build_collections(App *app, DkCollection *out, int max)
-{
-    int n = 0;
-    if (!app || !out || max <= 0) return 0;
-    snprintf(out[n].id, sizeof(out[n].id), "__all__");
-    snprintf(out[n].name, sizeof(out[n].name), "%s", tr("全部游戏"));
-    snprintf(out[n].short_name, sizeof(out[n].short_name), "%s", tr("全部"));
-    out[n].is_platform = false;
-    n++;
-    for (int i = 0; i < app->library.platform_count && n < max; i++) {
-        const Platform *p = &app->library.platforms[i];
-        if (!p->id || !p->id[0]) continue;
-        bool has = false;
-        for (int j = 0; j < app->library.game_count; j++) {
-            const Game *g = &app->library.games[j];
-            if (!g->hidden && g->platform_id &&
-                strcmp(g->platform_id, p->id) == 0) { has = true; break; }
-        }
-        if (!has) continue;
-        snprintf(out[n].id, sizeof(out[n].id), "%s", p->id);
-        snprintf(out[n].name, sizeof(out[n].name), "%s",
-                 p->name && p->name[0] ? p->name : p->id);
-        snprintf(out[n].short_name, sizeof(out[n].short_name), "%s",
-                 p->short_name && p->short_name[0] ? p->short_name
-                 : (p->name && p->name[0] ? p->name : p->id));
-        out[n].is_platform = true;
-        n++;
-    }
-    bool any_fav = false;
-    for (int j = 0; j < app->library.game_count; j++) {
-        if (!app->library.games[j].hidden && app->library.games[j].favorite) {
-            any_fav = true;
-            break;
-        }
-    }
-    if (any_fav && n < max) {
-        snprintf(out[n].id, sizeof(out[n].id), "__favorites__");
-        snprintf(out[n].name, sizeof(out[n].name), "%s", tr("收藏夹"));
-        snprintf(out[n].short_name, sizeof(out[n].short_name), "%s", tr("收藏"));
-        out[n].is_platform = false;
-        n++;
-    }
-    return n;
-}
-
-static void dk_collect(App *app, GameList *out)
-{
-    memset(out, 0, sizeof(*out));
-    if (!app) return;
-    DkCollection cols[128];
-    int cn = dk_build_collections(app, cols, 128);
-    if (cn <= 0) return;
-    if (K.collection < 0) K.collection = 0;
-    if (K.collection >= cn) K.collection = cn - 1;
-    const char *cid = cols[K.collection].id;
-    const char *qid = "all";
-    if (strcmp(cid, "__favorites__") == 0) qid = "favorites";
-    else if (strcmp(cid, "__all__") == 0) qid = "all";
-    else qid = cid;
-    SortMode sort = SORT_NAME;
-    if (K.sort_mode == DK_SORT_RECENT) sort = SORT_RECENT;
-    else if (K.sort_mode == DK_SORT_MOST) sort = SORT_MOST_PLAYED;
-    FilterMode filter = FILTER_ALL;
-    if (K.filter_mode == DK_FILTER_FAV) filter = FILTER_FAVORITES;
-    else if (K.filter_mode == DK_FILTER_MULTI) filter = FILTER_MULTIPLAYER;
-    *out = library_query(&app->library, qid, sort, filter, NULL);
-    /* Same home ordering on every collection: pinned first, then recent. */
-    game_list_fixed_first(out);
-}
-
-static void dk_open_search(App *app)
-{
-    app->modal = MODAL_SEARCH;
-    app->search_buf[0] = '\0';
-    app->search_focus = 0;
-    ui_set_input_active(true);
-    ui_build_modal(app);
-}
-
-static void dk_tile_clicked(lv_event_t *e)
-{
-    App *app = (App *)lv_event_get_user_data(e);
-    if (!app) return;
-    int idx = (int)(intptr_t)lv_obj_get_user_data((lv_obj_t *)lv_event_get_target(e));
-    GameList list;
-    dk_collect(app, &list);
-    if (idx < 0 || idx >= list.count) { game_list_free(&list); return; }
-    if (idx == K.selected) {
-        Game *g = list.items[idx];
-        game_list_free(&list);
-        audio_play(SND_ENTER);
-        app_launch_game(app, g);
-        return;
-    }
-    K.selected = idx;
-    K.panel_open = true;
-    game_list_free(&list);
-    audio_play(SND_NAV);
-    app_rebuild(app);
-}
-
-static void dk_dot_clicked(lv_event_t *e)
-{
-    App *app = (App *)lv_event_get_user_data(e);
-    if (!app) return;
-    int idx = (int)(intptr_t)lv_obj_get_user_data((lv_obj_t *)lv_event_get_target(e));
-    DkCollection cols[128];
-    int n = dk_build_collections(app, cols, 128);
-    if (idx < 0 || idx >= n) return;
-    K.collection = idx;
-    K.selected = 0;
-    K.panel_open = false;
-    audio_play(SND_NAV);
-    app_rebuild(app);
-}
-
-static void dk_build(App *app, lv_obj_t *root_unused)
-{
-    (void)root_unused;
-    if (!app) return;
-    lv_obj_t *root;
-    int W, H;
-    lh_home_prepare(app, &root, &W, &H);
-    float U = lh_layout_scale(app, H);
-
-    const uint32_t bg = PAL.is_light ? 0xFF10141C : 0xFF080B12;
-    const uint32_t surface = PAL.is_light ? 0xFF1B2230 : 0xFF0D1520;
-    const uint32_t text = 0xFFF4F7FB;
-    const uint32_t muted = 0xFFB8C2CF;
-    const uint32_t accent = PAL.accent;
-
-    DkCollection cols[128];
-    int cn = dk_build_collections(app, cols, 128);
-    if (cn <= 0) cn = 1;
-    if (K.collection < 0) K.collection = 0;
-    if (K.collection >= cn) K.collection = cn - 1;
-    const char *col_name = cn > 0 ? cols[K.collection].name : tr("全部游戏");
-
-    GameList list;
-    dk_collect(app, &list);
-    int n = list.count;
-    if (K.selected < 0) K.selected = 0;
-    if (K.selected >= n) K.selected = n - 1;
-    if (n <= 0) K.selected = 0;
-    Game *sel_game = n > 0 ? list.items[K.selected] : NULL;
-
-    if (!lh_draw_wallpaper(app, root, W, H, app->config.bg_dim, false))
-        lh_box(root, 0, 0, W, H, 0, bg, LV_OPA_COVER);
-
-    int pad = lh_px(42 * U);
-    int top_h = lh_px(104 * U);
-    if (top_h < 54) top_h = 54;
-    int strip_h = lh_px(68 * U);
-    if (strip_h < 36) strip_h = 36;
-
-    /* ── Status / title bar ───────────────────────────────────── */
-    char count_s[64];
-    snprintf(count_s, sizeof(count_s), "%d %s", n, tr("个游戏"));
-    int clk_w = lh_px(120 * U);
-    int sort_w = lh_px(210 * U);
-    int filt_w = lh_px(190 * U);
-    int cnt_w = lh_px(190 * U);
-    int gap_h = lh_px(18 * U);
-    int cluster_w = clk_w + gap_h + sort_w + gap_h + filt_w + gap_h + cnt_w;
-    int title_w = W - pad * 2 - cluster_w - lh_px(16 * U);
-    if (title_w < lh_px(120 * U)) title_w = lh_px(120 * U);
-    if (title_w > W / 2) title_w = W / 2;
-    lh_label(root, col_name, FONT_LG, text, 255, pad, 0, title_w,
-             top_h, LV_TEXT_ALIGN_LEFT);
-    int rx = W - pad;
-    char clock_s[16] = "--:--";
-    time_t tnow = time(NULL);
-    struct tm tmv;
-    if (localtime_r(&tnow, &tmv)) strftime(clock_s, sizeof(clock_s), "%H:%M", &tmv);
-    lh_label(root, clock_s, FONT_SM, muted, 230, rx - clk_w, 0, clk_w, top_h,
-             LV_TEXT_ALIGN_RIGHT);
-    rx -= clk_w + gap_h;
-    char sort_s[96];
-    snprintf(sort_s, sizeof(sort_s), "%s: %s", tr("排序"),
-             tr(DK_SORT_LABELS[K.sort_mode]));
-    lh_label(root, sort_s, FONT_XS, muted, 220, rx - sort_w, 0, sort_w, top_h,
-             LV_TEXT_ALIGN_RIGHT);
-    rx -= sort_w + gap_h;
-    char filt_s[96];
-    snprintf(filt_s, sizeof(filt_s), "%s: %s", tr("筛选"),
-             tr(DK_FILTER_LABELS[K.filter_mode]));
-    lh_label(root, filt_s, FONT_XS,
-             K.filter_mode == DK_FILTER_ALL ? muted : accent, 230,
-             rx - filt_w, 0, filt_w, top_h, LV_TEXT_ALIGN_RIGHT);
-    rx -= filt_w + gap_h;
-    lh_label(root, count_s, FONT_XS, muted, 220, rx - cnt_w, 0, cnt_w, top_h,
-             LV_TEXT_ALIGN_RIGHT);
-    lh_box(root, pad, top_h - 1, W - pad * 2, 1, 0, 0x33FFFFFF, 255);
-
-    /* ── Content geometry ─────────────────────────────────────── */
-    int content_y = top_h + lh_px(6 * U);
-    int content_h = H - content_y - strip_h;
-    int content_w = W - pad * 2;
-    bool show_panel = K.panel_open && W >= lh_px(1200 * U) && sel_game != NULL;
-    int gap = lh_px(14 * U);
-    int panel_w = show_panel ? (int)((float)W * 0.30f) : 0;
-    int grid_w = content_w;
-    if (show_panel) {
-        grid_w = content_w - panel_w - gap;
-        if (grid_w < lh_px(500 * U)) {
-            show_panel = false;
-            grid_w = content_w;
-            panel_w = 0;
-        }
-    }
-    int tile_min = lh_px(215 * U);
-    if (tile_min < 90) tile_min = 90;
-    int ncols = grid_w / tile_min;
-    if (ncols < 2) ncols = 2;
-    if (ncols > 8) ncols = 8;
-    K.cols = ncols;
-    int tile_w = (grid_w - gap * (ncols + 1)) / ncols;
-    if (tile_w < 32) tile_w = 32;
-    int cap_h = lv_font_get_line_height(FONT_XS) + lh_px(10 * U);
-    int row_h = tile_w + cap_h + gap;
-
-    if (n <= 0) {
-        lh_label(root, "还没有游戏", FONT_MD, muted, 220, pad, content_y,
-                 grid_w, content_h, LV_TEXT_ALIGN_CENTER);
-    } else {
-        int rows_vis = content_h / row_h;
-        if (rows_vis < 1) rows_vis = 1;
-        int total_rows = (n + ncols - 1) / ncols;
-        int sel_row = K.selected / ncols;
-        int start_row = sel_row - rows_vis / 2;
-        if (start_row < 0) start_row = 0;
-        if (start_row + rows_vis > total_rows) start_row = total_rows - rows_vis;
-        if (start_row < 0) start_row = 0;
-        int idx_start = start_row * ncols;
-        int radius = lh_px(24 * U);
-        for (int r = 0; r < rows_vis; r++) {
-            for (int cidx = 0; cidx < ncols; cidx++) {
-                int idx = idx_start + r * ncols + cidx;
-                if (idx >= n) break;
-                Game *g = list.items[idx];
-                int tx = pad + gap + cidx * (tile_w + gap);
-                int ty = content_y + lh_px(8 * U) + r * row_h;
-                bool sel = idx == K.selected;
-                lv_obj_t *card = lh_cover(root, g, tx, ty, tile_w, tile_w,
-                                          radius, false, true, FONT_XL, 0xFFFFFFFF);
-                lv_obj_set_style_bg_color(card, lv_color_hex(surface), 0);
-                lv_obj_set_style_shadow_width(card, lh_px(sel ? 26 * U : 10 * U), 0);
-                lv_obj_set_style_shadow_offset_y(card, lh_px(8 * U), 0);
-                lv_obj_set_style_shadow_color(card, lv_color_hex(0x000000), 0);
-                lv_obj_set_style_shadow_opa(card, sel ? 130 : 60, 0);
-
-                lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-                lv_obj_add_event_cb(card, dk_tile_clicked, LV_EVENT_CLICKED, app);
-                lv_obj_set_user_data(card, (void *)(intptr_t)idx);
-                if (sel) ui_report_focus_widget(card);
-                lh_title_with_lock(root, g, lh_game_name(g), FONT_XS,
-                                   sel ? accent : muted, sel ? 255 : 220,
-                                   tx, ty + tile_w + lh_px(5 * U),
-                                   tile_w, cap_h, LV_TEXT_ALIGN_CENTER);
-            }
-        }
-    }
-
-    /* ── Cover preview panel ──────────────────────────────────── */
-    if (show_panel && sel_game) {
-        int px0 = pad + grid_w + gap;
-        lv_obj_t *panel = lh_box(root, px0, content_y, panel_w, content_h,
-                                 lh_px(26 * U), surface, 235);
-        lv_obj_set_style_border_width(panel, 1, 0);
-        lv_obj_set_style_border_color(panel, lv_color_hex(0x33FFFFFF), 0);
-        lv_obj_set_style_border_opa(panel, 255, 0);
-        lv_obj_set_style_clip_corner(panel, true, 0);
-        int info_h = lh_px(120 * U);
-        if (info_h > content_h / 3) info_h = content_h / 3;
-        int img_y = lh_px(18 * U);
-        int img_h = content_h - info_h - lh_px(18 * U);
-        if (img_h < 60) img_h = 60;
-        lh_cover(panel, sel_game, lh_px(16 * U), img_y,
-                 panel_w - lh_px(32 * U), img_h, lh_px(14 * U), true, false,
-                 FONT_HERO, 0xCCFFFFFF);
-        lv_obj_t *scrim = art_scrim(panel, 0, content_h - info_h, panel_w,
-                                    info_h, 0x000000, 0, 220);
-        (void)scrim;
-        int ny = content_h - info_h + lh_px(14 * U);
-        lh_title_with_lock(panel, sel_game, lh_game_name(sel_game),
-                           FONT_MD, 0xFFFFFFFF, 255,
-                           lh_px(18 * U), ny, panel_w - lh_px(36 * U),
-                           lv_font_get_line_height(FONT_MD) + lh_px(6 * U),
-                           LV_TEXT_ALIGN_LEFT);
-        char stats[128] = "";
-        const char *plat = lh_platform_name(app, sel_game->platform_id);
-        if (sel_game->play_count > 0) {
-            long long secs = sel_game->play_seconds;
-            long long hrs = secs / 3600, mins = (secs % 3600) / 60;
-            char time_s[40];
-            if (hrs > 0) snprintf(time_s, sizeof(time_s), "%lldh %lldm", hrs, mins);
-            else snprintf(time_s, sizeof(time_s), "%lldm", mins);
-            snprintf(stats, sizeof(stats), "%s %d %s  %s", tr("已玩"),
-                     sel_game->play_count, tr("局"), time_s);
-        } else if (plat && plat[0]) {
-            snprintf(stats, sizeof(stats), "%s", plat);
-        }
-        lh_label(panel, stats, FONT_XS, 0xCCFFFFFF, 210, lh_px(18 * U),
-                 ny + lv_font_get_line_height(FONT_MD) + lh_px(6 * U),
-                 panel_w - lh_px(36 * U), lv_font_get_line_height(FONT_XS),
-                 LV_TEXT_ALIGN_LEFT);
-    }
-
-    /* ── Collection strip ─────────────────────────────────────── */
-    int strip_y = H - strip_h;
-    if (cn <= 12) {
-        int dot_gap = lh_px(24 * U);
-        int total_w = cn * dot_gap;
-        int x0 = (W - total_w) / 2;
-        int cy = strip_y + strip_h / 2;
-        for (int i = 0; i < cn; i++) {
-            bool active = i == K.collection;
-            int d = active ? lh_px(16 * U) : lh_px(10 * U);
-            if (d < 6) d = 6;
-            lv_obj_t *dot = lh_box(root, x0 + i * dot_gap + dot_gap / 2 - d / 2,
-                                   cy - d / 2, d, d, d / 2,
-                                   active ? accent : 0x66FFFFFF, LV_OPA_COVER);
-            lv_obj_add_flag(dot, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_add_event_cb(dot, dk_dot_clicked, LV_EVENT_CLICKED, app);
-            lv_obj_set_user_data(dot, (void *)(intptr_t)i);
-        }
-    } else {
-        int start = K.collection - 2;
-        if (start < 0) start = 0;
-        if (start + 5 > cn) start = cn - 5;
-        int x = lh_px(24 * U);
-        for (int i = start; i < start + 5 && i < cn; i++) {
-            bool active = i == K.collection;
-            int cw = lh_px(200 * U);
-            if (x + cw > W) break;
-            lv_obj_t *chip = lh_box(root, x, strip_y + lh_px(10 * U), cw,
-                                    strip_h - lh_px(20 * U), lh_px(18 * U),
-                                    active ? accent : 0x33FFFFFF,
-                                    active ? LV_OPA_COVER : LV_OPA_COVER);
-            lv_obj_add_flag(chip, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_add_event_cb(chip, dk_dot_clicked, LV_EVENT_CLICKED, app);
-            lv_obj_set_user_data(chip, (void *)(intptr_t)i);
-            lh_label(chip, cols[i].short_name, FONT_XS,
-                     active ? 0xFF000000 : text, 230, 0, 0, cw,
-                     strip_h - lh_px(20 * U), LV_TEXT_ALIGN_CENTER);
-            x += cw + lh_px(10 * U);
-        }
-    }
-
-    game_list_free(&list);
-}
-
-static bool dk_input(App *app, InputAction action)
-{
-    if (!app) return false;
-    if (action == IN_NONE) return false;
-    DkCollection cols[128];
-    int cn = dk_build_collections(app, cols, 128);
-    if (cn < 1) cn = 1;
-    if (K.collection >= cn) K.collection = cn - 1;
-    if (K.collection < 0) K.collection = 0;
-
-    if (action == IN_LB || action == IN_RB) {
-        int dir = action == IN_LB ? -1 : 1;
-        K.collection = (K.collection + dir + cn) % cn;
-        K.selected = 0;
-        K.panel_open = false;
-        audio_play(SND_NAV);
-        app_rebuild(app);
-        return true;
-    }
-    if (action == IN_LT) {
-        K.filter_mode = (K.filter_mode + 1) % 3;
-        K.selected = 0;
-        audio_play(SND_NAV);
-        app_rebuild(app);
-        return true;
-    }
-    if (action == IN_SELECT) {
-        K.sort_mode = (K.sort_mode + 1) % 3;
-        K.selected = 0;
-        audio_play(SND_NAV);
-        app_rebuild(app);
-        return true;
-    }
-    if (action == IN_Y) {
-        dk_open_search(app);
-        return true;
-    }
-    if (action == IN_START) {
-        app_open_tool_menu(app);
-        return true;
-    }
-    if (action == IN_X) {
-        GameList list;
-        dk_collect(app, &list);
-        Game *g = list.count > 0 ? list.items[K.selected < list.count ? K.selected : 0] : NULL;
-        game_list_free(&list);
-        if (g) app_open_game_menu(app, g);
-        return true;
-    }
-    if (action == IN_CANCEL || action == IN_B || action == IN_PAD_BACK) {
-        if (K.panel_open) {
-            K.panel_open = false;
-            audio_play(SND_BACK);
-            app_rebuild(app);
-        } else {
-            audio_play(SND_BACK);
-            app_goto_screen(app, SCREEN_APPS);
-        }
-        return true;
-    }
-
-    GameList list;
-    dk_collect(app, &list);
-    int n = list.count;
-    if (K.selected < 0) K.selected = 0;
-    if (K.selected >= n) K.selected = n - 1;
-    if (n <= 0) K.selected = 0;
-    int cols_n = K.cols > 0 ? K.cols : 5;
-    int next = K.selected;
-    if (action == IN_LEFT) {
-        if (next > 0) next--;
-    } else if (action == IN_RIGHT) {
-        if (next + 1 < n) next++;
-    } else if (action == IN_UP) {
-        if (next - cols_n >= 0) next -= cols_n;
-    } else if (action == IN_DOWN) {
-        if (next + cols_n < n) next += cols_n;
-    } else if (action == IN_CONFIRM || action == IN_A) {
-        if (n > 0) {
-            Game *g = list.items[K.selected];
-            game_list_free(&list);
-            audio_play(SND_ENTER);
-            app_launch_game(app, g);
-            return true;
-        }
-    }
-    if (next != K.selected) {
-        K.selected = next;
-        K.panel_open = true;
-        audio_play(SND_NAV);
-        game_list_free(&list);
-        app_rebuild(app);
-        return true;
-    }
-    game_list_free(&list);
-    return true;
-}
-
-static void dk_clamp(App *app)
-{
-    if (!app) return;
-    DkCollection cols[128];
-    int cn = dk_build_collections(app, cols, 128);
-    if (cn < 1) cn = 1;
-    if (K.collection < 0) K.collection = 0;
-    if (K.collection >= cn) K.collection = cn - 1;
-    GameList list;
-    dk_collect(app, &list);
-    if (K.selected < 0) K.selected = 0;
-    if (K.selected >= list.count) K.selected = list.count > 0 ? list.count - 1 : 0;
-    game_list_free(&list);
-    if (K.filter_mode < 0 || K.filter_mode > 2) K.filter_mode = 0;
-    if (K.sort_mode < 0 || K.sort_mode > 2) K.sort_mode = 0;
-}
-
-static Game *dk_focused(App *app)
-{
-    GameList list;
-    dk_collect(app, &list);
-    Game *g = NULL;
-    if (list.count > 0) {
-        if (K.selected < 0) K.selected = 0;
-        if (K.selected >= list.count) K.selected = list.count - 1;
-        g = list.items[K.selected];
-    }
-    game_list_free(&list);
-    return g;
-}
-
-static bool dk_at_top_edge(App *app) { (void)app; return false; }
-static void dk_resume(App *app) { (void)app; }
-static void dk_update(App *app) { (void)app; }
-static void dk_destroy(App *app) { (void)app; }
-
-
 /* ── Generic profile dispatcher ─────────────────────────────────────────── */
 static const char *lh_profile(void)
 {
     const char *e = theme_style()->layout_ui.home_engine;
-    if (e && (!strcmp(e, "iisu") || !strcmp(e, "desktop") ||
-              !strcmp(e, "switch")))
+    if (e && (!strcmp(e, "iisu") || !strcmp(e, "switch")))
         return e;
     const char *id = theme_style()->layout;
-    if (id && strcmp(id, "iisu_home") == 0) return "iisu";
-    if (id && strcmp(id, "desktop_home") == 0) return "desktop";
     if (id && strcmp(id, "switch_home") == 0) return "switch";
+    if (id && strcmp(id, "iisu_home") == 0) return "iisu";
     return "iisu";
 }
 
 static void lh_build(App *app, lv_obj_t *root)
 {
-    const char *p = lh_profile();
-    if (strcmp(p, "iisu") == 0) ii_build(app, root);
-    else if (strcmp(p, "desktop") == 0) dk_build(app, root);
-    else sw_build(app, root);
+    if (strcmp(lh_profile(), "switch") == 0) sw_build(app, root);
+    else if (app && app->screen == SCREEN_HOME) ii_build_home(app, root);
+    else if (app && app->screen == SCREEN_APPS) ii_build_apps(app);
+    else if (app && app->screen == SCREEN_GALLERY) ii_build_gallery(app);
+    else ii_build(app, root);
 }
 static void lh_update(App *app)
 {
-    const char *p = lh_profile();
-    if (strcmp(p, "iisu") == 0) ii_update(app);
-    else if (strcmp(p, "desktop") == 0) dk_update(app);
-    else sw_update(app);
+    if (strcmp(lh_profile(), "switch") == 0) sw_update(app);
+    else ii_update(app);
 }
 static bool lh_input(App *app, InputAction action)
 {
-    const char *p = lh_profile();
-    if (strcmp(p, "iisu") == 0) return ii_input(app, action);
-    if (strcmp(p, "desktop") == 0) return dk_input(app, action);
-    return sw_input(app, action);
+    if (strcmp(lh_profile(), "switch") == 0) return sw_input(app, action);
+    return ii_input(app, action);
 }
 static void lh_clamp(App *app)
 {
-    const char *p = lh_profile();
-    if (strcmp(p, "iisu") == 0) ii_clamp(app);
-    else if (strcmp(p, "desktop") == 0) dk_clamp(app);
-    else sw_clamp(app);
+    if (strcmp(lh_profile(), "switch") == 0) sw_clamp(app);
+    else ii_clamp(app);
 }
 static Game *lh_focused(App *app)
 {
-    const char *p = lh_profile();
-    if (strcmp(p, "iisu") == 0) return ii_focused(app);
-    if (strcmp(p, "desktop") == 0) return dk_focused(app);
-    return sw_focused(app);
+    if (strcmp(lh_profile(), "switch") == 0) return sw_focused(app);
+    return ii_focused(app);
 }
 static bool lh_at_top_edge(App *app)
 {
-    const char *p = lh_profile();
-    if (strcmp(p, "iisu") == 0) return ii_at_top_edge(app);
-    if (strcmp(p, "desktop") == 0) return dk_at_top_edge(app);
-    return sw_at_top_edge(app);
+    if (strcmp(lh_profile(), "switch") == 0) return sw_at_top_edge(app);
+    return ii_at_top_edge(app);
 }
 static void lh_resume(App *app)
 {
-    const char *p = lh_profile();
-    if (strcmp(p, "iisu") == 0) ii_resume(app);
-    else if (strcmp(p, "desktop") == 0) dk_resume(app);
-    else sw_resume(app);
+    if (strcmp(lh_profile(), "switch") == 0) sw_resume(app);
+    else ii_resume(app);
 }
 static void lh_destroy(App *app)
 {
-    const char *p = lh_profile();
-    if (strcmp(p, "iisu") == 0) ii_destroy(app);
-    else if (strcmp(p, "desktop") == 0) dk_destroy(app);
-    else sw_destroy(app);
+    if (strcmp(lh_profile(), "switch") == 0) sw_destroy(app);
+    else ii_destroy(app);
 }
 static void lh_settings(App *app, lv_obj_t *root)
 {
-    const char *p = lh_profile();
-    int style = strcmp(p, "iisu") == 0 ? 1 : (strcmp(p, "desktop") == 0 ? 2 : 0);
+    int style = strcmp(lh_profile(), "iisu") == 0 ? 1 : 0;
     (void)root;
     ui_settings_layout_build(app, style);
 }

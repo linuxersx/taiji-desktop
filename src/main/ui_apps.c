@@ -860,7 +860,37 @@ void ui_update_apps(App *app)
     ui_footer_update(app, apps_focus_name(app), app->app_filter_count);
 }
 
-static void app_edit_fill_values(const AppEntry *a, App *app, char values[12][640])
+static const char *const APP_EDIT_CFG_LABELS[11] = {
+    "名称", "启动命令", "图标路径", "分类", "启动方式", "返回太极时",
+    "显示后端", "重型程序", "启动时", "终端模式", "第三方应用缩放"
+};
+
+static int app_edit_nrows(const App *app)
+{
+    return (app && app->app_edit_from_home) ? 13 : 12;
+}
+
+static int app_edit_delete_row(const App *app)
+{
+    return app_edit_nrows(app) - 1;
+}
+
+static bool app_edit_row_is_move(const App *app, int row)
+{
+    return app && app->app_edit_from_home && row == 0;
+}
+
+static int app_edit_cfg_row(const App *app, int row)
+{
+    if (app && app->app_edit_from_home) {
+        if (row <= 0 || row >= 12) return -1;
+        return row - 1;
+    }
+    if (row < 0 || row > 10) return -1;
+    return row;
+}
+
+static void app_edit_fill_values(const AppEntry *a, App *app, char values[13][640])
 {
     snprintf(values[0], 640, "%s", a->name);
     snprintf(values[1], 640, "%s", a->command);
@@ -886,7 +916,9 @@ static void app_edit_fill_values(const AppEntry *a, App *app, char values[12][64
             snprintf(values[10], 640, "%d%%", a->scale);
     }
     snprintf(values[11], 640, "删除“%s”", a->name);
+    values[12][0] = '\0';
 }
+
 
 /* Row selection styling shared by build and in-place update. */
 static void app_edit_style_row(lv_obj_t *r, lv_obj_t *value, bool sel,
@@ -916,12 +948,27 @@ static void app_edit_publish(App *app)
     if (!app || app->app_edit_index < 0 || app->app_edit_index >= app->apps.count)
         return;
     AppEntry *a = &app->apps.apps[app->app_edit_index];
-    static const char *labels[12] = {
-        "名称", "启动命令", "图标路径", "分类", "启动方式", "返回太极时",
-        "显示后端", "重型程序", "启动时", "终端模式", "第三方应用缩放", "删除应用"
-    };
-    char values[12][640];
-    app_edit_fill_values(a, app, values);
+    int nrows = app_edit_nrows(app);
+    int del_row = app_edit_delete_row(app);
+    char base_values[13][640];
+    app_edit_fill_values(a, app, base_values);
+    char values[13][640];
+    const char *labels[13];
+    for (int row = 0; row < nrows; row++) {
+        if (app_edit_row_is_move(app, row)) {
+            labels[row] = "移动图标";
+            snprintf(values[row], 640, "方向键调整位置");
+        } else if (row == del_row) {
+            labels[row] = "删除应用";
+            snprintf(values[row], 640, "%s", base_values[11]);
+        } else {
+            int c = app_edit_cfg_row(app, row);
+            if (c < 0) c = 0;
+            if (c > 10) c = 10;
+            labels[row] = APP_EDIT_CFG_LABELS[c];
+            snprintf(values[row], 640, "%s", base_values[c]);
+        }
+    }
     /* Layer geometry is in output (physical) pixels; the layout is virtual. */
     float base = ui_get_base_scale();
     if (base < 0.1f) base = 1.0f;
@@ -959,7 +1006,7 @@ static void app_edit_publish(App *app)
         used += (size_t)snprintf(msg + used, 8192 - used,
                                  "\x1f@flat\x1e%d,%d,1",
                                  lui->dialog_alpha, lui->dialog_row_alpha);
-    for (int i = 0; i < 12 && used < 8000; i++) {
+    for (int i = 0; i < nrows && used < 8000; i++) {
         used += (size_t)snprintf(msg + used, 8192 - used,
                                  "\x1f%s\x1e%s", labels[i], values[i]);
     }
@@ -971,7 +1018,8 @@ void ui_build_modal_app(App *app)
 {
     if (app->app_edit_index < 0 || app->app_edit_index >= app->apps.count) return;
     AppEntry *a = &app->apps.apps[app->app_edit_index];
-    const int nrows = 12;
+    const int nrows = app_edit_nrows(app);
+    const int del_row = app_edit_delete_row(app);
     app_edit_publish(app);
     /* While the editor is open its rows must not reuse a row body that a
      * normal list baked from the page texture: that material never fades, so
@@ -1029,12 +1077,25 @@ void ui_build_modal_app(App *app)
     int rh_min = text_h < 32 ? text_h : 32;
     int pitch = (rh >= rh_min ? rh : rh_min) + row_gap;
 
-    const char *labels[12] = {
-        "名称", "启动命令", "图标路径", "分类", "启动方式", "返回太极时",
-        "显示后端", "重型程序", "启动时", "终端模式", "第三方应用缩放", "删除应用"
-    };
-    char values[12][640];
-    app_edit_fill_values(a, app, values);
+    char base[13][640];
+    app_edit_fill_values(a, app, base);
+    char values[13][640];
+    const char *labels[13];
+    for (int row = 0; row < nrows; row++) {
+        if (app_edit_row_is_move(app, row)) {
+            labels[row] = "移动图标";
+            snprintf(values[row], 640, "方向键调整位置");
+        } else if (row == del_row) {
+            labels[row] = "删除应用";
+            snprintf(values[row], 640, "%s", base[11]);
+        } else {
+            int c = app_edit_cfg_row(app, row);
+            if (c < 0) c = 0;
+            if (c > 10) c = 10;
+            labels[row] = APP_EDIT_CFG_LABELS[c];
+            snprintf(values[row], 640, "%s", base[c]);
+        }
+    }
 
     /* ---- build: convert design units to the sheet's fitted pixels and
      * create every part through the kit -------------------------------- */
@@ -1102,17 +1163,18 @@ void ui_build_modal_app(App *app)
         int vh = lv_font_get_line_height(FONT_XS);
         int ly = ((rh - lh - vh) / 2) * xs;
         if (ly < 2 * xs) ly = 2 * xs;
+        bool danger = (row == del_row);
         ui_label_raw(r, labels[row], FONT_SM,
-                     row == 11 ? PAL.danger : PAL.text,
+                     danger ? PAL.danger : PAL.text,
                      10 * xs, ly, (list_w * 36 / 100) * xs, lh * xs);
         lv_obj_t *v = ui_label_raw(r, values[row], FONT_XS,
-                                   row == 11 ? PAL.danger : PAL.text,
+                                   danger ? PAL.danger : PAL.text,
                                    (list_w * 36 / 100) * xs,
                                    ((rh - vh) / 2) * xs,
                                    (list_w * 64 / 100 - 10) * xs, vh * xs);
         lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
         app->ui.app_edit_values[row] = v;
-        app_edit_style_row(r, v, sel, row == 11);
+        app_edit_style_row(r, v, sel, danger);
         AppEditRowCtx *ectx = xmalloc(sizeof(*ectx));
         ectx->app = app;
         ectx->row = row;
@@ -1134,16 +1196,31 @@ void ui_update_modal_app(App *app)
     if (!app || app->app_edit_index < 0 || app->app_edit_index >= app->apps.count)
         return;
     AppEntry *a = &app->apps.apps[app->app_edit_index];
-    char values[12][640];
-    app_edit_fill_values(a, app, values);
+    char base[13][640];
+    app_edit_fill_values(a, app, base);
+    char values[13][640];
+    int del_row = app->ui.app_edit_row_count > 0
+                      ? app->ui.app_edit_row_count - 1 : app_edit_delete_row(app);
+    for (int row = 0; row < app->ui.app_edit_row_count && row < 13; row++) {
+        if (app_edit_row_is_move(app, row)) {
+            snprintf(values[row], 640, "方向键调整位置");
+        } else if (row == del_row) {
+            snprintf(values[row], 640, "%s", base[11]);
+        } else {
+            int c = app_edit_cfg_row(app, row);
+            if (c < 0) c = 0;
+            if (c > 10) c = 10;
+            snprintf(values[row], 640, "%s", base[c]);
+        }
+    }
     static int last_row = -1;
     int cur = app->app_edit_row;
-    for (int row = 0; row < app->ui.app_edit_row_count && row < 12; row++) {
+    for (int row = 0; row < app->ui.app_edit_row_count && row < 13; row++) {
         lv_obj_t *r = app->ui.app_edit_rows[row];
         if (!r) continue;
         if (row == cur || row == last_row)
             app_edit_style_row(r, app->ui.app_edit_values[row], row == cur,
-                               row == 11);
+                               row == del_row);
         if (app->ui.app_edit_values[row])
             lv_label_set_text(app->ui.app_edit_values[row], values[row]);
     }

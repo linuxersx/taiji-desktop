@@ -35,4 +35,11 @@ typedef struct LayoutPlugin {
 const LayoutPlugin *layout_find(const char *id);
 const LayoutPlugin *layout_default(void);
 
+/* Pin/unpin a game or app on the iiSU random Home (persists across restarts
+ * for pinned items; also updates the current session's Home selection). */
+bool layout_home_ii_pin_item(struct App *app, bool is_app, const char *id,
+                             bool pin);
+/* Enter home icon move mode for the currently focused home tile. */
+void layout_home_ii_move_start(struct App *app);
+
 #endif

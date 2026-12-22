@@ -2191,6 +2191,14 @@ void backdrop_set_wallpaper_file(const char *path)
     backdrop_refresh();
 }
 
+void backdrop_clear_wallpaper_file(void)
+{
+    if (!g_file[0]) return;
+    g_file[0] = 0;
+    g_kind = 0;
+    backdrop_refresh();
+}
+
 void backdrop_next_wallpaper(void)
 {
     int next = (g_kind == 0) ? 3 : (g_kind == 3) ? 2 : (g_kind == 2) ? 1 : 0;

@@ -50,6 +50,7 @@ void backdrop_debug_wallpaper(void);
 void backdrop_set_ui_refresh_cb(void (*cb)(void));
 void backdrop_set_wallpaper(int kind); /* 0 icy, 1 night, 2 sunset, 3 photo */
 void backdrop_set_wallpaper_file(const char *path);
+void backdrop_clear_wallpaper_file(void);
 void backdrop_next_wallpaper(void);
 int backdrop_wallpaper_kind(void);
 

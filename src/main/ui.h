@@ -157,8 +157,8 @@ typedef struct {
     lv_obj_t *app_grid_title;
     lv_obj_t *app_grid_count;
     lv_obj_t *app_edit_list;
-    lv_obj_t *app_edit_rows[12];
-    lv_obj_t *app_edit_values[12];
+    lv_obj_t *app_edit_rows[13];
+    lv_obj_t *app_edit_values[13];
     int app_edit_row_count;
 
     lv_obj_t *settings_rail[16];
@@ -388,6 +388,22 @@ bool gallery_open_preview_standalone(struct App *app, const char *path);
 void gallery_close_standalone_preview(struct App *app);
 void gallery_standalone_preview_input(struct App *app, InputAction action);
 bool gallery_standalone_preview_active(void);
+void gallery_scan_now(void);
+int gallery_shot_total(void);
+const char *gallery_shot_path_at(int idx);
+const char *gallery_shot_thumb_at(int idx);
+const char *gallery_shot_name_at(int idx);
+void gallery_ensure_thumb(int idx);
+bool gallery_shot_is_selected(int idx);
+int gallery_selected_total(void);
+void gallery_clear_selection(void);
+int gallery_focus_index(void);
+void gallery_set_focus_index(int idx);
+void gallery_open_at(struct App *app, int idx);
+void gallery_select_cycle_y(struct App *app);
+void gallery_request_delete(struct App *app);
+bool gallery_overlay_input(struct App *app, InputAction action);
+void gallery_build_overlays(struct App *app);
 void ui_discard_current_root(struct App *app);
 /* Media viewer inside the detail overlay (screenshot / label / box front). */
 /* SWAP_OUT of the overlay that is still on screen (called before a shelf tab

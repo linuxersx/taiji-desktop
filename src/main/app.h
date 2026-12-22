@@ -213,6 +213,7 @@ typedef enum {
     CONFIRM_UPDATE_RESTART,
     CONFIRM_CLEAR_MEDIA,
     CONFIRM_PRUNE_LIBRARY,
+    CONFIRM_LOGOUT,
 } ConfirmPurpose;
 
 typedef enum {
@@ -256,6 +257,7 @@ typedef enum {
     MENU_GAME_FAVORITE,
     MENU_GAME_COMMAND,
     MENU_GAME_DETAIL,
+    MENU_MOVE_HOME_ICON,
 } MenuAction;
 
 typedef struct {
@@ -535,6 +537,7 @@ typedef struct App {
     int app_edit_row;
     int app_edit_page;
     bool app_edit_from_text;
+    bool app_edit_from_home;
     bool ui_suspended;
     bool external_paused;
     int sort_mode;
@@ -741,6 +744,7 @@ void app_input(App *app, InputAction action, const char *text);
 void app_rebuild(App *app);
 void app_refresh(App *app);
 void app_rescan(App *app);
+void app_start_background_scan(App *app);
 
 int app_collections(App *app, Collection *out, int max);
 int app_total_collections(App *app);
@@ -756,6 +760,7 @@ void app_home_sidebar_preview(App *app, int index);
 void app_home_sidebar_preview_cancel(void);
 void app_launch_store(App *app);
 void app_launch_external(App *app);
+void app_launch_app_entry(App *app, int app_index);
 void app_resume_external(App *app);
 void app_resume_app(App *app, const char *id);
 bool app_task_state(App *app, const char *id, char *out, size_t out_size);
@@ -826,6 +831,8 @@ void app_toggle_favorite(App *app, Game *game);
 void app_toggle_fixed(App *app, Game *game);
 bool app_favorite_contains(App *app, const char *id);
 void app_favorite_toggle(App *app, const char *id);
+bool app_pinned_contains(App *app, const char *id);
+void app_pinned_set(App *app, const char *id, bool pinned);
 void app_open_text(App *app, TextPurpose purpose, int arg, const char *title,
                    const char *value, const char *hint);
 void app_open_confirm(App *app, ConfirmPurpose purpose, int arg,

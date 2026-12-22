@@ -25,6 +25,7 @@ typedef struct {
     /* Custom wallpaper images (empty = layout/theme default). */
     char *wallpaper_path;      /* home / app background */
     char *lock_wallpaper_path; /* lock screen */
+    char *avatar_source;       /* selected avatar file (built-in or custom) */
 
     bool swap_ab;
     bool swap_xy;
@@ -40,6 +41,9 @@ typedef struct {
     char theme_name[64]; /* data-driven theme name or .ini path */
     char layout_name[128]; /* optional layout preset (.ini) name */
     char app_favorites[1024]; /* comma-separated app ids */
+    char app_pinned[1024];    /* comma-separated app ids pinned to Home */
+    char home_layout[2048];   /* serialized fixed Home grid layout */
+    bool home_layout_ready;   /* true after first fill or any saved edit */
     bool theme_auto;    /* auto dark/light */
     int auto_dark_min;  /* minutes from midnight; -1 = sunset */
     int auto_light_min; /* minutes from midnight; -1 = sunrise */

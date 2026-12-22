@@ -63,19 +63,6 @@ static void skin_for(App *app, int style, SetSkin *k)
         k->panel_opa = (lv_opa_t)lh_glass_alpha(opacity);
         k->row_sel = k->accent;
         k->style_label = 1;
-    } else if (style == 2) { /* Desktop */
-        k->bg = PAL.is_light ? 0xFF10141C : 0xFF080B12;
-        k->panel = PAL.is_light ? 0xFF1B2230 : 0xFF0D1520;
-        k->rail = PAL.is_light ? 0xFF1B2230 : 0xFF0D1520;
-        k->text = 0xFFF4F7FB;
-        k->muted = 0xFFB8C2CF;
-        k->accent = PAL.accent;
-        k->line = 0x33FFFFFF;
-        k->border = 0xFFFFFFFF;
-        k->border_opa = 120;
-        k->panel_opa = LV_OPA_COVER;
-        k->row_sel = k->accent;
-        k->style_label = 2;
     } else { /* Switch */
         k->bg = c.bg;
         k->panel = c.card;
@@ -90,6 +77,15 @@ static void skin_for(App *app, int style, SetSkin *k)
         k->row_sel = c.accent;
         k->style_label = 0;
     }
+}
+
+static int settings_style_for(const ThemeStyle *st)
+{
+    const char *e = st ? st->layout_ui.home_engine : NULL;
+    if (e && strcmp(e, "iisu") == 0) return 1;
+    const char *id = st ? st->layout : NULL;
+    if (id && strcmp(id, "iisu_home") == 0) return 1;
+    return 0;
 }
 
 /* Replicates ui_build_settings()'s return-from-licence row fix-up. */
@@ -395,6 +391,8 @@ void ui_settings_layout_update(App *app)
         lv_label_set_text(app->ui.settings_hint_label, hintbuf);
     }
 
+    SetSkin sk;
+    skin_for(app, settings_style_for(theme_style()), &sk);
     for (int i = 0; i < app->ui.settings_rail_count; i++) {
         bool sel = app_settings_rail_cat(i) == app->settings_cat;
         lv_obj_t *row = app->ui.settings_rail[i];
@@ -404,11 +402,8 @@ void ui_settings_layout_update(App *app)
         lv_obj_set_style_bg_opa(row, 0, 0);
         ui_set_focus_ring(row, rail_focus, ui_focus_accent(i));
         lv_obj_t *lbl = app->ui.settings_rail_labels[i];
-        if (lbl && app->ui.root) {
-            HomeColors c;
-            lh_colors(&c);
-            lv_obj_set_style_text_color(lbl, lv_color_hex(c.text), 0);
-        }
+        if (lbl && app->ui.root)
+            lv_obj_set_style_text_color(lbl, lv_color_hex(sk.text), 0);
     }
 
     for (int i = 0; i < app->ui.settings_row_count; i++) {

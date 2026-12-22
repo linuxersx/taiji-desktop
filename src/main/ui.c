@@ -25,6 +25,16 @@ bool ui_embedded_compact(void) { return g_embed_compact; }
 
 static void ui_modal_page_reset(void);
 static void ui_modal_page_show(void);
+
+static bool ui_layout_iisu_active(void)
+{
+    const ThemeStyle *st = theme_style();
+    if (!st) return false;
+    const char *e = st->layout_ui.home_engine;
+    if (e && *e) return strcmp(e, "iisu") == 0;
+    const char *id = st->layout;
+    return !id || !*id || strcmp(id, "iisu_home") == 0;
+}
 #include "ui_glass_art.h"
 #include "ui_glass_components.h"
 #include "util.h"
@@ -2192,7 +2202,10 @@ static void page_cache_restore(App *app, PageCache *p)
     lv_obj_clear_flag(p->root, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(p->root);
     g_cur_root = p->root;
-    if (app->screen == SCREEN_HOME) {
+    if (app->screen == SCREEN_HOME ||
+        ((app->screen == SCREEN_GAMES || app->screen == SCREEN_APPS ||
+          app->screen == SCREEN_FAVORITES ||
+          app->screen == SCREEN_GALLERY) && ui_layout_iisu_active())) {
         const LayoutPlugin *plugin = layout_find(theme_style()->layout);
         if (plugin && plugin->resume) plugin->resume(app);
     } else {
@@ -2207,7 +2220,10 @@ static void page_cache_restore(App *app, PageCache *p)
 void ui_resume_current_page(App *app)
 {
     if (!app || app->ui_suspended) return;
-    if (app->screen == SCREEN_HOME) {
+    if (app->screen == SCREEN_HOME ||
+        ((app->screen == SCREEN_GAMES || app->screen == SCREEN_APPS ||
+          app->screen == SCREEN_FAVORITES ||
+          app->screen == SCREEN_GALLERY) && ui_layout_iisu_active())) {
         const LayoutPlugin *plugin = layout_find(theme_style()->layout);
         if (plugin && plugin->resume) plugin->resume(app);
     }
@@ -2339,7 +2355,9 @@ void ui_build(App *app)
      * home pages keep their tile lists/textures alive, but the presenter
      * overlay must be hidden while another screen (overview, library, etc.)
      * is visible, otherwise it paints the old home grid over that page. */
-    if (app->screen != SCREEN_HOME) present_page_slide_clear();
+    if (!((app->screen == SCREEN_GAMES || app->screen == SCREEN_FAVORITES) &&
+          ui_layout_iisu_active()))
+        present_page_slide_clear();
     /* 记住时区列表的滚动位置：整页重建后仍从原位置继续，
      * 只有焦点真正到达可视区边缘时才滚动。 */
     if (app->oobe && app->ui.oobe_tz_list)
@@ -2518,6 +2536,11 @@ void ui_build(App *app)
 
     switch (app->screen) {
         case SCREEN_GAMES: {
+            const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+            if (ui_layout_iisu_active() && plugin && plugin->build) {
+                plugin->build(app, app->ui.root);
+                break;
+            }
             const char *cid = app->collection_id[0] ? app->collection_id : "all";
             const char *title = "全部游戏";
             if (strcmp(cid, "all") != 0 && strcmp(cid, "favorites") != 0 &&
@@ -2532,6 +2555,11 @@ void ui_build(App *app)
             break;
         }
         case SCREEN_FAVORITES: {
+            const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+            if (ui_layout_iisu_active() && plugin && plugin->build) {
+                plugin->build(app, app->ui.root);
+                break;
+            }
             lv_obj_t *c = ui_page_frame(app, "收藏");
             ui_embed_page(app, c, embed_games_fav);
             break;
@@ -2542,6 +2570,11 @@ void ui_build(App *app)
             break;
         }
         case SCREEN_APPS: {
+            const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+            if (ui_layout_iisu_active() && plugin && plugin->build) {
+                plugin->build(app, app->ui.root);
+                break;
+            }
             lv_obj_t *c = ui_page_frame(app, "应用库");
             ui_embed_page(app, c, ui_build_apps);
             break;
@@ -2581,9 +2614,15 @@ void ui_build(App *app)
             else ui_build_glass_home(app);
             break;
         }
-        case SCREEN_GALLERY:
+        case SCREEN_GALLERY: {
+            const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+            if (ui_layout_iisu_active() && plugin && plugin->build) {
+                plugin->build(app, app->ui.root);
+                break;
+            }
             ui_build_gallery(app);
             break;
+        }
         default:
             ui_build_glass_home(app);
             break;
@@ -2616,11 +2655,30 @@ void ui_update(App *app)
 {
     switch (app->screen) {
         case SCREEN_GAMES:
+            if (ui_layout_iisu_active()) {
+                const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+                if (plugin && plugin->update) plugin->update(app);
+                break;
+            }
+            ui_update_games(app);
+            break;
         case SCREEN_FAVORITES:
+            if (ui_layout_iisu_active()) {
+                const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+                if (plugin && plugin->update) plugin->update(app);
+                break;
+            }
+            ui_update_games(app);
+            break;
         case SCREEN_RECENT:
             ui_update_games(app);
             break;
         case SCREEN_APPS:
+            if (ui_layout_iisu_active()) {
+                const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+                if (plugin && plugin->update) plugin->update(app);
+                break;
+            }
             ui_update_apps(app);
             break;
         case SCREEN_SETTINGS:
@@ -2633,6 +2691,10 @@ void ui_update(App *app)
             break;
         case SCREEN_GALLERY:
             gallery_tick(app);
+            if (ui_layout_iisu_active()) {
+                const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+                if (plugin && plugin->update) plugin->update(app);
+            }
             break;
         default:
             break;
@@ -3194,7 +3256,11 @@ void ui_tick(App *app)
             ui_glass_status_tick(app);
         }
     }
-    if (app && app->screen == SCREEN_HOME) {
+    if (app && (app->screen == SCREEN_HOME ||
+                ((app->screen == SCREEN_GAMES || app->screen == SCREEN_APPS ||
+                  app->screen == SCREEN_FAVORITES ||
+                  app->screen == SCREEN_GALLERY) &&
+                 ui_layout_iisu_active()))) {
         const LayoutPlugin *plugin = layout_find(theme_style()->layout);
         if (plugin && plugin->update) plugin->update(app);
     }
@@ -3237,9 +3303,12 @@ void ui_tick(App *app)
             lv_obj_t *row = NULL;
             if (app->ui.modal_panel) {
                 int r2 = app->app_edit_row;
+                int rn = app->ui.app_edit_row_count > 0
+                             ? app->ui.app_edit_row_count : 12;
                 if (r2 < 0) r2 = 0;
-                if (r2 > 10) r2 = 10;
-                row = app->ui.app_edit_rows[r2];
+                if (r2 >= rn) r2 = rn - 1;
+                if (r2 >= 0 && r2 < 13)
+                    row = app->ui.app_edit_rows[r2];
             }
             if (row && lv_obj_is_valid(row) && !focus_obj_hidden(row))
                 g_focus_obj = row;

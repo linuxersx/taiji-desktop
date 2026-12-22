@@ -12,8 +12,7 @@ const LayoutPlugin *layout_find(const char *id)
 {
     if (!id || !*id) return layout_default();
     if (strcmp(id, "switch_home") == 0 ||
-        strcmp(id, "iisu_home") == 0 ||
-        strcmp(id, "desktop_home") == 0)
+        strcmp(id, "iisu_home") == 0)
         return &layout_home_engine;
     return layout_default();
 }
