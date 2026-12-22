@@ -365,6 +365,9 @@ void ui_glass_home_resume(struct App *app);
 int ui_glass_home_side_screen(int index);
 bool ui_page_cached(int screen);
 void ui_invalidate_all(void);
+/* Re-show the current page's presenter-side layers (home GPU tile grid) after
+ * the standby lock overlay is dismissed, without rebuilding the cached page. */
+void ui_resume_current_page(struct App *app);
 bool ui_scroll_present_active(void);
 int ui_glass_home_visible_count(struct App *app);
 Game *ui_glass_home_visible_game(struct App *app, int vis);

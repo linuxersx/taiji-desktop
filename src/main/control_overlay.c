@@ -68,7 +68,7 @@ static int g_glass_opacity = 70;
 static int g_glass_tint = 0;
 static int g_bg_dim = 40;
 static bool g_glass_outline = true;
-static int g_focus_gradient = 0;
+static int g_focus_gradient = 4;
 static uint32_t g_focus_c1 = 0x63D8FF;
 static uint32_t g_focus_c2 = 0xB27BFF;
 static bool g_focus_rainbow = false;
@@ -838,7 +838,7 @@ static void ctrl_focus_set(int idx)
 {
     static const uint32_t c1[5] = {0x63D8FF, 0xFF4FD8, 0xFFB84C, 0x4DE3A2, 0xFFFFFF};
     static const uint32_t c2[5] = {0xB27BFF, 0x45D7FF, 0xFF5C8A, 0x4DB8FF, 0xFFFFFF};
-    if (idx < 0 || idx > 4) idx = 0;
+    if (idx < 0 || idx > 4) idx = 4;
     g_focus_c1 = c1[idx];
     g_focus_c2 = c2[idx];
     g_focus_rainbow = idx == 4;

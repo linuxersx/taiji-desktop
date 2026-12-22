@@ -3,7 +3,9 @@
 #include "app.h"
 #include "i18n.h"
 #include "oobe.h"
+#include "layout_home_util.h"
 #include "theme.h"
+#include "user_avatar.h"
 #include "ui_glass_components.h"
 #include "ui.h"
 
@@ -177,6 +179,8 @@ static const char *oobe_step_hint(App *app)
         case OOBE_STEP_LANGUAGE: return "{A} 下一步 / {B} 上一步";
         case OOBE_STEP_TIMEZONE: return "{A} 应用 / {Y} 日期 / {B} 上一步";
         case OOBE_STEP_THEME:    return "{A} 下一步 / {B} 上一步";
+        case OOBE_STEP_LAYOUT:   return "{A} 下一步 / {B} 上一步";
+        case OOBE_STEP_AVATAR:   return "{A} 选择 / {B} 上一步";
         case OOBE_STEP_NETWORK:
         case OOBE_STEP_GAMES:    return "{A} 确认 / {B} 上一步";
         case OOBE_STEP_OTHER:
@@ -453,6 +457,233 @@ static void oobe_theme(App *app, lv_obj_t *parent, int x, int w, int y, int h)
     }
 }
 
+static void oobe_layout(App *app, lv_obj_t *parent, int x, int w, int y, int h)
+{
+    int n = theme_layout_count() + 1;
+    if (n < 1) n = 1;
+    if (n > 4) n = 4;
+    int gap = 12;
+    int cw = (w - gap * (n - 1)) / n;
+    int ch = ui_clamp(h * 48 / 100, 104, 168);
+    if (ch > h) ch = h;
+    int cy = y + (h - ch) / 2;
+    if (cy < y) cy = y;
+    int title_h = ui_text_height(FONT_SM);
+    int sub_h = ui_text_height(FONT_XS);
+    for (int i = 0; i < n; i++) {
+        bool sel = app->oobe_focus == i;
+        lv_obj_t *card = ui_comp_card(parent, x + i * (cw + gap), cy, cw, ch, 14);
+        if (sel) {
+            ui_report_focus_widget(card);
+            app->ui.oobe_focus_obj = card;
+        }
+        int sw = cw - 20;
+        int sh = ch - title_h - sub_h - 24;
+        if (sh < 24) sh = 24;
+        lv_obj_t *pv = ui_obj(card, 10, 10, sw, sh, 10, PAL.card_soft);
+        lv_obj_set_style_bg_opa(pv, 210, 0);
+        lv_obj_add_flag(pv, LV_OBJ_FLAG_USER_1);
+        lv_obj_t *bar = ui_obj(pv, sw / 12, 5, sw * 5 / 6, 5, 2, PAL.accent);
+        lv_obj_set_style_bg_opa(bar, 190, 0);
+        int gx = sw / 12, gy = 14;
+        int gw = (sw * 5 / 6 - 6) / 2;
+        int gh = sh - 20;
+        if (gh < 8) gh = 8;
+        if (i % 3 == 1) {
+            lv_obj_t *left = ui_obj(pv, gx, gy, gw, gh, 4, PAL.accent2);
+            lv_obj_set_style_bg_opa(left, 120, 0);
+            lv_obj_t *r1 = ui_obj(pv, gx + gw + 6, gy, gw, (gh - 4) / 2, 4, PAL.border);
+            lv_obj_set_style_bg_opa(r1, 150, 0);
+            lv_obj_t *r2 = ui_obj(pv, gx + gw + 6, gy + (gh + 4) / 2, gw,
+                                   (gh - 4) / 2, 4, PAL.border);
+            lv_obj_set_style_bg_opa(r2, 150, 0);
+        } else if (i % 3 == 2) {
+            int rw = (sw * 5 / 6) / 3;
+            for (int k = 0; k < 3; k++) {
+                lv_obj_t *p = ui_obj(pv, gx + k * (rw + 2), gy, rw - 2, gh, 4,
+                                     k == 1 ? PAL.accent2 : PAL.border);
+                lv_obj_set_style_bg_opa(p, k == 1 ? 140 : 130, 0);
+            }
+        } else {
+            int rows = 2, cols = 3;
+            int bw = (sw * 5 / 6 - (cols - 1) * 3) / cols;
+            int bh = (gh - 3) / rows;
+            for (int r = 0; r < rows; r++)
+                for (int c = 0; c < cols; c++) {
+                    lv_obj_t *b = ui_obj(pv, gx + c * (bw + 3),
+                                         gy + r * (bh + 3), bw, bh, 3,
+                                         r == 0 && c == 0 ? PAL.accent2 : PAL.border);
+                    lv_obj_set_style_bg_opa(b, r == 0 && c == 0 ? 140 : 110, 0);
+                }
+        }
+        char label[96];
+        if (i == 0) {
+            snprintf(label, sizeof(label), "%s", tr("跟随主题"));
+        } else {
+            const char *full = theme_layout_name(i - 1);
+            const char *sep = strstr(full, " /");
+            int m = sep ? (int)(sep - full) : (int)strlen(full);
+            snprintf(label, sizeof(label), "%.*s", m, full);
+        }
+        lv_obj_t *name = ui_label_center(card, label, FONT_SM, oobe_fg(),
+                                         0, ch - title_h - sub_h - 10,
+                                         cw, title_h);
+        lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+        const char *desc = "跟随当前主题";
+        if (i > 0) {
+            const char *full = theme_layout_name(i - 1);
+            if (strstr(full, "iiSU") || strstr(full, "iisu"))
+                desc = "玻璃卡片与封面宫格";
+            else if (strcasestr(full, "switch"))
+                desc = "状态栏与居中游戏栏";
+            else if (strcasestr(full, "desktop"))
+                desc = "桌面图标与封面侧栏";
+            else
+                desc = "可选首页布局";
+        }
+        lv_obj_t *dl = ui_label_center(card, tr(desc), FONT_XS, oobe_fg(),
+                                       0, ch - sub_h - 6, cw, sub_h);
+        lv_label_set_long_mode(dl, LV_LABEL_LONG_DOT);
+        oobe_clickable(app, card, i);
+    }
+}
+
+static void oobe_avatar_preview(App *app, lv_obj_t *parent, int x, int y,
+                                int w, int h)
+{
+    int xs = ui_text_height(FONT_XS);
+    int sm = ui_text_height(FONT_SM);
+    lv_obj_t *card = ui_comp_card(parent, x, y, w, h, 16);
+    int av_d = ui_clamp(ui_min(w - 32, h - xs - sm - 48), 56, 150);
+    int ax = (w - av_d) / 2;
+    int ay = 14;
+    lv_obj_t *circle = ui_obj(card, ax, ay, av_d, av_d, av_d / 2,
+                              PAL.accent);
+    lv_obj_set_style_bg_opa(circle, 255, 0);
+    lv_obj_set_style_bg_grad_color(circle, lv_color_hex(PAL.accent2), 0);
+    lv_obj_set_style_bg_grad_dir(circle, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_clip_corner(circle, true, 0);
+    lv_obj_add_flag(circle, LV_OBJ_FLAG_USER_1);
+    if (app->avatar_path[0] && file_exists(app->avatar_path)) {
+        char *src = ui_img_src(app->avatar_path);
+        if (src) {
+            lv_obj_t *img = lv_image_create(circle);
+            lv_obj_remove_style_all(img);
+            lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_pos(img, 0, 0);
+            lv_obj_set_size(img, av_d, av_d);
+            lv_image_set_src(img, src);
+            lv_image_set_inner_align(img, LV_IMAGE_ALIGN_COVER);
+            free(src);
+        }
+    } else {
+        int hd = av_d * 30 / 100;
+        lv_obj_t *head = ui_obj(circle, (av_d - hd) / 2, av_d * 17 / 100,
+                                hd, hd, hd / 2, 0xFFFFFFFF);
+        lv_obj_set_style_bg_opa(head, 242, 0);
+        lv_obj_add_flag(head, LV_OBJ_FLAG_USER_1);
+        int tw = av_d * 60 / 100, th = av_d * 40 / 100;
+        lv_obj_t *torso = ui_obj(circle, (av_d - tw) / 2, av_d * 53 / 100,
+                                 tw, th, av_d * 17 / 100, 0xFFFFFFFF);
+        lv_obj_set_style_bg_opa(torso, 242, 0);
+        lv_obj_add_flag(torso, LV_OBJ_FLAG_USER_1);
+    }
+    int ty = ay + av_d + 10;
+    ui_label_center(card, tr("当前头像"), FONT_XS, oobe_fg(), 0, ty,
+                    w, xs);
+    lv_obj_t *st = ui_label_center(card,
+                    app->avatar_path[0] ? tr("已自定义") : tr("默认"),
+                    FONT_SM, oobe_accent(), 0, ty + xs + 2, w, sm);
+    lv_label_set_long_mode(st, LV_LABEL_LONG_DOT);
+}
+
+static void oobe_avatar(App *app, lv_obj_t *parent, int x, int w, int y, int h)
+{
+    user_avatar_builtin_rescan();
+    int nb = user_avatar_builtin_count();
+    if (nb > 8) nb = 8;
+    int rows = nb + 3;
+    if (app->oobe_focus < 0) app->oobe_focus = 0;
+    if (app->oobe_focus >= rows) app->oobe_focus = rows - 1;
+    bool compact = h < 240 || w < 460;
+    int gap = 16;
+    int lw = compact ? w : (w - gap) * 36 / 100;
+    int rw = compact ? w : w - lw - gap;
+    int preview_h = compact ? ui_clamp(h * 36 / 100, 96, 150)
+                            : ui_clamp(h * 62 / 100, 180, 260);
+    oobe_avatar_preview(app, parent, x, y, lw, preview_h);
+    int lx = compact ? x : x + lw + gap;
+    int ly = compact ? y + preview_h + 8 : y;
+    int lh = compact ? h - preview_h - 8 : h;
+    if (lh < 40) lh = 40;
+
+    lv_obj_t *list = lv_obj_create(parent);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_pos(list, ui_scale_x(lx), ui_scale_y(ly));
+    lv_obj_set_size(list, ui_scale_x(rw), ui_scale_y(lh));
+    lv_obj_set_style_pad_all(list, 0, 0);
+    lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    ui_scrollbar_style(list);
+    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+
+    int rh = ui_clamp(app->layout.h * 8 / 100, 34, 48);
+    int gutter = 14;
+    int row_w = rw - gutter;
+    if (row_w < 140) row_w = rw;
+    int sm = ui_text_height(FONT_SM);
+    for (int i = 0; i < rows; i++) {
+        bool sel = app->oobe_focus == i;
+        lv_obj_t *row = ui_comp_row(list, 0, i * (rh + 6), row_w, rh, 10);
+        if (sel) {
+            ui_report_focus_widget(row);
+            app->ui.oobe_focus_obj = row;
+        }
+        int tx = 14;
+        if (i < nb) {
+            const char *path = user_avatar_builtin_path(i);
+            int td = ui_clamp(rh - 12, 22, 34);
+            lv_obj_t *th = ui_obj(row, 8, (rh - td) / 2, td, td, td / 2,
+                                  PAL.accent);
+            lv_obj_set_style_bg_opa(th, 255, 0);
+            lv_obj_set_style_clip_corner(th, true, 0);
+            lv_obj_add_flag(th, LV_OBJ_FLAG_USER_1);
+            if (path && file_exists(path)) {
+                char *src = ui_img_src(path);
+                if (src) {
+                    lv_obj_t *img = lv_image_create(th);
+                    lv_obj_remove_style_all(img);
+                    lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE |
+                                                LV_OBJ_FLAG_SCROLLABLE);
+                    lv_obj_set_pos(img, 0, 0);
+                    lv_obj_set_size(img, td, td);
+                    lv_image_set_src(img, src);
+                    lv_image_set_inner_align(img, LV_IMAGE_ALIGN_COVER);
+                    free(src);
+                }
+            }
+            tx = 8 + td + 12;
+            const char *lbl = user_avatar_builtin_label(i);
+            lv_obj_t *ll = ui_label(row, lbl ? lbl : "avatar", FONT_SM,
+                                    oobe_fg(), tx, (rh - sm) / 2,
+                                    row_w - tx - 12, sm);
+            lv_label_set_long_mode(ll, LV_LABEL_LONG_DOT);
+        } else {
+            const char *label = i == nb ? tr("选择图片…") :
+                                (i == nb + 1 ? tr("恢复默认头像") :
+                                               tr("下一步"));
+            lv_obj_t *ll = ui_label(row, label, FONT_SM,
+                                    i == nb + 2 ? oobe_accent() : oobe_fg(),
+                                    tx, (rh - sm) / 2, row_w - tx - 12, sm);
+            lv_label_set_long_mode(ll, LV_LABEL_LONG_DOT);
+        }
+        oobe_clickable(app, row, i);
+    }
+    lv_obj_update_layout(list);
+    if (app->ui.oobe_focus_obj)
+        ui_scroll_into_view(app->ui.oobe_focus_obj, false);
+}
+
 static void oobe_choice_rows(App *app, lv_obj_t *parent, int x, int y, int w,
                              const char *t0, const char *s0,
                              const char *t1, const char *s1)
@@ -570,8 +801,9 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
 
     int xs = ui_text_height(FONT_XS);
     int finish_h = ui_clamp(h * 9 / 100, 36, 54);
-    int rh = ui_clamp((h - xs - 10 - finish_h - 18) / 4 - 6, 34, 50);
-    int block_h = xs + 10 + 4 * (rh + 6) + 6 + finish_h;
+    const int other_rows = 6;
+    int rh = ui_clamp((h - xs - 10 - finish_h - 18) / other_rows - 6, 30, 46);
+    int block_h = xs + 10 + other_rows * (rh + 6) + 6 + finish_h;
     int block_y = y + (h > block_h ? (h - block_h) / 2 : 0);
     if (block_y < y) block_y = y;
 
@@ -582,7 +814,7 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
 
     int row_y = block_y + xs + 10;
 
-    char v0[64], v1[64], v2[64], v3[64];
+    char v0[64], v1[64], v2[64], v3[64], v4[16], v5[16];
     if (app->config.ui_scale_auto)
         snprintf(v0, sizeof(v0), "%s（%d%%）", tr("自动"),
                  app_ui_scale_setting(app));
@@ -595,11 +827,16 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
         snprintf(v1, sizeof(v1), "%d Hz", app->config.refresh_hz);
     snprintf(v2, sizeof(v2), "%d%%", app->config.render_scale);
     snprintf(v3, sizeof(v3), "%d %s", app->config.max_paused_apps, tr("个"));
+    snprintf(v4, sizeof(v4), "%s", app->config.low_power ? tr("开启") : tr("关闭"));
+    snprintf(v5, sizeof(v5), "%s", app->config.sound ? tr("开启") : tr("关闭"));
 
-    const char *titles[4] = { "界面缩放", "刷新率", "渲染分辨率", "最大暂停应用" };
-    const char *values[4] = { v0, v1, v2, v3 };
+    const char *titles[6] = {
+        "界面缩放", "刷新率", "渲染分辨率", "最大暂停应用",
+        "低内存模式", "界面音效"
+    };
+    const char *values[6] = { v0, v1, v2, v3, v4, v5 };
     int sm = ui_text_height(FONT_SM);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < other_rows; i++) {
         bool sel = app->oobe_focus == i;
         lv_obj_t *row = ui_comp_row(parent, bx, row_y + i * (rh + 6), lw, rh, 10);
         if (sel) {
@@ -615,8 +852,8 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
         oobe_clickable(app, row, i);
     }
 
-    int by = row_y + 4 * (rh + 6) + 6;
-    bool sel = app->oobe_focus == 4;
+    int by = row_y + other_rows * (rh + 6) + 6;
+    bool sel = app->oobe_focus == other_rows;
     lv_obj_t *btn = ui_obj(parent, bx, by, lw, finish_h, finish_h / 2,
                            oobe_cta_bg());
     lv_obj_set_style_shadow_width(btn, 18, 0);
@@ -633,22 +870,25 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
         ui_report_focus_widget(btn);
         app->ui.oobe_focus_obj = btn;
     }
-    oobe_clickable(app, btn, 4);
+    oobe_clickable(app, btn, other_rows);
 
     /* 右侧说明卡 */
     lv_obj_t *card = ui_comp_card(parent, bx + lw + gap, row_y, rw,
                                by + finish_h - row_y, 14);
 
-    static const char *const desc_keys[4] = {
+    static const char *const desc_keys[6] = {
         "自动会按屏幕尺寸选择合适缩放；手动可固定 100% / 125% / 150% 等档位。",
         "限制帧率可以省电；自动会跟随屏幕刷新率。",
         "降低内部渲染分辨率能提升性能，画面会略微变软。",
         "切到其他应用时最多保留几个在后台，超出后最早的会被关闭。",
+        "低内存模式会减少界面缓存与后台保留；触屏设备建议开启。",
+        "关闭界面音效后，导航与确认操作保持静音。",
     };
-    const char *ttl = app->oobe_focus == 4 ? tr("进入太极") : tr(titles[app->oobe_focus]);
-    const char *desc = app->oobe_focus == 4 ?
+    const char *ttl = app->oobe_focus == other_rows ? tr("进入太极")
+                                                    : tr(titles[app->oobe_focus]);
+    const char *desc = app->oobe_focus == other_rows ?
         tr("完成后保存所有设置并进入太极。") : tr(desc_keys[app->oobe_focus]);
-    const char *val = app->oobe_focus == 4 ? NULL : values[app->oobe_focus];
+    const char *val = app->oobe_focus == other_rows ? NULL : values[app->oobe_focus];
 
     ui_label(card, tr("说明"), FONT_XS, oobe_fg(), 16, 14, rw - 32, xs);
     int lg = ui_text_height(FONT_LG);
@@ -677,7 +917,17 @@ void ui_build_oobe(App *app)
      * sample the shared baked wallpaper instead of falling back to a flat
      * solid fill. */
     ui_page_glass_backdrop(app);
-    ui_screen_background(app, NULL, PAL.accent);
+    /* OOBE must follow the active light/dark theme even when the compositor
+     * wallpaper layer is present; otherwise light-theme copy lands on the
+     * compositor's dark wallpaper. */
+    {
+        lv_obj_t *bg = ui_obj(app->ui.root, 0, 0, L->w, L->h, 0, PAL.bg);
+        lv_obj_set_style_bg_opa(bg, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_grad_color(bg, lv_color_hex(PAL.bg_bottom), 0);
+        lv_obj_set_style_bg_grad_dir(bg, LV_GRAD_DIR_VER, 0);
+        lh_draw_wallpaper(app, app->ui.root, ui_scale_x(L->w),
+                          ui_scale_y(L->h), app->config.bg_dim, true);
+    }
     if (!app->oobe) return;
 
     app->ui.oobe_big_clock = NULL;
@@ -719,14 +969,16 @@ void ui_build_oobe(App *app)
         }
     }
     static const char *titles[OOBE_STEP_COUNT] = {
-        "初始设置", "选择语言", "设置时区", "选择主题",
-        "连接网络", "添加游戏目录", "其他设置",
+        "初始设置", "选择语言", "设置时区", "选择主题", "选择布局",
+        "选择用户头像", "连接网络", "添加游戏目录", "其他设置",
     };
     static const char *subs[OOBE_STEP_COUNT] = {
         "第一次启动需要完成几项设置",
         "界面和系统语言",
         "让时间和所在地区一致",
         "选择喜欢的配色，稍后也可以修改",
+        "选择首页布局，稍后也可以在设置中修改",
+        "锁屏与首页会使用同一头像，可稍后更换",
         "连接 Wi-Fi 与蓝牙，可稍后设置",
         "选择存放游戏 ROM 的目录",
         "最后确认显示与应用设置",
@@ -776,6 +1028,12 @@ void ui_build_oobe(App *app)
             break;
         case OOBE_STEP_THEME:
             oobe_theme(app, parent, cx, cw, cy, ch);
+            break;
+        case OOBE_STEP_LAYOUT:
+            oobe_layout(app, parent, cx, cw, cy, ch);
+            break;
+        case OOBE_STEP_AVATAR:
+            oobe_avatar(app, parent, cx, cw, cy, ch);
             break;
         case OOBE_STEP_NETWORK:
             oobe_network(app, parent, cx, cw, cy, ch);

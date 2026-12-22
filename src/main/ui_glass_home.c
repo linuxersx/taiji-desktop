@@ -1264,6 +1264,7 @@ static void prefetch_timer_cb(lv_timer_t *t)
     (void)t;
     App *app = g_app;
     if (!app || app->oobe || app->modal != MODAL_NONE) return;
+    if (lock_screen_is_active(app)) return;
     if (app->screen != SCREEN_HOME || app->desk_on_side) return;
     if (lv_tick_get() - g_activity_tick < 1500) return;
 

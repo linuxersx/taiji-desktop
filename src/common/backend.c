@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend.h"
 #include <unistd.h>
+#include <time.h>
 
 /* GPU presenter bridge (src/main/present.cpp). */
 extern bool present_create(SDL_Window *window, int width, int height,
@@ -8,12 +9,13 @@ extern bool present_create(SDL_Window *window, int width, int height,
 extern void present_destroy(void);
 extern const char *present_backend_name(void);
 extern void present_resize(int width, int height);
-extern void present_frame(const uint32_t *fb, int width, int height, int stride,
-                          int x, int y, int rw, int rh);
+extern void present_frame_regions(const uint32_t *fb, int width, int height,
+                                  int stride, const int *rects, int count);
 extern void present_set_focus_rect(int x, int y, int w, int h, int radius, int on);
 extern bool present_focus_animating(void);
 extern bool present_zoom_active(void);
 extern bool present_slide_active(void);
+extern bool present_page_slide_take_dirty(void);
 static void note_activity(void);
 
 #include "util.h"
@@ -44,6 +46,50 @@ static bool g_renderer_vsync;
  * presenter so TAIJI_SCREENSHOT works on machines with no usable GL/Vulkan
  * (CI, containers).  Never enabled in a normal user session. */
 static bool g_headless_capture;
+
+static void backend_add_dirty_rect(Backend *b, int x1, int y1, int x2, int y2)
+{
+    if (!b || b->overlay_full) return;
+    for (int i = 0; i < b->dirty_rect_count; i++) {
+        int *rc = b->dirty_rects[i];
+        if (x1 <= rc[2] + 4 && x2 >= rc[0] - 4 &&
+            y1 <= rc[3] + 4 && y2 >= rc[1] - 4) {
+            if (x1 < rc[0]) rc[0] = x1;
+            if (y1 < rc[1]) rc[1] = y1;
+            if (x2 > rc[2]) rc[2] = x2;
+            if (y2 > rc[3]) rc[3] = y2;
+            /* Merge any other rects that now intersect the extended one. */
+            for (int j = b->dirty_rect_count - 1; j >= 0 && j > i; j--) {
+                int *o = b->dirty_rects[j];
+                if (rc[0] <= o[2] + 4 && rc[2] >= o[0] - 4 &&
+                    rc[1] <= o[3] + 4 && rc[3] >= o[1] - 4) {
+                    if (o[0] < rc[0]) rc[0] = o[0];
+                    if (o[1] < rc[1]) rc[1] = o[1];
+                    if (o[2] > rc[2]) rc[2] = o[2];
+                    if (o[3] > rc[3]) rc[3] = o[3];
+                    if (j != b->dirty_rect_count - 1)
+                        memcpy(b->dirty_rects[j],
+                               b->dirty_rects[b->dirty_rect_count - 1],
+                               sizeof(rc));
+                    b->dirty_rect_count--;
+                    if (j < i) i--;
+                }
+            }
+            return;
+        }
+    }
+    if (b->dirty_rect_count < 8) {
+        int *rc = b->dirty_rects[b->dirty_rect_count++];
+        rc[0] = x1; rc[1] = y1; rc[2] = x2; rc[3] = y2;
+        return;
+    }
+    /* More than 8 disjoint areas: merge into the last slot. */
+    int *rc = b->dirty_rects[7];
+    if (x1 < rc[0]) rc[0] = x1;
+    if (y1 < rc[1]) rc[1] = y1;
+    if (x2 > rc[2]) rc[2] = x2;
+    if (y2 > rc[3]) rc[3] = y2;
+}
 
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
@@ -76,6 +122,7 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
                 if (y2 > b->dirty_y2) b->dirty_y2 = y2;
             }
             b->overlay_dirty = true;
+            backend_add_dirty_rect(b, x1, y1, x2, y2);
         }
     }
     b->needs_present = true;
@@ -362,6 +409,8 @@ static void open_controller(Backend *b, int index)
                     b->controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
     g_trig_rt = SDL_GameControllerGetAxis(
                     b->controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+    b->lock_raw_lt_down = g_trig_lt > TRIG_DOWN;
+    b->lock_raw_rt_down = g_trig_rt > TRIG_DOWN;
     g_lt_held = g_rt_held = false;
     g_lt_down_ms = g_rt_down_ms = 0;
     g_lt_stuck = g_rt_stuck = false;
@@ -392,6 +441,8 @@ static void close_controller(Backend *b, SDL_JoystickID id)
         memset(g_btn_prev, 0, sizeof(g_btn_prev));
         g_axis_x = g_axis_y = 0;
         g_trig_lt = g_trig_rt = 0;
+        b->lock_raw_lt_down = false;
+        b->lock_raw_rt_down = false;
         g_lt_held = g_rt_held = false;
         g_nav_dir = 0;
         g_stick_dir = 0;
@@ -841,10 +892,31 @@ void backend_poll(Backend *b)
                     g_axis_x = (float)e.gaxis.value / 32767.0f;
                 else if (e.gaxis.axis == SDL_CONTROLLER_AXIS_LEFTY)
                     g_axis_y = (float)e.gaxis.value / 32767.0f;
-                else if (e.gaxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT)
+                else if (e.gaxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT) {
                     g_trig_lt = e.gaxis.value;
-                else if (e.gaxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)
+                    if (b->lock_input_cb) {
+                        bool down = b->lock_raw_lt_down;
+                        if (g_trig_lt > TRIG_DOWN) down = true;
+                        else if (g_trig_lt < TRIG_UP) down = false;
+                        if (down != b->lock_raw_lt_down) {
+                            b->lock_raw_lt_down = down;
+                            b->lock_input_cb(b->lock_input_userdata,
+                                             BACKEND_RAW_BTN_LT, down);
+                        }
+                    }
+                } else if (e.gaxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) {
                     g_trig_rt = e.gaxis.value;
+                    if (b->lock_input_cb) {
+                        bool down = b->lock_raw_rt_down;
+                        if (g_trig_rt > TRIG_DOWN) down = true;
+                        else if (g_trig_rt < TRIG_UP) down = false;
+                        if (down != b->lock_raw_rt_down) {
+                            b->lock_raw_rt_down = down;
+                            b->lock_input_cb(b->lock_input_userdata,
+                                             BACKEND_RAW_BTN_RT, down);
+                        }
+                    }
+                }
                 break;
             case SDL_EVENT_GAMEPAD_ADDED:
                 open_controller(b, e.gdevice.which);
@@ -856,8 +928,11 @@ void backend_poll(Backend *b)
             case SDL_EVENT_GAMEPAD_BUTTON_UP: {
                 if (e.gbutton.which != b->controller_id) break;
                 int btn = e.gbutton.button;
+                bool btn_down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
                 if (btn >= 0 && btn < NAV_BTN_COUNT)
-                    g_btn_cur[btn] = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+                    g_btn_cur[btn] = btn_down;
+                if (b->lock_input_cb && btn >= 0)
+                    b->lock_input_cb(b->lock_input_userdata, btn, btn_down);
                 break;
             }
             default: break;
@@ -1036,6 +1111,8 @@ bool backend_init(Backend *b, int width, int height, BackendInputCb cb, void *us
     /* Android-like touch slop: a finger tap wobbles a few pixels.  Keep it a
      * click instead of turning it into a scroll. */
     lv_indev_set_scroll_limit(b->pointer, 20);
+    /* Keep touch scrolling gliding a little longer after the finger lifts. */
+    lv_indev_set_scroll_throw(b->pointer, 16);
 
     /* Open already connected controllers. */
     {
@@ -1074,6 +1151,7 @@ static void backend_apply_size(Backend *b, int w, int h)
          * completely on the next present. */
         b->overlay_full = true;
         b->overlay_dirty = true;
+        b->dirty_rect_count = 0;
         b->dirty_x1 = 0;
         b->dirty_y1 = 0;
         b->dirty_x2 = w - 1;
@@ -1126,6 +1204,7 @@ void backend_request_full_redraw(Backend *b)
     if (!b || !b->framebuffer || b->width <= 0 || b->height <= 0) return;
     b->overlay_full = true;
     b->overlay_dirty = true;
+    b->dirty_rect_count = 0;
     b->dirty_x1 = 0;
     b->dirty_y1 = 0;
     b->dirty_x2 = b->width - 1;
@@ -1142,6 +1221,13 @@ void backend_clear_frame(Backend *b)
     memset(b->framebuffer, 0,
            (size_t)b->width * (size_t)b->height * sizeof(uint32_t));
     backend_request_full_redraw(b);
+}
+
+void backend_set_lock_input(Backend *b, BackendLockInputCb cb, void *userdata)
+{
+    if (!b) return;
+    b->lock_input_cb = cb;
+    b->lock_input_userdata = userdata;
 }
 
 void backend_set_pre_present(Backend *b, BackendPrePresentCb cb, void *userdata)
@@ -1188,26 +1274,73 @@ void backend_present(Backend *b)
         last_zoom_present = now_ms;
         zoom_frame = true;
     }
+    bool page_slide_frame = present_page_slide_take_dirty();
     bool visual = b->needs_present || b->overlay_full || b->overlay_dirty ||
-                  ring || zoom_frame;
+                  ring || zoom_frame || page_slide_frame;
     b->needs_present = false;
     if (!g_headless_capture) {
         /* Upload only the damaged rect; rw/rh == 0 means nothing changed.
          * A fully static page presents no frame at all, so the compositor and
          * panel can idle (adaptive refresh) instead of burning 120 fps. */
-        int x = 0, y = 0, rw = 0, rh = 0;
+        int rects[8 * 4];
+        int nrects = 0;
         if (b->overlay_full) {
-            rw = b->width;
-            rh = b->height;
+            rects[0] = 0; rects[1] = 0;
+            rects[2] = b->width; rects[3] = b->height;
+            nrects = 1;
         } else if (b->overlay_dirty) {
-            x = b->dirty_x1;
-            y = b->dirty_y1;
-            rw = b->dirty_x2 - b->dirty_x1 + 1;
-            rh = b->dirty_y2 - b->dirty_y1 + 1;
+            if (b->dirty_rect_count > 0) {
+                for (int i = 0; i < b->dirty_rect_count; i++) {
+                    int *rc = b->dirty_rects[i];
+                    rects[nrects * 4 + 0] = rc[0];
+                    rects[nrects * 4 + 1] = rc[1];
+                    rects[nrects * 4 + 2] = rc[2] - rc[0] + 1;
+                    rects[nrects * 4 + 3] = rc[3] - rc[1] + 1;
+                    nrects++;
+                }
+            } else {
+                rects[0] = b->dirty_x1;
+                rects[1] = b->dirty_y1;
+                rects[2] = b->dirty_x2 - b->dirty_x1 + 1;
+                rects[3] = b->dirty_y2 - b->dirty_y1 + 1;
+                nrects = 1;
+            }
         }
         if (visual) {
-            present_frame(b->framebuffer, b->width, b->height, b->width,
-                          x, y, rw, rh);
+            /* Keep continuous presentation at the panel refresh cadence even
+             * when SDL/EGL swap returns early after a short frame; otherwise
+             * two commits can land in one refresh and the next one misses a
+             * whole vblank (visible 12-17 ms judder). */
+            static uint64_t pacer_last_ns;
+            int pacer_hz = g_refresh_limit > 0 ? g_refresh_limit
+                                               : g_refresh_detected;
+            if (pacer_hz > 0 && pacer_hz <= 500 &&
+                g_refresh_limit == 0) {
+                struct timespec ts;
+                clock_gettime(CLOCK_MONOTONIC, &ts);
+                uint64_t now_ns =
+                    (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+                uint64_t interval_ns = 1000000000ull / (uint64_t)pacer_hz;
+                if (pacer_last_ns && now_ns > pacer_last_ns) {
+                    uint64_t elapsed = now_ns - pacer_last_ns;
+                    if (elapsed < interval_ns) {
+                        uint64_t wait_ns = interval_ns - elapsed;
+                        if (wait_ns > 120000ull) {
+                            struct timespec ws = {
+                                (time_t)(wait_ns / 1000000000ull),
+                                (long)(wait_ns % 1000000000ull)
+                            };
+                            while (nanosleep(&ws, &ws) != 0) {}
+                            clock_gettime(CLOCK_MONOTONIC, &ts);
+                            now_ns = (uint64_t)ts.tv_sec * 1000000000ull +
+                                     (uint64_t)ts.tv_nsec;
+                        }
+                    }
+                }
+                pacer_last_ns = now_ns;
+            }
+            present_frame_regions(b->framebuffer, b->width, b->height,
+                                  b->width, rects, nrects);
             if (getenv("TAJI_FRAME_DEBUG")) {
                 static uint32_t pc;
                 pc++;
@@ -1226,6 +1359,7 @@ void backend_present(Backend *b)
     }
     b->overlay_dirty = false;
     b->overlay_full = false;
+    b->dirty_rect_count = 0;
     if (getenv("TAJI_FRAME_DEBUG")) {
         static uint32_t dbg_last, dbg_frames;
         uint32_t now = SDL_GetTicks();

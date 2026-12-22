@@ -22,8 +22,9 @@ typedef struct {
     /* Unpacked Pocket Museum media pack root (empty = none). */
     char *media_dir;
 
-    /* Custom wallpaper image (empty = layout/theme default). */
-    char *wallpaper_path;
+    /* Custom wallpaper images (empty = layout/theme default). */
+    char *wallpaper_path;      /* home / app background */
+    char *lock_wallpaper_path; /* lock screen */
 
     bool swap_ab;
     bool swap_xy;

@@ -45,7 +45,7 @@ void config_init(Config *c)
     c->bg_dim = 40;
     c->glass_tint = 0;
     c->glass_outline = true;
-    c->focus_gradient = 0;
+    c->focus_gradient = 4;
     c->icon_border = 0;
     c->grid_columns = 0;
     c->scan_on_start = true;
@@ -71,6 +71,7 @@ void config_init(Config *c)
     c->last_game = xstrdup("");
     c->media_dir = xstrdup("");
     c->wallpaper_path = xstrdup("");
+    c->lock_wallpaper_path = xstrdup("");
 }
 
 static void free_commands(Config *c)
@@ -95,6 +96,8 @@ void config_free(Config *c)
     c->media_dir = NULL;
     free(c->wallpaper_path);
     c->wallpaper_path = NULL;
+    free(c->lock_wallpaper_path);
+    c->lock_wallpaper_path = NULL;
     memset(c, 0, sizeof(*c));
 }
 
@@ -218,6 +221,8 @@ void config_load(Config *c)
     c->root_count = 0;
 
     bool auto_seen = false;
+    bool focus_gradient_seen = false;
+    bool focus_style_v2 = false;
     char *save = NULL;
     for (char *line = strtok_r(data, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
         line = str_trim(line);
@@ -235,6 +240,10 @@ void config_load(Config *c)
         else if (strcmp(key, "wallpaper") == 0) {
             free(c->wallpaper_path);
             c->wallpaper_path = xstrdup(val);
+        }
+        else if (strcmp(key, "lock_wallpaper") == 0) {
+            free(c->lock_wallpaper_path);
+            c->lock_wallpaper_path = xstrdup(val);
         }
         else if (strcmp(key, "last_platform") == 0) { free(c->last_platform); c->last_platform = xstrdup(val); }
         else if (strcmp(key, "last_game") == 0) { free(c->last_game); c->last_game = xstrdup(val); }
@@ -318,9 +327,13 @@ void config_load(Config *c)
         }
         else if (strcmp(key, "glass_outline") == 0) c->glass_outline = atoi(val) != 0;
         else if (strcmp(key, "focus_gradient") == 0) {
+            focus_gradient_seen = true;
             c->focus_gradient = atoi(val);
             if (c->focus_gradient < 0) c->focus_gradient = 0;
             if (c->focus_gradient > 4) c->focus_gradient = 4;
+        }
+        else if (strcmp(key, "focus_style_ver") == 0) {
+            focus_style_v2 = atoi(val) >= 2;
         }
         else if (strcmp(key, "icon_border") == 0) {
             c->icon_border = atoi(val);
@@ -358,6 +371,11 @@ void config_load(Config *c)
     /* Older configs only have ui_scale.  A value of 100 was the old default,
      * so treat it as "not customised" and enable auto scaling. */
     if (!auto_seen) c->ui_scale_auto = (c->ui_scale == 100);
+    /* 1.0.0-173 briefly wrote aurora (0) as the default focus ring.  Keep
+     * the home page ring matching the dialog's flowing rainbow by default;
+     * an explicit choice made after this marker is preserved. */
+    if (focus_gradient_seen && !focus_style_v2 && c->focus_gradient == 0)
+        c->focus_gradient = 4;
     if (c->root_count == 0) add_default_roots(c);
 }
 
@@ -405,6 +423,7 @@ void config_save(const Config *c)
     APPEND("bg_dim=%d\n", c->bg_dim);
     APPEND("glass_tint=%d\n", c->glass_tint);
     APPEND("glass_outline=%d\n", c->glass_outline ? 1 : 0);
+    APPEND("focus_style_ver=2\n");
     APPEND("focus_gradient=%d\n", c->focus_gradient);
     APPEND("icon_border=%d\n", c->icon_border);
     APPEND("grid_columns=%d\n", c->grid_columns);
@@ -423,6 +442,7 @@ void config_save(const Config *c)
     APPEND("fan_percent=%d\n", c->fan_percent);
     if (c->media_dir && *c->media_dir) APPEND("media_dir=%s\n", c->media_dir);
     if (c->wallpaper_path && *c->wallpaper_path) APPEND("wallpaper=%s\n", c->wallpaper_path);
+    if (c->lock_wallpaper_path && *c->lock_wallpaper_path) APPEND("lock_wallpaper=%s\n", c->lock_wallpaper_path);
     for (int i = 0; i < c->root_count; i++) APPEND("root=%s\n", c->roots[i]);
     for (int i = 0; i < c->command_count; i++) {
         char *esc = escape_field(c->commands[i].command);

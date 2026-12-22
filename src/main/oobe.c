@@ -6,6 +6,7 @@
 #include "audio.h"
 #include "external_osk.h"
 #include "theme.h"
+#include "user_avatar.h"
 #include "ui.h"
 #include "util.h"
 
@@ -27,6 +28,17 @@ static void oobe_focus_default(App *app, int step)
             int idx = app->config.theme_auto ? 0 : app->config.theme + 1;
             int n = theme_builtin_count() + 1;
             if (idx < 0 || idx >= n) idx = 0;
+            app->oobe_focus = idx;
+            break;
+        }
+        case OOBE_STEP_LAYOUT: {
+            int idx = 0;
+            for (int i = 0; i < theme_layout_count(); i++) {
+                if (strcmp(theme_layout_name(i), app->config.layout_name) == 0) {
+                    idx = i + 1;
+                    break;
+                }
+            }
             app->oobe_focus = idx;
             break;
         }
@@ -171,11 +183,25 @@ void oobe_input(App *app, InputAction action)
             app->oobe_focus = (app->oobe_focus + dir + n) % n;
             app_rebuild(app);
             audio_play(SND_NAV);
+        } else if (step == OOBE_STEP_LAYOUT) {
+            int n = theme_layout_count() + 1;
+            if (n < 1) n = 1;
+            app->oobe_focus = (app->oobe_focus + dir + n) % n;
+            app_rebuild(app);
+            audio_play(SND_NAV);
         } else if (step == OOBE_STEP_OTHER) {
             if (app->oobe_focus == 0) app_oobe_cycle_ui_scale(app, dir);
             else if (app->oobe_focus == 1) app_oobe_cycle_refresh(app, dir);
             else if (app->oobe_focus == 2) app_oobe_cycle_render(app, dir);
             else if (app->oobe_focus == 3) app_oobe_cycle_paused(app, dir);
+            else if (app->oobe_focus == 4) {
+                app->config.low_power = !app->config.low_power;
+                app_rebuild(app);
+            } else if (app->oobe_focus == 5) {
+                app->config.sound = !app->config.sound;
+                audio_set_enabled(app->config.sound);
+                app_rebuild(app);
+            }
             audio_play(SND_NAV);
         }
         return;
@@ -191,12 +217,19 @@ void oobe_input(App *app, InputAction action)
             app->oobe_focus = f;
             app_rebuild(app);
             audio_play(SND_NAV);
+        } else if (step == OOBE_STEP_AVATAR) {
+            int nb = user_avatar_builtin_count();
+            if (nb > 8) nb = 8;
+            int n = nb + 3;
+            app->oobe_focus = (app->oobe_focus + dir + n) % n;
+            app_rebuild(app);
+            audio_play(SND_NAV);
         } else if (step == OOBE_STEP_NETWORK || step == OOBE_STEP_GAMES) {
             app->oobe_focus = app->oobe_focus ? 0 : 1;
             app_rebuild(app);
             audio_play(SND_NAV);
         } else if (step == OOBE_STEP_OTHER) {
-            int n = 5;
+            int n = 7;
             app->oobe_focus = (app->oobe_focus + dir + n) % n;
             app_rebuild(app);
             audio_play(SND_NAV);
@@ -231,9 +264,34 @@ void oobe_input(App *app, InputAction action)
             bool auto_mode = app->oobe_focus == 0;
             int preset = auto_mode ? 0 : app->oobe_focus - 1;
             app_oobe_apply_theme(app, preset, auto_mode);
-            app->oobe_step = OOBE_STEP_NETWORK;
+            app->oobe_step = OOBE_STEP_LAYOUT;
             oobe_focus_default(app, app->oobe_step);
             app_rebuild(app);
+            break;
+        }
+        case OOBE_STEP_LAYOUT:
+            app_oobe_apply_layout(app, app->oobe_focus);
+            app->oobe_step = OOBE_STEP_AVATAR;
+            oobe_focus_default(app, app->oobe_step);
+            app_rebuild(app);
+            break;
+        case OOBE_STEP_AVATAR: {
+            user_avatar_builtin_rescan();
+            int nb = user_avatar_builtin_count();
+            if (nb > 8) nb = 8;
+            int f = app->oobe_focus;
+            if (f >= 0 && f < nb) {
+                const char *path = user_avatar_builtin_path(f);
+                if (path) app_apply_avatar_file(app, path);
+            } else if (f == nb) {
+                app_open_avatar_picker_file(app);
+            } else if (f == nb + 1) {
+                app_reset_avatar(app);
+            } else {
+                app->oobe_step = OOBE_STEP_NETWORK;
+                oobe_focus_default(app, app->oobe_step);
+                app_rebuild(app);
+            }
             break;
         }
         case OOBE_STEP_NETWORK:
@@ -257,7 +315,7 @@ void oobe_input(App *app, InputAction action)
             }
             break;
         case OOBE_STEP_OTHER:
-            if (app->oobe_focus == 4) {
+            if (app->oobe_focus == 6) {
                 oobe_finish(app);
             } else if (app->oobe_focus == 0) {
                 app_oobe_cycle_ui_scale(app, 1);
@@ -267,6 +325,13 @@ void oobe_input(App *app, InputAction action)
                 app_oobe_cycle_render(app, 1);
             } else if (app->oobe_focus == 3) {
                 app_oobe_cycle_paused(app, 1);
+            } else if (app->oobe_focus == 4) {
+                app->config.low_power = !app->config.low_power;
+                app_rebuild(app);
+            } else if (app->oobe_focus == 5) {
+                app->config.sound = !app->config.sound;
+                audio_set_enabled(app->config.sound);
+                app_rebuild(app);
             }
             break;
         default:

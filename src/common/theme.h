@@ -185,6 +185,7 @@ extern lv_font_t *FONT_LG;
 extern lv_font_t *FONT_XL;
 extern lv_font_t *FONT_XXL;
 extern lv_font_t *FONT_HERO;
+extern lv_font_t *FONT_CLOCK;
 
 void theme_init(void);
 void theme_set_scale(float scale);

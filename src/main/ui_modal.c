@@ -7,6 +7,7 @@
 #include "i18n.h"
 #include "theme.h"
 #include "util.h"
+#include "user_avatar.h"
 #include "external_osk.h"
 
 #include <stdio.h>
@@ -126,6 +127,9 @@ static struct {
     int n;
     char labels[64][96];
     char values[64][192];
+    char row_images[64][256];
+    char row_symbols[64][24];
+    bool grid;
     float wf, hf;
 } g_list_dlg;
 
@@ -231,6 +235,21 @@ static void list_dlg_send(App *app)
     for (int i = 0; i < g_list_dlg.n && used < 32000; i++)
         used += (size_t)snprintf(msg + used, 32768 - used, "\x1f%s\x1e%s",
                                  g_list_dlg.labels[i], g_list_dlg.values[i]);
+    if (g_list_dlg.grid && used < 32000)
+        used += (size_t)snprintf(msg + used, 32768 - used,
+                                 "\x1f@grid\x1e" "1");
+    for (int i = 0; i < g_list_dlg.n && used < 32000; i++) {
+        if (!g_list_dlg.row_images[i][0]) continue;
+        used += (size_t)snprintf(msg + used, 32768 - used,
+                                 "\x1f@thumb\x1e%d\x1e%s",
+                                 i, g_list_dlg.row_images[i]);
+    }
+    for (int i = 0; i < g_list_dlg.n && used < 32000; i++) {
+        if (!g_list_dlg.row_symbols[i][0]) continue;
+        used += (size_t)snprintf(msg + used, 32768 - used,
+                                 "\x1f@sym\x1e%d\x1e%s",
+                                 i, g_list_dlg.row_symbols[i]);
+    }
     /* Key hints live in the main UI's footer pill; dialogs no longer draw
      * their own bottom hint line (it duplicated / conflicted with it). */
     dialog_overlay_send(msg);
@@ -241,7 +260,9 @@ static void dialog_publish_list(App *app, const char *title, DlgSelKind kind,
                                 float wf, float hf,
                                 const char *const *labels,
                                 const char *const *values, int n,
-                                const char *body, const char *footer)
+                                const char *body, const char *footer,
+                                const char *const *images,
+                                const char *const *symbols, bool grid)
 {
     if (!app) return;
     memset(&g_list_dlg, 0, sizeof(g_list_dlg));
@@ -264,7 +285,14 @@ static void dialog_publish_list(App *app, const char *title, DlgSelKind kind,
                  labels && labels[i] ? labels[i] : "");
         snprintf(g_list_dlg.values[i], sizeof(g_list_dlg.values[i]), "%s",
                  values && values[i] ? values[i] : "");
+        if (images && images[i] && images[i][0])
+            snprintf(g_list_dlg.row_images[i], sizeof(g_list_dlg.row_images[i]),
+                     "%s", images[i]);
+        if (symbols && symbols[i] && symbols[i][0])
+            snprintf(g_list_dlg.row_symbols[i], sizeof(g_list_dlg.row_symbols[i]),
+                     "%s", symbols[i]);
     }
+    g_list_dlg.grid = grid;
     list_dlg_send(app);
 }
 
@@ -853,7 +881,7 @@ void ui_build_modal_confirm(App *app)
     const char *cl[2] = {"确认", "取消"};
     dialog_publish_list(app, app->modal_title, DLG_SEL_CONFIRM, 0.44f, 0.29f,
                         cl, NULL, 2, app->modal_body,
-                        "A 确认 / B 取消");
+                        "A 确认 / B 取消", NULL, NULL, false);
 }
 
 /* ── Choice ───────────────────────────────────────────────────────────────── */
@@ -917,6 +945,11 @@ static void choice_default_cb(lv_event_t *e)
 void ui_build_modal_choice(App *app)
 {
     const char *opts[512];
+    const char *thumbs[64];
+    const char *symbols[64];
+    memset(thumbs, 0, sizeof(thumbs));
+    memset(symbols, 0, sizeof(symbols));
+    bool grid = false;
     int n = 0;
     app->core_scrolled = false;
     if (app->choice_purpose == CHOICE_CORE) {
@@ -974,6 +1007,24 @@ void ui_build_modal_choice(App *app)
         opts[0] = "7Z";
         opts[1] = "ZIP";
         opts[2] = "TAR";
+    } else if (app->choice_purpose == CHOICE_AVATAR) {
+        int nb = user_avatar_builtin_count();
+        if (nb > 62) nb = 62;
+        n = 0;
+        static char thumb_bufs[64][512];
+        for (int i = 0; i < nb; i++) {
+            const char *ap = user_avatar_builtin_path(i);
+            if (i < 64 && ap && ap[0]) {
+                snprintf(thumb_bufs[i], sizeof(thumb_bufs[i]), "A:%s", ap);
+                thumbs[i] = thumb_bufs[i];
+            }
+            opts[n++] = user_avatar_builtin_label(i);
+        }
+        symbols[nb] = LV_SYMBOL_PLUS;
+        opts[n++] = "选择图片…";
+        symbols[nb + 1] = LV_SYMBOL_REFRESH;
+        opts[n++] = "恢复默认头像";
+        grid = true;
     } else if (app->choice_purpose == CHOICE_TIMEZONE) {
         n = app_timezone_option_count(app);
         if (n > 64) n = 64;
@@ -1026,7 +1077,7 @@ void ui_build_modal_choice(App *app)
     if (app->choice_focus >= n) app->choice_focus = n - 1;
     dialog_publish_list(app, app->modal_title, DLG_SEL_CHOICE, 0.58f, 0.88f,
                         (const char *const *)opts, NULL, n, NULL,
-                        "A 确认 / B 取消");
+                        "A 确认 / B 取消", thumbs, symbols, grid);
 
     int current = -1;
     if (app->choice_purpose == CHOICE_TIMEZONE) {
@@ -1294,7 +1345,7 @@ static void menu_click_cb(lv_event_t *e)
     const char *menu_title = app->menu_game_id[0] ? "游戏选项" : "工具菜单";
     dialog_publish_list(app, menu_title, DLG_SEL_MENU, 0.68f, 0.90f,
                         (const char *const *)labels, NULL, n, NULL,
-                        "A 确认 / B 关闭");
+                        "A 确认 / B 关闭", NULL, NULL, false);
     if (ctx->index >= 0 && ctx->index < n) app_run_menu_action(app, acts[ctx->index]);
 }
 
@@ -1415,7 +1466,7 @@ void ui_build_modal_menu(App *app)
                    "{A} 执行 / {B} 关闭");
     ui_label_center(panel, hint, FONT_XS, PAL.text3, 0, h - 34, 560, 20);
     dialog_publish_list(app, menu_title, DLG_SEL_MENU, 0.68f, 0.90f,
-                        (const char *const *)labels, NULL, n, NULL, hint);
+                        (const char *const *)labels, NULL, n, NULL, hint, NULL, NULL, false);
 }
 
 /* ── Roots ────────────────────────────────────────────────────────────────── */
@@ -1607,7 +1658,7 @@ void ui_build_modal_help(App *app)
         }
         dialog_publish_list(app, "操作帮助", DLG_SEL_NONE, 0.60f, 0.84f,
                             hl, hv, hn, "手柄按键 / 键盘按键",
-                            "A / B / Esc 关闭");
+                            "A / B / Esc 关闭", NULL, NULL, false);
     }
     int desc_x = 36 + label_w;
     int desc_w = 768 - label_w - 14;
@@ -1685,7 +1736,7 @@ void ui_build_modal_editor_help(App *app)
         }
         dialog_publish_list(app, "文本编辑器", DLG_SEL_NONE, 0.54f, 0.72f,
                             el, ev, en, "手柄按键 / 键盘按键",
-                            "A / B 关闭");
+                            "A / B 关闭", NULL, NULL, false);
     }
     int y = 92;
     for (int i = 0; i < n; i++) {

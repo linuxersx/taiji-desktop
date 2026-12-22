@@ -53,6 +53,7 @@ static const Entry ENTRIES[] = {
     {"显示", "Display"},
     {"手柄", "Controller"},
     {"系统", "System"},
+    {"用户", "User"},
     {"关于", "About"},
     {"游戏目录与扫描工具", "Game folders and scanning"},
     {"启动命令与模拟器", "Launch commands and emulators"},
@@ -1404,6 +1405,38 @@ static const Entry ENTRIES[] = {
     {"ArmDeck 安装器", "ArmDeck Installer"},
     {"ArmDeck 启动选择器", "ArmDeck Picker"},
 
+    /* 待机锁屏 */
+    {"已锁定", "Locked"},
+    {"按手柄按键 3 次解锁", "Press any controller button 3 times to unlock"},
+    {"按任意手柄按键 3 次解锁", "Press any controller button 3 times to unlock"},
+    {"按同一手柄按键 3 次解锁",
+     "Press the same controller button 3 times to unlock"},
+    {"连按同一手柄按键 3 次解锁",
+     "Press the same controller button 3 times in a row to unlock"},
+    {"仅手柄按键有效（Home 与截图键除外）",
+     "Controller buttons only (Home and Capture are ignored)"},
+    {"方向键", "D-Pad"},
+    {"充电中", "Charging"},
+    {"已充满", "Fully charged"},
+
+    /* 用户头像（Linux AccountsService / ~/.face） */
+    {"用户头像", "User avatar"},
+    {"已自定义", "Custom"},
+    {"选择图片…", "Choose image…"},
+    {"恢复默认头像", "Reset to default avatar"},
+    {"选择用户头像", "Choose user avatar"},
+    {"选择内置头像，或使用自己的图片", "Choose a built-in avatar or use your own image"},
+    {"当前用户", "Current User"},
+    {"头像与账户信息", "Avatar and account"},
+    {"选择头像图片", "Choose avatar image"},
+    {"头像已更新", "Avatar updated"},
+    {"已恢复默认头像", "Default avatar restored"},
+    {"头像更新失败", "Failed to update avatar"},
+    {"图片无法读取", "Cannot read image"},
+    {"无法写入头像文件", "Cannot write avatar file"},
+    {"输入图片路径，例如 ~/Pictures/avatar.png；支持 PNG/JPG/WebP/BMP。",
+     "Enter an image path, e.g. ~/Pictures/avatar.png; PNG/JPG/WebP/BMP supported."},
+
 };
 
 static const Entry PHRASES[] = {
@@ -1518,6 +1551,10 @@ static const Entry PHRASES[] = {
     {"玻璃渐变", "Glass Gradient"},
     {"无边框", "Borderless"},
     {"自定义壁纸", "Custom Wallpaper"},
+    {"主页壁纸", "Home Wallpaper"},
+    {"锁屏壁纸", "Lock Screen Wallpaper"},
+    {"输入图片路径，例如 ~/Pictures/wallpaper.png；支持 PNG/JPG/WebP/BMP。",
+     "Enter an image path, e.g. ~/Pictures/wallpaper.png; supports PNG/JPG/WebP/BMP."},
     {"恢复默认壁纸", "Reset Wallpaper"},
     {"未设置", "Not set"},
     {"Wii U 风格", "Wii U Style"},

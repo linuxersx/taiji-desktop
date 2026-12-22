@@ -10,6 +10,7 @@
 #include "external_osk.h"
 #include "store_cache.h"
 #include "theme.h"
+#include "layout_home_util.h"
 #include "util.h"
 
 #include <pthread.h>
@@ -1174,6 +1175,53 @@ static void store_refresh_btn_cb(lv_event_t *e)
     app_input(lv_event_get_user_data(e), IN_Y, NULL);
 }
 
+static bool store_iisu_layout(void)
+{
+    const ThemeStyle *st = theme_style();
+    if (!st) return false;
+    const char *engine = st->layout_ui.home_engine;
+    if (engine && *engine) return strcmp(engine, "iisu") == 0;
+    return st->layout[0] && strcmp(st->layout, "iisu_home") == 0;
+}
+
+/* Both iiSU and Switch use the translucent wallpaper-backed shell for the
+ * store category rail; Desktop keeps its flat panel. */
+static bool store_glass_layout(void)
+{
+    const ThemeStyle *st = theme_style();
+    if (!st) return false;
+    const char *engine = st->layout_ui.home_engine;
+    if (engine && *engine)
+        return strcmp(engine, "iisu") == 0 || strcmp(engine, "switch") == 0;
+    const char *id = st->layout;
+    return id && (strcmp(id, "iisu_home") == 0 ||
+                  strcmp(id, "switch_home") == 0);
+}
+
+static void store_apply_glass_panel(App *app, lv_obj_t *panel, int radius,
+                                    bool shadow)
+{
+    bool light = PAL.is_light;
+    int opacity = app ? app->config.glass_opacity : 70;
+    int tint = app ? app->config.glass_tint : 0;
+    bool outline = app ? app->config.glass_outline : true;
+    uint32_t base = light ? 0xFFFFFFFF
+                          : (store_iisu_layout() ? 0xFF111A31 : PAL.card);
+    uint32_t col = lh_glass_tint_panel(base, tint, light);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(col), 0);
+    lv_obj_set_style_bg_opa(panel, (lv_opa_t)lh_glass_alpha(opacity), 0);
+    lv_obj_set_style_radius(panel, radius, 0);
+    lv_obj_set_style_border_width(panel, 2, 0);
+    lv_obj_set_style_border_color(panel, lv_color_hex(0xFFFFFFFF), 0);
+    lv_obj_set_style_border_opa(panel, outline ? (light ? 235 : 64) : 0, 0);
+    if (shadow) {
+        lv_obj_set_style_shadow_width(panel, 26, 0);
+        lv_obj_set_style_shadow_color(panel, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_shadow_opa(panel, light ? 45 : 90, 0);
+        lv_obj_set_style_shadow_offset_y(panel, 6, 0);
+    }
+}
+
 void ui_build_store(App *app)
 {
     g_store_viewport = NULL;
@@ -1212,15 +1260,19 @@ void ui_build_store(App *app)
     }
 
     lv_obj_t *side = ui_comp_card(app->ui.root, side_x, L->rail_y, side_w, side_h, 18);
-    if (flat) {
-        lv_obj_set_style_bg_color(side, lv_color_hex(PAL.card), 0);
-        lv_obj_set_style_bg_opa(side, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(side, 28, 0);
+    if (store_glass_layout()) {
+        store_apply_glass_panel(app, side, 28, true);
     } else {
-        lv_obj_set_style_bg_opa(side, LV_OPA_TRANSP, 0);
+        if (flat) {
+            lv_obj_set_style_bg_color(side, lv_color_hex(PAL.card), 0);
+            lv_obj_set_style_bg_opa(side, LV_OPA_COVER, 0);
+            lv_obj_set_style_radius(side, 28, 0);
+        } else {
+            lv_obj_set_style_bg_opa(side, LV_OPA_TRANSP, 0);
+        }
+        lv_obj_set_style_border_width(side, 1, 0);
+        lv_obj_set_style_border_color(side, lv_color_hex(PAL.border), 0);
     }
-    lv_obj_set_style_border_width(side, 1, 0);
-    lv_obj_set_style_border_color(side, lv_color_hex(PAL.border), 0);
     lv_obj_remove_flag(side, LV_OBJ_FLAG_SCROLLABLE);
     /* Static frosted background + scrolling rows inside. */
     lv_obj_t *side_sc = lv_obj_create(side);

@@ -13,7 +13,7 @@
 #include <unistd.h>
 
 Palette PAL;
-lv_font_t *FONT_XS, *FONT_SM, *FONT_MD, *FONT_LG, *FONT_XL, *FONT_XXL, *FONT_HERO;
+lv_font_t *FONT_XS, *FONT_SM, *FONT_MD, *FONT_LG, *FONT_XL, *FONT_XXL, *FONT_HERO, *FONT_CLOCK;
 static void *font_data;
 static size_t font_data_size;
 
@@ -828,6 +828,7 @@ void theme_set_scale(float scale)
     destroy_font(FONT_XL);
     destroy_font(FONT_XXL);
     destroy_font(FONT_HERO);
+    destroy_font(FONT_CLOCK);
 
     if (!font_data) {
         
@@ -837,6 +838,7 @@ void theme_set_scale(float scale)
         FONT_XL = (lv_font_t *)&lv_font_montserrat_28;
         FONT_XXL = (lv_font_t *)&lv_font_montserrat_32;
         FONT_HERO = (lv_font_t *)&lv_font_montserrat_48;
+        FONT_CLOCK = FONT_HERO;
         return;
     }
 
@@ -848,6 +850,10 @@ void theme_set_scale(float scale)
         if (px > 240) px = 240;
         *out[i] = make_font(px);
     }
+    int clock_px = (int)lroundf(64.0f * scale);
+    if (clock_px < 9) clock_px = 9;
+    if (clock_px > 280) clock_px = 280;
+    FONT_CLOCK = make_font(clock_px);
 }
 
 void theme_init(void)
@@ -881,7 +887,7 @@ void theme_init(void)
     }
     free(font_path);
     g_font_scale = 0.0f;
-    FONT_XS = FONT_SM = FONT_MD = FONT_LG = FONT_XL = FONT_XXL = FONT_HERO = NULL;
+    FONT_XS = FONT_SM = FONT_MD = FONT_LG = FONT_XL = FONT_XXL = FONT_HERO = FONT_CLOCK = NULL;
     theme_set_scale(1.0f);
 }
 

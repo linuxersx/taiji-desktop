@@ -51,6 +51,8 @@ uniform float u_focus_r;
 uniform vec3 u_focus_c1;
 uniform vec3 u_focus_c2;
 uniform float u_focus_rainbow;
+uniform float u_crt_on;
+uniform float u_crt_t;
 out vec4 o_color;
 
 vec3 hsv2rgb(vec3 c)
@@ -61,6 +63,46 @@ vec3 hsv2rgb(vec3 c)
 
 void main()
 {
+    if (u_crt_on > 0.5) {
+        float t = clamp(u_crt_t, 0.0, 1.0);
+        float sx = 1.0, sy = 1.0, bright = 1.0, fadeout = 1.0;
+        if (t < 0.58) {
+            float k = t / 0.58;
+            sy = mix(1.0, 0.014, pow(k, 1.8));
+            sx = 1.0;
+            bright = 1.0 + 1.6 * k * k;
+        } else if (t < 0.86) {
+            float k = (t - 0.58) / 0.28;
+            sy = mix(0.014, 0.010, k);
+            sx = mix(1.0, 0.012, k * k);
+            bright = mix(2.6, 3.8, k);
+        } else {
+            float k = (t - 0.86) / 0.14;
+            sy = 0.010;
+            sx = 0.012;
+            bright = 3.8;
+            fadeout = 1.0 - clamp(k, 0.0, 1.0);
+        }
+        vec2 src = (v_uv - 0.5) / vec2(max(sx, 0.001), max(sy, 0.001)) + 0.5;
+        vec2 suv = vec2(src.x, 1.0 - src.y);
+        vec4 cu = texture(u_overlay, clamp(suv, 0.0, 1.0));
+        float inside = step(0.0, src.x) * step(src.x, 1.0) *
+                       step(0.0, src.y) * step(src.y, 1.0);
+        vec3 col = cu.rgb * cu.a * bright;
+        col = mix(col, vec3(1.0), clamp((bright - 1.0) * 0.18, 0.0, 0.85));
+        col *= inside * fadeout;
+        vec2 p = v_uv - 0.5;
+        float dx = abs(p.x) / max(sx * 0.5, 0.004);
+        float dy = abs(p.y) / max(sy * 0.5, 0.004);
+        float core = exp(-(dx * dx * 0.55 + dy * dy * 0.55));
+        float line_glow = exp(-(p.y * p.y) / max(sy * sy * 5.0, 1e-7)) *
+                          (1.0 - smoothstep(sx * 0.5, sx * 0.5 + 0.035, abs(p.x)));
+        float glow_amt = 0.35 + 0.40 * clamp(bright * 0.25, 0.0, 1.0);
+        col += vec3(0.72, 0.86, 1.0) *
+               (0.34 * line_glow + 0.28 * core) * glow_amt * fadeout;
+        o_color = vec4(clamp(col, 0.0, 1.0) * u_fade, 1.0 * u_fade);
+        return;
+    }
     vec4 ui = texture(u_overlay, vec2(v_uv.x, 1.0 - v_uv.y));
     /* LVGL stores straight (non-premultiplied) ARGB.  Keep the surface alpha:
      * transparent desktop pixels must let the compositor wallpaper show
@@ -225,6 +267,12 @@ public:
     }
 
     void set_fade(float f) override { fade_ = std::max(0.0f, std::min(1.0f, f)); }
+    bool crt_supported() const override { return true; }
+    void set_crt(float t, bool on) override
+    {
+        crt_on_ = on;
+        crt_t_ = std::max(0.0f, std::min(1.0f, t));
+    }
 
     void set_reduce_motion(bool on) override { reduce_motion_ = on; }
     void set_focus_style(uint32_t rgb1, uint32_t rgb2, bool rainbow) override
@@ -314,6 +362,9 @@ public:
                         focus_c2_[0], focus_c2_[1], focus_c2_[2]);
             glUniform1f(glGetUniformLocation(prog_, "u_focus_rainbow"),
                         focus_rainbow_ ? 1.0f : 0.0f);
+            glUniform1f(glGetUniformLocation(prog_, "u_crt_on"),
+                        crt_on_ ? 1.0f : 0.0f);
+            glUniform1f(glGetUniformLocation(prog_, "u_crt_t"), crt_t_);
             glBindVertexArray(vao_);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             glBindVertexArray(0);
@@ -343,6 +394,8 @@ private:
     int w_ = 0, h_ = 0;
     bool has_overlay_ = false;
     float fade_ = 1.0f;
+    bool crt_on_ = false;
+    float crt_t_ = 0.0f;
     float focus_[4] = {0, 0, 0, 0};
     float focus_target_[4] = {0, 0, 0, 0};
     float focus_r_ = 8.0f;

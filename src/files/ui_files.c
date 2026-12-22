@@ -179,6 +179,7 @@ bool app_files_pick_supported(App *app)
            app->text_purpose == TEXT_ROOT_PICK ||
            app->text_purpose == TEXT_MEDIA_PICK ||
            app->text_purpose == TEXT_WALLPAPER_PICK ||
+           app->text_purpose == TEXT_AVATAR_PICK ||
            app->text_purpose == TEXT_APP_ICON ||
            app->text_purpose == TEXT_EXTRACT_DIR ||
            app->text_purpose == TEXT_SMB_SHARE_PATH ||
@@ -189,7 +190,8 @@ void app_files_pick_start(App *app)
 {
     if (!app_files_pick_supported(app)) return;
     bool pick_file = app->text_purpose == TEXT_APP_ICON ||
-                     app->text_purpose == TEXT_WALLPAPER_PICK;
+                     app->text_purpose == TEXT_WALLPAPER_PICK ||
+                     app->text_purpose == TEXT_AVATAR_PICK;
     char start[PATH_MAX];
     char *expanded = app->input_buf[0] ? path_absolute(app->input_buf) : NULL;
     if (expanded && fs_is_dir(expanded)) {
@@ -228,7 +230,8 @@ static void files_pick_restore_text(App *app)
     bool extract = app->text_purpose == TEXT_EXTRACT_DIR;
     bool root_pick = app->text_purpose == TEXT_ROOT_PICK ||
                       app->text_purpose == TEXT_MEDIA_PICK ||
-                      app->text_purpose == TEXT_WALLPAPER_PICK;
+                      app->text_purpose == TEXT_WALLPAPER_PICK ||
+                      app->text_purpose == TEXT_AVATAR_PICK;
     app->files_pick = FILES_PICK_NONE;
     app->screen = extract ? SCREEN_FILES : screen;
     app->status_on_bar = false;
@@ -310,11 +313,32 @@ static void files_pick_accept(App *app, const char *path)
         app->menu_bar_focus = false;
         app->side_nav = false;
         app->screen = ret;
-        free(app->config.wallpaper_path);
-        app->config.wallpaper_path = abs;
+        char **slot = app->wallpaper_lock ? &app->config.lock_wallpaper_path
+                                          : &app->config.wallpaper_path;
+        free(*slot);
+        *slot = abs;
         app_save_settings(app);
         app_rebuild(app);
         ui_toast(app, "壁纸已更新");
+        return;
+    }
+    if (app->text_purpose == TEXT_AVATAR_PICK) {
+        char *abs = path_absolute(path);
+        if (!abs || !file_exists(abs) || !util_is_image_path(abs)) {
+            free(abs);
+            ui_toast(app, "请选择 PNG/JPG/WebP/BMP 图片");
+            return;
+        }
+        Screen ret = app->files_pick_return;
+        app->files_pick = FILES_PICK_NONE;
+        app->modal = MODAL_NONE;
+        app->status_on_bar = false;
+        app->nav_on_bar = false;
+        app->menu_bar_focus = false;
+        app->side_nav = false;
+        app->screen = ret;
+        app_apply_avatar_file(app, abs);
+        free(abs);
         return;
     }
     if (app->text_purpose == TEXT_EXTRACT_DIR) {

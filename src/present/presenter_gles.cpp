@@ -19,7 +19,10 @@ Presenter* gpu_create_presenter_gles(void*, std::string*) { return nullptr; }
 #include <GLES3/gl3.h>
 
 #include <algorithm>
+#include <utility>
+#include <unordered_map>
 #include <cstdio>
+#include <cmath>
 #include <cstring>
 #include <cstdlib>
 
@@ -58,6 +61,11 @@ uniform float u_slide_on;
 uniform float u_slide_t;
 uniform float u_slide_px;
 uniform vec2 u_slide_band;
+uniform float u_crt_on;
+uniform float u_crt_t;
+uniform float u_page_on;
+uniform vec4 u_page_rect;
+uniform float u_page_radius;
 out vec4 o_color;
 
 vec3 hsv2rgb(vec3 c)
@@ -68,6 +76,47 @@ vec3 hsv2rgb(vec3 c)
 
 void main()
 {
+    if (u_crt_on > 0.5) {
+        float t = clamp(u_crt_t, 0.0, 1.0);
+        float sx = 1.0, sy = 1.0, bright = 1.0, fadeout = 1.0;
+        if (t < 0.58) {
+            float k = t / 0.58;
+            sy = mix(1.0, 0.014, pow(k, 1.8));
+            sx = 1.0;
+            bright = 1.0 + 1.6 * k * k;
+        } else if (t < 0.86) {
+            float k = (t - 0.58) / 0.28;
+            sy = mix(0.014, 0.010, k);
+            sx = mix(1.0, 0.012, k * k);
+            bright = mix(2.6, 3.8, k);
+        } else {
+            float k = (t - 0.86) / 0.14;
+            sy = 0.010;
+            sx = 0.012;
+            bright = 3.8;
+            fadeout = 1.0 - clamp(k, 0.0, 1.0);
+        }
+        vec2 src = (v_uv - 0.5) / vec2(max(sx, 0.001), max(sy, 0.001)) + 0.5;
+        vec2 suv = vec2(src.x, u_flip > 0.5 ? 1.0 - src.y : src.y);
+        vec4 cu = texture(u_overlay, clamp(suv, 0.0, 1.0));
+        float inx = step(0.0, src.x) * step(src.x, 1.0);
+        float iny = step(0.0, src.y) * step(src.y, 1.0);
+        float inside = inx * iny;
+        vec3 col = cu.rgb * cu.a * bright;
+        col = mix(col, vec3(1.0), clamp((bright - 1.0) * 0.18, 0.0, 0.85));
+        col *= inside * fadeout;
+        vec2 p = v_uv - 0.5;
+        float dx = abs(p.x) / max(sx * 0.5, 0.004);
+        float dy = abs(p.y) / max(sy * 0.5, 0.004);
+        float core = exp(-(dx * dx * 0.55 + dy * dy * 0.55));
+        float line_glow = exp(-(p.y * p.y) / max(sy * sy * 5.0, 1e-7)) *
+                          (1.0 - smoothstep(sx * 0.5, sx * 0.5 + 0.035, abs(p.x)));
+        float glow_amt = 0.35 + 0.40 * clamp(bright * 0.25, 0.0, 1.0);
+        col += vec3(0.72, 0.86, 1.0) *
+               (0.34 * line_glow + 0.28 * core) * glow_amt * fadeout;
+        o_color = vec4(clamp(col, 0.0, 1.0) * u_fade, 1.0 * u_fade);
+        return;
+    }
     vec2 tuv = vec2(v_uv.x, u_flip > 0.5 ? 1.0 - v_uv.y : v_uv.y);
     vec4 ui;
     if (u_slide_on > 0.5 && u_flip > 0.5) {
@@ -97,8 +146,31 @@ void main()
     vec3 c = ui.rgb * ui.a;
     float out_a = ui.a;
 
+    if (u_page_on > 0.5) {
+        vec2 pp = vec2(v_uv.x * u_img_size.x,
+                       (1.0 - v_uv.y) * u_img_size.y);
+        vec2 hsz = u_page_rect.zw * 0.5;
+        vec2 ctr = u_page_rect.xy + hsz;
+        float rad = min(u_page_radius, min(hsz.x, hsz.y));
+        vec2 dq = abs(pp - ctr) - hsz + vec2(rad);
+        float sd = length(max(dq, vec2(0.0))) +
+                   min(max(dq.x, dq.y), 0.0) - rad;
+        float cov = clamp(0.5 - sd, 0.0, 1.0);
+        /* The tiled grid pass already drew the panel background and tiles
+         * beneath this overlay pass; punch a rounded hole so the old LVGL
+         * grid cannot show through, while leaving focus-ring drawing intact. */
+        c *= (1.0 - cov);
+        out_a *= (1.0 - cov);
+    }
+
     if (u_focus_on > 0.5) {
         vec2 p = vec2(v_uv.x * u_size.x, (1.0 - v_uv.y) * u_size.y);
+        vec2 fq = abs(p - (u_focus.xy + u_focus.zw * 0.5)) -
+                  u_focus.zw * 0.5;
+        if (fq.x > 8.0 || fq.y > 8.0) {
+            o_color = vec4(c * u_fade, out_a * u_fade);
+            return;
+        }
         float inset = 3.0;
         vec2 ctr = u_focus.xy + u_focus.zw * 0.5;
         vec2 half_sz = max(u_focus.zw * 0.5 - vec2(inset), vec2(1.0));
@@ -125,7 +197,7 @@ void main()
                 float t = 0.5 + 0.5 * sin(ang + u_phase * 6.2831853);
                 ring_col = mix(u_focus_c1, u_focus_c2, t);
             }
-            c = mix(c, ring_col * band, 0.97);
+            c = mix(c, ring_col, band * 0.97);
             /* The ring must stay visible even when it wraps a transparent
              * region of the desktop. */
             out_a = max(out_a, band * 0.97);
@@ -164,6 +236,61 @@ void main()
     if (cov <= 0.002) discard;
     vec4 c = texture(u_img, vec2(v_uv.x, 1.0 - v_uv.y));
     float a = c.a * cov * u_alpha;
+    o_color = vec4(c.rgb * a, a);
+}
+)GLSL";
+
+const char* kTileFS = R"GLSL(
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_tex;
+uniform vec2 u_img_size;
+uniform vec4 u_rect;
+uniform vec4 u_panel;
+uniform float u_panel_radius;
+uniform float u_tile_radius;
+uniform float u_fade;
+uniform float u_placeholder;
+uniform vec4 u_color;
+out vec4 o_color;
+
+void main()
+{
+    vec2 p = vec2(v_uv.x * u_img_size.x, (1.0 - v_uv.y) * u_img_size.y);
+    vec2 hsz = u_panel.zw * 0.5;
+    vec2 ctr = u_panel.xy + hsz;
+    float rad = min(u_panel_radius, min(hsz.x, hsz.y));
+    vec2 dq = abs(p - ctr) - hsz + vec2(rad);
+    float psd = length(max(dq, vec2(0.0))) + min(max(dq.x, dq.y), 0.0) - rad;
+    if (psd > 0.5) discard;
+    float pcov = clamp(0.5 - psd, 0.0, 1.0);
+    vec2 q = (p - u_rect.xy) / max(u_rect.zw, vec2(1.0));
+    if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) discard;
+    vec4 c;
+    float cov = 1.0;
+    if (u_placeholder > 0.5) {
+        vec2 lp = q * u_rect.zw - u_rect.zw * 0.5;
+        vec2 b = max(u_rect.zw * 0.5 - vec2(1.0), vec2(1.0));
+        float tr = min(u_tile_radius, min(b.x, b.y));
+        vec2 tq = abs(lp) - b + vec2(tr);
+        float tsd = length(max(tq, vec2(0.0))) + min(max(tq.x, tq.y), 0.0) - tr;
+        cov = clamp(0.5 - tsd, 0.0, 1.0);
+        c = u_color;
+    } else {
+        c = texture(u_tex, q);
+        if (u_tile_radius > 0.5) {
+            vec2 lp = q * u_rect.zw - u_rect.zw * 0.5;
+            vec2 b = max(u_rect.zw * 0.5 - vec2(1.0), vec2(1.0));
+            float tr = min(u_tile_radius, min(b.x, b.y));
+            vec2 tq = abs(lp) - b + vec2(tr);
+            float tsd = length(max(tq, vec2(0.0))) +
+                        min(max(tq.x, tq.y), 0.0) - tr;
+            cov = clamp(0.5 - tsd, 0.0, 1.0);
+        }
+    }
+    float a = c.a * cov * pcov * u_fade;
+    if (a <= 0.001) discard;
     o_color = vec4(c.rgb * a, a);
 }
 )GLSL";
@@ -416,6 +543,16 @@ static float focus_ease_out(float t)
 
 class GLESPresenter final : public Presenter {
 public:
+    struct GridTileTex {
+        GLuint tex = 0;
+        int w = 0;
+        int h = 0;
+    };
+    struct GridTileDraw {
+        int id = 0;
+        float x = 0, y = 0, w = 0, h = 0, radius = 0;
+        uint32_t color = 0;
+    };
     explicit GLESPresenter(SDL_Window* win) : win_(win) {}
     ~GLESPresenter() override { release(); }
 
@@ -454,6 +591,9 @@ public:
             *err = std::string("GLES link failed: ") + log;
             return false;
         }
+        pg_loc_on_ = glGetUniformLocation(prog_, "u_page_on");
+        pg_loc_rect_ = glGetUniformLocation(prog_, "u_page_rect");
+        pg_loc_radius_ = glGetUniformLocation(prog_, "u_page_radius");
         glGenVertexArrays(1, &vao_);
         GLuint gvs = compile(GL_VERTEX_SHADER, kGlassVS, err);
         GLuint gfs = gvs ? compile(GL_FRAGMENT_SHADER, kGlassFS, err) : 0;
@@ -501,6 +641,37 @@ public:
             }
             if (zvs) glDeleteShader(zvs);
             if (zfs) glDeleteShader(zfs);
+        }
+        {
+            GLuint tvs = compile(GL_VERTEX_SHADER, kVS, err);
+            GLuint tfs = tvs ? compile(GL_FRAGMENT_SHADER, kTileFS, err) : 0;
+            if (tvs && tfs) {
+                tile_prog_ = glCreateProgram();
+                glAttachShader(tile_prog_, tvs);
+                glAttachShader(tile_prog_, tfs);
+                glLinkProgram(tile_prog_);
+                GLint tlink = 0;
+                glGetProgramiv(tile_prog_, GL_LINK_STATUS, &tlink);
+                if (tlink) {
+                    tile_loc_tex_ = glGetUniformLocation(tile_prog_, "u_tex");
+                    tile_loc_img_size_ = glGetUniformLocation(tile_prog_, "u_img_size");
+                    tile_loc_rect_ = glGetUniformLocation(tile_prog_, "u_rect");
+                    tile_loc_panel_ = glGetUniformLocation(tile_prog_, "u_panel");
+                    tile_loc_panel_radius_ = glGetUniformLocation(tile_prog_, "u_panel_radius");
+                    tile_loc_tile_radius_ = glGetUniformLocation(tile_prog_, "u_tile_radius");
+                    tile_loc_fade_ = glGetUniformLocation(tile_prog_, "u_fade");
+                    tile_loc_placeholder_ = glGetUniformLocation(tile_prog_, "u_placeholder");
+                    tile_loc_color_ = glGetUniformLocation(tile_prog_, "u_color");
+                } else {
+                    char tlog[2048] = {0};
+                    glGetProgramInfoLog(tile_prog_, sizeof(tlog), nullptr, tlog);
+                    fprintf(stderr, "[presenter] tile link failed: %s\n", tlog);
+                    glDeleteProgram(tile_prog_);
+                    tile_prog_ = 0;
+                }
+            }
+            if (tvs) glDeleteShader(tvs);
+            if (tfs) glDeleteShader(tfs);
         }
         if (glass_ok_) {
             gl_.wall = glGetUniformLocation(glass_prog_, "u_wall");
@@ -602,6 +773,12 @@ public:
     }
 
     void set_fade(float f) override { fade_ = std::max(0.0f, std::min(1.0f, f)); }
+    bool crt_supported() const override { return true; }
+    void set_crt(float t, bool on) override
+    {
+        crt_on_ = on;
+        crt_t_ = std::max(0.0f, std::min(1.0f, t));
+    }
 
     bool glass_supported() const override { return glass_ok_; }
 
@@ -664,7 +841,6 @@ public:
     {
         if (!rgba || w <= 0 || h <= 0) {
             if (zoom_tex_) { glDeleteTextures(1, &zoom_tex_); zoom_tex_ = 0; }
-        if (slide_tex_) { glDeleteTextures(1, &slide_tex_); slide_tex_ = 0; }
             zoom_img_w_ = zoom_img_h_ = 0;
             return;
         }
@@ -743,6 +919,9 @@ public:
                     (float)tw, (float)th);
         glUniform1f(glGetUniformLocation(prog_, "u_focus_on"), 0.0f);
         glUniform1f(glGetUniformLocation(prog_, "u_slide_on"), 0.0f);
+        glUniform1f(glGetUniformLocation(prog_, "u_crt_on"), 0.0f);
+        glUniform1f(glGetUniformLocation(prog_, "u_crt_t"), 0.0f);
+        glUniform1f(pg_loc_on_, 0.0f);
         glBindVertexArray(vao_);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glBindVertexArray(0);
@@ -765,6 +944,212 @@ public:
     }
 
     void slide_clear() override { slide_on_ = false; }
+
+    bool page_slide_supported() const override
+    {
+        return prog_ != 0 && tile_prog_ != 0;
+    }
+
+    void page_slide_reset() override
+    {
+        for (auto& kv : gtiles_) {
+            if (kv.second.tex) glDeleteTextures(1, &kv.second.tex);
+        }
+        gtiles_.clear();
+        if (grid_bg_tex_) { glDeleteTextures(1, &grid_bg_tex_); grid_bg_tex_ = 0; }
+        grid_bg_w_ = grid_bg_h_ = 0;
+        for (int i = 0; i < 3; i++) gpage_n_[i] = 0;
+        grid_on_ = false;
+        grid_off_ = 0.0f;
+    }
+
+    bool page_slide_upload_bg(const uint32_t* fb, int fb_w, int fb_h,
+                              int stride, int x, int y, int w, int h) override
+    {
+        if (!fb || fb_w <= 0 || fb_h <= 0) return false;
+        if (stride <= 0) stride = fb_w;
+        if (x < 0 || y < 0 || w <= 0 || h <= 0) return false;
+        if (x + w > fb_w || y + h > fb_h) return false;
+        if (!grid_bg_tex_ || grid_bg_w_ != w || grid_bg_h_ != h) {
+            if (grid_bg_tex_) glDeleteTextures(1, &grid_bg_tex_);
+            glGenTextures(1, &grid_bg_tex_);
+            glBindTexture(GL_TEXTURE_2D, grid_bg_tex_);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA,
+                         GL_UNSIGNED_BYTE, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            grid_bg_w_ = w;
+            grid_bg_h_ = h;
+        }
+        glBindTexture(GL_TEXTURE_2D, grid_bg_tex_);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, stride);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA,
+                        GL_UNSIGNED_BYTE,
+                        fb + (size_t)y * (size_t)stride + (size_t)x);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        return true;
+    }
+
+    void page_slide_geometry(int x, int y, int w, int h, int radius) override
+    {
+        grid_rx_ = (float)x; grid_ry_ = (float)y;
+        grid_rw_ = (float)w; grid_rh_ = (float)h;
+        grid_rad_ = (float)radius;
+    }
+
+    bool page_tile_upload(int id, const uint32_t* pixels, int w, int h,
+                          int stride) override
+    {
+        if (id <= 0 || !pixels || w <= 0 || h <= 0) return false;
+        if (stride <= 0) stride = w;
+        GridTileTex& t = gtiles_[id];
+        if (!t.tex || t.w != w || t.h != h) {
+            if (t.tex) glDeleteTextures(1, &t.tex);
+            glGenTextures(1, &t.tex);
+            glBindTexture(GL_TEXTURE_2D, t.tex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA,
+                         GL_UNSIGNED_BYTE, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            t.w = w;
+            t.h = h;
+        }
+        glBindTexture(GL_TEXTURE_2D, t.tex);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, stride);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA,
+                        GL_UNSIGNED_BYTE, pixels);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        return true;
+    }
+
+    void page_tile_free(int id) override
+    {
+        auto it = gtiles_.find(id);
+        if (it == gtiles_.end()) return;
+        if (it->second.tex) glDeleteTextures(1, &it->second.tex);
+        gtiles_.erase(it);
+    }
+
+    bool page_tiles_set(int offset, const PresentGridTile* tiles, int count) override
+    {
+        if (offset < -1 || offset > 1 || count < 0 ||
+            count > PRESENT_GRID_MAX_TILES)
+            return false;
+        int pi = offset + 1;
+        if (count > 0 && !tiles) return false;
+        for (int i = 0; i < count; i++) {
+            GridTileDraw& d = gpage_[pi][i];
+            d.id = tiles[i].id;
+            d.x = tiles[i].x; d.y = tiles[i].y;
+            d.w = tiles[i].w; d.h = tiles[i].h;
+            d.radius = tiles[i].radius;
+            d.color = tiles[i].color;
+        }
+        gpage_n_[pi] = count;
+        return true;
+    }
+
+    void page_slide_offset(float dx) override { grid_off_ = dx; }
+    void page_slide_show(bool on) override
+    {
+        grid_on_ = on;
+        if (!on) grid_off_ = 0.0f;
+    }
+    void page_slide_clear() override { grid_on_ = false; grid_off_ = 0.0f; }
+    bool page_slide_active() const override
+    {
+        return grid_on_ && grid_bg_tex_ != 0 &&
+               grid_rw_ > 0.0f && grid_rh_ > 0.0f;
+    }
+
+    void draw_grid_pass(int dw, int dh)
+    {
+        if (!tile_prog_ || !grid_bg_tex_ || tex_w_ <= 0 || tex_h_ <= 0 ||
+            grid_rw_ <= 0.0f || grid_rh_ <= 0.0f)
+            return;
+        glUseProgram(tile_prog_);
+        glActiveTexture(GL_TEXTURE0);
+        glUniform1i(tile_loc_tex_, 0);
+        glUniform2f(tile_loc_img_size_, (float)tex_w_, (float)tex_h_);
+        glUniform4f(tile_loc_panel_, grid_rx_, grid_ry_,
+                    grid_rw_, grid_rh_);
+        glUniform1f(tile_loc_panel_radius_, grid_rad_);
+        glUniform1f(tile_loc_fade_, fade_);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glDisable(GL_DEPTH_TEST);
+        float scx = w_ > 0 ? (float)dw / (float)w_ : 1.0f;
+        float scy = h_ > 0 ? (float)dh / (float)h_ : 1.0f;
+        auto draw_one = [&](GLuint tex, float x, float y, float w, float h,
+                            float radius, uint32_t color, bool placeholder) {
+            if (w <= 0.0f || h <= 0.0f) return;
+            float ix1 = std::max(x, grid_rx_);
+            float iy1 = std::max(y, grid_ry_);
+            float ix2 = std::min(x + w, grid_rx_ + grid_rw_);
+            float iy2 = std::min(y + h, grid_ry_ + grid_rh_);
+            if (ix2 <= ix1 || iy2 <= iy1) return;
+            int sx = (int)std::floor(ix1 * scx);
+            int sy = (int)std::floor(iy1 * scy);
+            int sw = (int)std::ceil(ix2 * scx) - sx;
+            int sh = (int)std::ceil(iy2 * scy) - sy;
+            if (sw <= 0 || sh <= 0) return;
+            int gx = sx, gy = dh - (sy + sh);
+            if (gx < 0) { sw += gx; gx = 0; }
+            if (gy < 0) { sh += gy; gy = 0; }
+            if (gx + sw > dw) sw = dw - gx;
+            if (gy + sh > dh) sh = dh - gy;
+            if (sw <= 0 || sh <= 0) return;
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(gx, gy, sw, sh);
+            glBindTexture(GL_TEXTURE_2D, placeholder ? 0 : tex);
+            glUniform1f(tile_loc_placeholder_, placeholder ? 1.0f : 0.0f);
+            glUniform4f(tile_loc_rect_, x, y, w, h);
+            glUniform1f(tile_loc_tile_radius_, radius);
+            if (placeholder) {
+                float a = (float)((color >> 24) & 0xFF) / 255.0f;
+                glUniform4f(tile_loc_color_,
+                            (float)((color >> 16) & 0xFF) / 255.0f,
+                            (float)((color >> 8) & 0xFF) / 255.0f,
+                            (float)(color & 0xFF) / 255.0f, a);
+            }
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        };
+        glBindVertexArray(vao_);
+        draw_one(grid_bg_tex_, grid_rx_, grid_ry_, grid_rw_, grid_rh_,
+                 0.0f, 0xFFFFFFFFu, false);
+        for (int pi = 0; pi < 3; pi++) {
+            int poff = pi - 1;
+            float base_x = grid_rx_ + (float)poff * grid_rw_ + grid_off_;
+            for (int i = 0; i < gpage_n_[pi]; i++) {
+                const GridTileDraw& t = gpage_[pi][i];
+                float tx = base_x + t.x;
+                float ty = grid_ry_ + t.y;
+                if (t.id > 0) {
+                    auto it = gtiles_.find(t.id);
+                    if (it != gtiles_.end() && it->second.tex) {
+                        draw_one(it->second.tex, tx, ty, t.w, t.h,
+                                 0.0f, 0, false);
+                        continue;
+                    }
+                }
+                draw_one(0, tx, ty, t.w, t.h, t.radius, t.color, true);
+            }
+        }
+        glDisable(GL_SCISSOR_TEST);
+        glBindVertexArray(0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glViewport(0, 0, dw, dh);
+    }
 
     void request_page_capture() override { capture_page_next_ = true; }
     void set_page_live(bool live) override { page_live_ = live; }
@@ -907,6 +1292,9 @@ public:
                         (float)dw, (float)dh);
             glUniform1f(glGetUniformLocation(prog_, "u_focus_on"), 0.0f);
             glUniform1f(glGetUniformLocation(prog_, "u_slide_on"), 0.0f);
+            glUniform1f(glGetUniformLocation(prog_, "u_crt_on"), 0.0f);
+            glUniform1f(glGetUniformLocation(prog_, "u_crt_t"), 0.0f);
+            glUniform1f(pg_loc_on_, 0.0f);
             glBindVertexArray(vao_);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             glBindVertexArray(0);
@@ -1023,6 +1411,8 @@ public:
             glBindVertexArray(0);
             glass_n_ = 0;
         }
+        if (!page_pass_ && grid_on_ && tile_prog_ && grid_bg_tex_)
+            draw_grid_pass(dw, dh);
         if (has_overlay_) {
             /* Smooth the focus frame between rows instead of snapping.  This
              * is presenter-side, so it keeps animating at the ring's 30 fps
@@ -1069,6 +1459,11 @@ public:
             glBindTexture(GL_TEXTURE_2D, slide_draw ? slide_tex_ : tex_);
             glUniform1i(glGetUniformLocation(prog_, "u_slide_from"), 1);
             glActiveTexture(GL_TEXTURE0);
+            bool grid_mask = !page_pass_ && grid_on_ && grid_bg_tex_ &&
+                             grid_rw_ > 0.0f && grid_rh_ > 0.0f;
+            glUniform1f(pg_loc_on_, grid_mask ? 1.0f : 0.0f);
+            glUniform4f(pg_loc_rect_, grid_rx_, grid_ry_, grid_rw_, grid_rh_);
+            glUniform1f(pg_loc_radius_, grid_rad_);
             glUniform1f(glGetUniformLocation(prog_, "u_fade"), fade_);
             glUniform1f(glGetUniformLocation(prog_, "u_flip"), 1.0f);
             glUniform2f(glGetUniformLocation(prog_, "u_size"),
@@ -1083,8 +1478,11 @@ public:
                         slide_top_, slide_bottom_);
             glUniform4f(glGetUniformLocation(prog_, "u_focus"),
                         focus_[0], focus_[1], focus_[2], focus_[3]);
+            bool page_sliding = grid_mask &&
+                (grid_off_ > 0.5f || grid_off_ < -0.5f);
             glUniform1f(glGetUniformLocation(prog_, "u_focus_on"),
-                        (!page_pass_ && focus_on_ && !slide_draw) ? 1.0f : 0.0f);
+                        (!page_pass_ && focus_on_ && !slide_draw &&
+                         !page_sliding) ? 1.0f : 0.0f);
             glUniform1f(glGetUniformLocation(prog_, "u_focus_r"), focus_r_);
             double now = (double)SDL_GetTicks() / 1000.0;
             glUniform1f(glGetUniformLocation(prog_, "u_phase"),
@@ -1096,6 +1494,9 @@ public:
                         focus_c2_[0], focus_c2_[1], focus_c2_[2]);
             glUniform1f(glGetUniformLocation(prog_, "u_focus_rainbow"),
                         focus_rainbow_ ? 1.0f : 0.0f);
+            glUniform1f(glGetUniformLocation(prog_, "u_crt_on"),
+                        crt_on_ ? 1.0f : 0.0f);
+            glUniform1f(glGetUniformLocation(prog_, "u_crt_t"), crt_t_);
             glBindVertexArray(vao_);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             glBindVertexArray(0);
@@ -1168,6 +1569,12 @@ private:
         if (glass_prog_) { glDeleteProgram(glass_prog_); glass_prog_ = 0; }
         if (zoom_prog_) { glDeleteProgram(zoom_prog_); zoom_prog_ = 0; }
         if (zoom_tex_) { glDeleteTextures(1, &zoom_tex_); zoom_tex_ = 0; }
+        for (auto& kv : gtiles_) {
+            if (kv.second.tex) glDeleteTextures(1, &kv.second.tex);
+        }
+        gtiles_.clear();
+        if (grid_bg_tex_) { glDeleteTextures(1, &grid_bg_tex_); grid_bg_tex_ = 0; }
+        if (tile_prog_) { glDeleteProgram(tile_prog_); tile_prog_ = 0; }
         if (vao_) { glDeleteVertexArrays(1, &vao_); vao_ = 0; }
         if (prog_) { glDeleteProgram(prog_); prog_ = 0; }
         if (ctx_) { SDL_GL_DestroyContext(ctx_); ctx_ = nullptr; }
@@ -1180,6 +1587,8 @@ private:
     int w_ = 0, h_ = 0;
     bool has_overlay_ = false;
     float fade_ = 1.0f;
+    bool crt_on_ = false;
+    float crt_t_ = 0.0f;
     GLuint glass_prog_ = 0;
     struct GlassLocs {
         GLint wall = -1, page = -1, modal = -1, dialog = -1, screen = -1,
@@ -1218,6 +1627,21 @@ private:
     GLuint zoom_prog_ = 0, zoom_tex_ = 0;
     GLint zoom_loc_img_ = -1, zoom_loc_sz_ = -1, zoom_loc_radius_ = -1,
           zoom_loc_alpha_ = -1;
+    GLint pg_loc_on_ = -1, pg_loc_rect_ = -1, pg_loc_radius_ = -1;
+    GLuint tile_prog_ = 0;
+    GLint tile_loc_tex_ = -1, tile_loc_img_size_ = -1, tile_loc_rect_ = -1;
+    GLint tile_loc_panel_ = -1, tile_loc_panel_radius_ = -1;
+    GLint tile_loc_tile_radius_ = -1, tile_loc_fade_ = -1;
+    GLint tile_loc_placeholder_ = -1, tile_loc_color_ = -1;
+    std::unordered_map<int, GridTileTex> gtiles_;
+    GridTileDraw gpage_[3][PRESENT_GRID_MAX_TILES];
+    int gpage_n_[3] = {0, 0, 0};
+    GLuint grid_bg_tex_ = 0;
+    int grid_bg_w_ = 0, grid_bg_h_ = 0;
+    bool grid_on_ = false;
+    float grid_rx_ = 0.0f, grid_ry_ = 0.0f;
+    float grid_rw_ = 0.0f, grid_rh_ = 0.0f;
+    float grid_rad_ = 0.0f, grid_off_ = 0.0f;
     bool zoom_ok_ = false;
     bool zoom_on_ = false;
     int zoom_img_w_ = 0, zoom_img_h_ = 0;

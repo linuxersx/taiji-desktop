@@ -135,6 +135,13 @@ static lv_obj_t *g_foot;
 static lv_obj_t *g_rows[DLG_ROWS];
 static lv_obj_t *g_row_labels[DLG_ROWS];
 static lv_obj_t *g_row_values[DLG_ROWS];
+static lv_obj_t *g_row_thumbs[DLG_ROWS];
+static lv_obj_t *g_row_thumb_imgs[DLG_ROWS];
+static lv_obj_t *g_row_sym_labels[DLG_ROWS];
+static char g_row_thumb_paths[DLG_ROWS][256];
+static char g_row_symbols[DLG_ROWS][24];
+static bool g_row_has_thumb[DLG_ROWS];
+static bool g_grid;
 static int g_row_count;
 static int g_selected;
 
@@ -685,6 +692,75 @@ static void layout_rows(void)
         return;
     }
     int vh = lv_font_get_line_height(g_font_tiny);
+    if (g_grid && g_row_count > 0) {
+        int cols = 4;
+        int rw = g_w - SC(44);
+        if (rw < 120) rw = g_w - 20;
+        int gapx = SC(14), gapy = SC(8);
+        int cell_w = (rw - gapx * (cols - 1)) / cols;
+        if (cell_w < 40) cell_w = 40;
+        int th = SC(136);
+        if (th < vh + SC(8)) th = vh + SC(8);
+        int pad_top = SC(8);
+        int cell_h = pad_top + th + SC(4) + vh + SC(10);
+        for (int i = 0; i < g_row_count; i++) {
+            lv_obj_t *r = g_rows[i];
+            if (!r) continue;
+            int row_start = (i / cols) * cols;
+            int row_end = row_start + cols;
+            if (row_end > g_row_count) row_end = g_row_count;
+            int cnt = row_end - row_start;
+            int total = cnt * cell_w + (cnt - 1) * gapx;
+            int sx = (rw - total) / 2;
+            if (sx < 0) sx = 0;
+            int col = i - row_start;
+            int x = sx + col * (cell_w + gapx);
+            int y = (i / cols) * (cell_h + gapy);
+            lv_obj_set_pos(r, x, y);
+            lv_obj_set_size(r, cell_w, cell_h);
+            lv_obj_set_style_radius(r, SC(18), 0);
+            bool action_row = !g_row_has_thumb[i];
+            lv_obj_set_style_bg_color(r,
+                lv_color_hex(uik.light ? uik.card_top : 0xFFFFFF), 0);
+            lv_obj_set_style_bg_opa(r, action_row ? LV_OPA_TRANSP
+                                      : (uik.light ? 118 : 26), 0);
+            lv_obj_set_style_border_width(r, action_row ? 0 : 1, 0);
+            lv_obj_set_style_border_color(r, lv_color_hex(uik.line), 0);
+            lv_obj_set_style_border_opa(r, uik.light ? 110 : 70, 0);
+            lv_obj_set_style_shadow_width(r, 0, 0);
+            int tx = (cell_w - th) / 2;
+            int ty = pad_top;
+            if (g_row_thumbs[i]) {
+                lv_obj_set_pos(g_row_thumbs[i], tx, ty);
+                lv_obj_set_size(g_row_thumbs[i], th, th);
+                lv_obj_set_style_radius(g_row_thumbs[i], th / 2, 0);
+            }
+            if (g_row_thumb_imgs[i]) {
+                lv_obj_set_pos(g_row_thumb_imgs[i], 0, 0);
+                lv_obj_set_size(g_row_thumb_imgs[i], th, th);
+            }
+            if (g_row_sym_labels[i]) {
+                lv_obj_set_style_text_font(g_row_sym_labels[i], g_font_row, 0);
+                lv_obj_set_pos(g_row_sym_labels[i], 0, (th - lh) / 2);
+                lv_obj_set_size(g_row_sym_labels[i], th, lh);
+            }
+            if (g_row_labels[i]) {
+                lv_obj_set_style_text_font(g_row_labels[i], g_font_tiny, 0);
+                lv_label_set_long_mode(g_row_labels[i], LV_LABEL_LONG_DOT);
+                lv_obj_set_style_text_align(g_row_labels[i],
+                                            LV_TEXT_ALIGN_CENTER, 0);
+                lv_obj_set_pos(g_row_labels[i], SC(4), ty + th + SC(4));
+                lv_obj_set_size(g_row_labels[i], cell_w - SC(8), vh);
+            }
+            if (g_row_values[i]) {
+                lv_obj_set_pos(g_row_values[i], g_w, 0);
+                lv_obj_set_size(g_row_values[i], 1, 1);
+            }
+        }
+        if (g_selected >= 0 && g_selected < g_row_count && g_rows[g_selected])
+            lv_obj_scroll_to_view(g_rows[g_selected], LV_ANIM_OFF);
+        return;
+    }
     /* Row height follows the type size, not the available space: the list is
      * the only scrollable part, so rows keep a comfortable touch height and
      * the selection is scrolled into view instead of shrinking to fit. */
@@ -741,8 +817,31 @@ static void layout_rows(void)
                 lv_obj_set_style_text_align(g_row_labels[i],
                                             LV_TEXT_ALIGN_CENTER, 0);
             } else {
-                lv_obj_set_pos(g_row_labels[i], SC(20), (rh - lh) / 2);
-                lv_obj_set_size(g_row_labels[i], rw * 40 / 100, lh);
+                lv_obj_set_style_text_font(g_row_labels[i], g_font_row, 0);
+                lv_obj_set_style_text_align(g_row_labels[i],
+                                            LV_TEXT_ALIGN_LEFT, 0);
+                int th = g_row_has_thumb[i] ? SC(76) : 0;
+                if (th > rh - SC(12)) th = rh - SC(12);
+                int lx = SC(20);
+                int lw = rw * 40 / 100;
+                if (th > 0) {
+                    int tx = SC(14);
+                    int ty = (rh - th) / 2;
+                    if (g_row_thumbs[i]) {
+                        lv_obj_set_pos(g_row_thumbs[i], tx, ty);
+                        lv_obj_set_size(g_row_thumbs[i], th, th);
+                        lv_obj_set_style_radius(g_row_thumbs[i], th / 2, 0);
+                    }
+                    if (g_row_thumb_imgs[i]) {
+                        lv_obj_set_pos(g_row_thumb_imgs[i], 0, 0);
+                        lv_obj_set_size(g_row_thumb_imgs[i], th, th);
+                    }
+                    lx = tx + th + SC(16);
+                    lw = rw - lx - SC(20);
+                    if (lw < SC(60)) lw = SC(60);
+                }
+                lv_obj_set_pos(g_row_labels[i], lx, (rh - lh) / 2);
+                lv_obj_set_size(g_row_labels[i], lw, lh);
             }
         }
         if (g_row_values[i]) {
@@ -953,6 +1052,26 @@ static void build_ui(void)
         g_row_values[i] = uik_label(g_rows[i], "", g_font_tiny, uik.white,
                                     0, 0, 10, 10);
         lv_obj_set_style_text_align(g_row_values[i], LV_TEXT_ALIGN_RIGHT, 0);
+        g_row_thumbs[i] = lv_obj_create(g_rows[i]);
+        lv_obj_remove_style_all(g_row_thumbs[i]);
+        lv_obj_remove_flag(g_row_thumbs[i],
+                           LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_color(g_row_thumbs[i],
+                                  lv_color_hex(uik.accent), 0);
+        lv_obj_set_style_bg_opa(g_row_thumbs[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_clip_corner(g_row_thumbs[i], true, 0);
+        lv_obj_add_flag(g_row_thumbs[i], LV_OBJ_FLAG_HIDDEN);
+        g_row_thumb_imgs[i] = lv_image_create(g_row_thumbs[i]);
+        lv_obj_remove_style_all(g_row_thumb_imgs[i]);
+        lv_obj_remove_flag(g_row_thumb_imgs[i],
+                           LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_pos(g_row_thumb_imgs[i], 0, 0);
+        lv_image_set_inner_align(g_row_thumb_imgs[i], LV_IMAGE_ALIGN_COVER);
+        g_row_sym_labels[i] = uik_label(g_row_thumbs[i], "", g_font_row,
+                                        uik.white, 0, 0, 10, 10);
+        lv_obj_set_style_text_align(g_row_sym_labels[i],
+                                    LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_add_flag(g_row_sym_labels[i], LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(g_rows[i], LV_OBJ_FLAG_HIDDEN);
     }
     lv_obj_set_pos(g_hint, SC(22),
@@ -964,7 +1083,7 @@ static void restyle_rows(void)
     /* Dialog text is white for legibility over the heavy frost; the flowing
      * ring is the only selection cue.  A destructive action keeps the
      * semantic danger colour: "delete app" is red, never white/grey. */
-    if (g_flat && !g_power && !g_confirm) {
+    if (g_flat && !g_power && !g_confirm && !g_grid) {
         for (int i = 0; i < DLG_ROWS; i++) {
             lv_obj_t *r = g_rows[i];
             if (!r) continue;
@@ -974,6 +1093,23 @@ static void restyle_rows(void)
                 lv_obj_set_style_radius(r, SC(uik.radius_row), 0);
             } else {
                 lv_obj_set_style_bg_opa(r, 0, 0);
+            }
+        }
+    }
+    if (g_grid && !g_power && !g_confirm) {
+        for (int i = 0; i < DLG_ROWS; i++) {
+            lv_obj_t *r = g_rows[i];
+            if (!r) continue;
+            if (!g_row_has_thumb[i]) {
+                lv_obj_set_style_bg_opa(r, LV_OPA_TRANSP, 0);
+                lv_obj_set_style_border_width(r, 0, 0);
+            } else if (i == g_selected && i < g_row_count) {
+                lv_obj_set_style_bg_color(r, lv_color_hex(uik.accent), 0);
+                lv_obj_set_style_bg_opa(r, 46, 0);
+            } else {
+                lv_obj_set_style_bg_color(r,
+                    lv_color_hex(uik.light ? uik.card_top : 0xFFFFFF), 0);
+                lv_obj_set_style_bg_opa(r, uik.light ? 118 : 26, 0);
             }
         }
     }
@@ -1238,6 +1374,12 @@ static void apply_state(char *msg)
     g_kb_offset = 0;
     g_row_count = 0;
     g_selected = 0;
+    g_grid = false;
+    for (int i = 0; i < DLG_ROWS; i++) {
+        g_row_has_thumb[i] = false;
+        g_row_thumb_paths[i][0] = '\0';
+        g_row_symbols[i][0] = '\0';
+    }
     while (tok) {
         switch (field++) {
         case 0: break;                     /* "show" */
@@ -1249,7 +1391,29 @@ static void apply_state(char *msg)
             char *fsave = NULL;
             char *lab = strtok_r(tok, DLG_FIELD, &fsave);
             char *val = strtok_r(NULL, DLG_FIELD, &fsave);
+            char *extra = strtok_r(NULL, DLG_FIELD, &fsave);
             /* Optional metadata rows, not list entries. */
+            if (lab && strcmp(lab, "@thumb") == 0) {
+                int idx = val ? atoi(val) : -1;
+                if (extra && idx >= 0 && idx < DLG_ROWS) {
+                    snprintf(g_row_thumb_paths[idx],
+                             sizeof(g_row_thumb_paths[idx]), "%s", extra);
+                    g_row_has_thumb[idx] = true;
+                }
+                break;
+            }
+            if (lab && strcmp(lab, "@sym") == 0) {
+                int idx = val ? atoi(val) : -1;
+                if (extra && idx >= 0 && idx < DLG_ROWS) {
+                    snprintf(g_row_symbols[idx], sizeof(g_row_symbols[idx]),
+                             "%s", extra);
+                }
+                break;
+            }
+            if (lab && strcmp(lab, "@grid") == 0) {
+                g_grid = val && atoi(val) != 0;
+                break;
+            }
             if (lab && strcmp(lab, "@confirm") == 0) {
                 g_confirm = true;
                 break;
@@ -1324,6 +1488,31 @@ static void apply_state(char *msg)
     }
     for (int i = g_row_count; i < DLG_ROWS; i++)
         lv_obj_add_flag(g_rows[i], LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < DLG_ROWS; i++) {
+        if (!g_row_thumbs[i] || !g_row_thumb_imgs[i]) continue;
+        bool has_thumb = i < g_row_count && g_row_has_thumb[i] &&
+                         g_row_thumb_paths[i][0];
+        bool has_sym = i < g_row_count && g_row_symbols[i][0];
+        if (has_thumb) {
+            lv_image_set_src(g_row_thumb_imgs[i], g_row_thumb_paths[i]);
+            lv_obj_remove_flag(g_row_thumb_imgs[i], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(g_row_thumb_imgs[i], LV_OBJ_FLAG_HIDDEN);
+        }
+        if (g_row_sym_labels[i]) {
+            if (has_sym && !has_thumb) {
+                lv_label_set_text(g_row_sym_labels[i], g_row_symbols[i]);
+                lv_obj_remove_flag(g_row_sym_labels[i], LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_label_set_text(g_row_sym_labels[i], "");
+                lv_obj_add_flag(g_row_sym_labels[i], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        if (has_thumb || (has_sym && !has_thumb))
+            lv_obj_remove_flag(g_row_thumbs[i], LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_add_flag(g_row_thumbs[i], LV_OBJ_FLAG_HIDDEN);
+    }
     layout_rows();
     restyle_rows();
     if (title) {

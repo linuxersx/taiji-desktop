@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "layout_home_util.h"
+#include "../../third_party/lvgl/src/image/lv_image_decoder_private.h"
 
 #include "theme.h"
 #include "ui.h"
@@ -8,10 +9,14 @@
 #include "util.h"
 
 #include <limits.h>
+#include <webp/decode.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 int lh_px(float v) { return (int)lroundf(v); }
 int lh_clamp_i(int v, int a, int b) { return v < a ? a : (v > b ? b : v); }
@@ -254,14 +259,413 @@ lv_obj_t *lh_cover(lv_obj_t *parent, const Game *g, int x, int y, int w, int h,
     return c;
 }
 
-bool lh_draw_wallpaper(App *app, lv_obj_t *parent, int w, int h,
-                       int dim_percent, bool allow_theme_default)
+typedef struct LhCoverCache {
+    char *path;
+    int w, h;
+    uint32_t *px;
+    lv_image_dsc_t dsc;
+    bool ready;
+    bool failed;
+    bool queued;
+    struct LhCoverCache *next;
+} LhCoverCache;
+
+typedef struct LhCoverJob {
+    LhCoverCache *entry;
+    struct LhCoverJob *next;
+} LhCoverJob;
+
+static LhCoverCache *g_cover_cache;
+static LhCoverJob *g_cover_jobs_head;
+static LhCoverJob *g_cover_jobs_tail;
+static pthread_mutex_t g_cover_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_cover_cv = PTHREAD_COND_INITIALIZER;
+static bool g_cover_workers_started;
+static bool g_cover_paused;
+static bool g_cover_pause_state;
+
+static bool lh_cover_path_is_webp(const char *path)
+{
+    if (!path) return false;
+    size_t n = strlen(path);
+    return n > 5 && strcmp(path + n - 5, ".webp") == 0;
+}
+
+static uint32_t *lh_cover_decode_webp(const char *path, int w, int h)
+{
+    size_t fsz = 0;
+    char *data = read_file(path, &fsz);
+    if (!data || fsz == 0) {
+        free(data);
+        return NULL;
+    }
+    uint32_t *px = NULL;
+    int iw = 0, ih = 0;
+    if (WebPGetInfo((const uint8_t *)data, fsz, &iw, &ih)) {
+        uint32_t *buf = (uint32_t *)malloc((size_t)w * (size_t)h * 4u);
+        if (buf) {
+            WebPDecoderConfig cfg;
+            WebPInitDecoderConfig(&cfg);
+            cfg.output.colorspace = MODE_BGRA;
+            cfg.options.use_scaling = 1;
+            cfg.options.scaled_width = w;
+            cfg.options.scaled_height = h;
+            cfg.output.is_external_memory = 1;
+            cfg.output.u.RGBA.rgba = (uint8_t *)buf;
+            cfg.output.u.RGBA.stride = w * 4;
+            cfg.output.u.RGBA.size = (size_t)w * (size_t)h * 4u;
+            VP8StatusCode st = WebPDecode((const uint8_t *)data, fsz, &cfg);
+            if (st == VP8_STATUS_OK && cfg.output.width == w &&
+                cfg.output.height == h)
+                px = buf;
+            else
+                free(buf);
+        }
+    }
+    free(data);
+    return px;
+}
+
+static uint32_t *lh_cover_resize(const uint8_t *src, int sw, int sh, int sstride,
+                                 int dw, int dh)
+{
+    if (!src || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return NULL;
+    uint32_t *out = (uint32_t *)malloc((size_t)dw * (size_t)dh * 4u);
+    if (!out) return NULL;
+    float scale = (float)dw / (float)sw;
+    float sy = (float)dh / (float)sh;
+    if (sy > scale) scale = sy;
+    float vis_w = (float)dw / scale;
+    float vis_h = (float)dh / scale;
+    float ox = ((float)sw - vis_w) * 0.5f;
+    float oy = ((float)sh - vis_h) * 0.5f;
+    for (int y = 0; y < dh; y++) {
+        float fy = oy + ((float)y + 0.5f) / scale - 0.5f;
+        if (fy < 0.0f) fy = 0.0f;
+        if (fy > (float)(sh - 1)) fy = (float)(sh - 1);
+        int y0 = (int)fy;
+        int y1 = y0 + 1 < sh ? y0 + 1 : y0;
+        float wy = fy - (float)y0;
+        const uint8_t *row0 = src + (size_t)y0 * (size_t)sstride;
+        const uint8_t *row1 = src + (size_t)y1 * (size_t)sstride;
+        uint32_t *dst = out + (size_t)y * (size_t)dw;
+        for (int x = 0; x < dw; x++) {
+            float fx = ox + ((float)x + 0.5f) / scale - 0.5f;
+            if (fx < 0.0f) fx = 0.0f;
+            if (fx > (float)(sw - 1)) fx = (float)(sw - 1);
+            int x0 = (int)fx;
+            int x1 = x0 + 1 < sw ? x0 + 1 : x0;
+            float wx = fx - (float)x0;
+            float w00 = (1.0f - wx) * (1.0f - wy);
+            float w10 = wx * (1.0f - wy);
+            float w01 = (1.0f - wx) * wy;
+            float w11 = wx * wy;
+            uint32_t p00 = *(const uint32_t *)(row0 + (size_t)x0 * 4u);
+            uint32_t p10 = *(const uint32_t *)(row0 + (size_t)x1 * 4u);
+            uint32_t p01 = *(const uint32_t *)(row1 + (size_t)x0 * 4u);
+            uint32_t p11 = *(const uint32_t *)(row1 + (size_t)x1 * 4u);
+            float a00 = (float)((p00 >> 24) & 0xFFu) * w00;
+            float a10 = (float)((p10 >> 24) & 0xFFu) * w10;
+            float a01 = (float)((p01 >> 24) & 0xFFu) * w01;
+            float a11 = (float)((p11 >> 24) & 0xFFu) * w11;
+            float sa = a00 + a10 + a01 + a11;
+            if (sa < 0.5f) {
+                dst[x] = 0;
+                continue;
+            }
+            float sr = ((float)((p00 >> 16) & 0xFFu) * a00 +
+                        (float)((p10 >> 16) & 0xFFu) * a10 +
+                        (float)((p01 >> 16) & 0xFFu) * a01 +
+                        (float)((p11 >> 16) & 0xFFu) * a11) / sa;
+            float sg = ((float)((p00 >> 8) & 0xFFu) * a00 +
+                        (float)((p10 >> 8) & 0xFFu) * a10 +
+                        (float)((p01 >> 8) & 0xFFu) * a01 +
+                        (float)((p11 >> 8) & 0xFFu) * a11) / sa;
+            float sb = ((float)(p00 & 0xFFu) * a00 +
+                        (float)(p10 & 0xFFu) * a10 +
+                        (float)(p01 & 0xFFu) * a01 +
+                        (float)(p11 & 0xFFu) * a11) / sa;
+            uint32_t oa = (uint32_t)(sa + 0.5f);
+            if (oa > 255u) oa = 255u;
+            uint32_t rr = (uint32_t)(sr + 0.5f);
+            uint32_t gg = (uint32_t)(sg + 0.5f);
+            uint32_t bb = (uint32_t)(sb + 0.5f);
+            if (rr > 255u) rr = 255u;
+            if (gg > 255u) gg = 255u;
+            if (bb > 255u) bb = 255u;
+            dst[x] = (oa << 24) | (rr << 16) | (gg << 8) | bb;
+        }
+    }
+    return out;
+}
+
+static uint32_t *lh_cover_decode_lvgl(const char *path, int w, int h)
+{
+    char src[PATH_MAX + 4];
+    snprintf(src, sizeof(src), "A:%s", path);
+    lv_image_decoder_dsc_t dsc;
+    memset(&dsc, 0, sizeof(dsc));
+    lv_image_decoder_args_t args;
+    memset(&args, 0, sizeof(args));
+    uint32_t *px = NULL;
+    if (lv_image_decoder_open(&dsc, (const void *)src, &args) == LV_RESULT_OK &&
+        dsc.decoded) {
+        const lv_draw_buf_t *db = dsc.decoded;
+        if (db->data && db->header.cf == LV_COLOR_FORMAT_ARGB8888 &&
+            db->header.w > 0 && db->header.h > 0) {
+            px = lh_cover_resize(db->data, (int)db->header.w,
+                                 (int)db->header.h, (int)db->header.stride,
+                                 w, h);
+        }
+        lv_image_decoder_close(&dsc);
+    }
+    return px;
+}
+
+uint32_t *lh_image_decode_cover_square(const char *path, int size)
+{
+    if (!path || !*path || size < 1) return NULL;
+    uint32_t *px = lh_cover_decode_webp(path, size, size);
+    if (!px) px = lh_cover_decode_lvgl(path, size, size);
+    return px;
+}
+
+static void lh_cover_fill_dsc(LhCoverCache *e, uint32_t *px)
+{
+    e->px = px;
+    memset(&e->dsc, 0, sizeof(e->dsc));
+    e->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    e->dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+    e->dsc.header.flags = 0;
+    e->dsc.header.w = (uint32_t)e->w;
+    e->dsc.header.h = (uint32_t)e->h;
+    e->dsc.header.stride = (uint32_t)(e->w * 4);
+    e->dsc.data_size = (uint32_t)((size_t)e->w * (size_t)e->h * 4u);
+    e->dsc.data = (const uint8_t *)px;
+}
+
+static LhCoverCache *lh_cover_find_locked(const char *path, int w, int h)
+{
+    for (LhCoverCache *e = g_cover_cache; e; e = e->next)
+        if (e->w == w && e->h == h && strcmp(e->path, path) == 0) return e;
+    return NULL;
+}
+
+static void *lh_cover_worker(void *arg)
+{
+    (void)arg;
+    /* One background decoder is plenty: the main thread consumes at most
+     * one cached cover per frame, while decoding takes ~4 ms.  Lower its
+     * scheduling priority so it never competes with the UI thread. */
+    nice(10);
+    for (;;) {
+        pthread_mutex_lock(&g_cover_mu);
+        while (!g_cover_jobs_head || g_cover_paused)
+            pthread_cond_wait(&g_cover_cv, &g_cover_mu);
+        LhCoverJob *job = g_cover_jobs_head;
+        g_cover_jobs_head = job->next;
+        if (!g_cover_jobs_head) g_cover_jobs_tail = NULL;
+        LhCoverCache *e = job->entry;
+        free(job);
+        pthread_mutex_unlock(&g_cover_mu);
+        uint32_t *px = lh_cover_decode_webp(e->path, e->w, e->h);
+        pthread_mutex_lock(&g_cover_mu);
+        if (px) {
+            lh_cover_fill_dsc(e, px);
+            e->ready = true;
+        } else {
+            e->failed = true;
+        }
+        pthread_cond_broadcast(&g_cover_cv);
+        pthread_mutex_unlock(&g_cover_mu);
+    }
+    return NULL;
+}
+
+static void lh_cover_enqueue_locked(LhCoverCache *e)
+{
+    if (!g_cover_workers_started) {
+        g_cover_workers_started = true;
+        pthread_t th;
+        if (pthread_create(&th, NULL, lh_cover_worker, NULL) == 0)
+            pthread_detach(th);
+    }
+    LhCoverJob *job = (LhCoverJob *)calloc(1, sizeof(*job));
+    if (!job) {
+        e->failed = true;
+        return;
+    }
+    job->entry = e;
+    e->queued = true;
+    if (g_cover_jobs_tail) g_cover_jobs_tail->next = job;
+    else g_cover_jobs_head = job;
+    g_cover_jobs_tail = job;
+    pthread_cond_broadcast(&g_cover_cv);
+}
+
+bool lh_cover_is_webp(const char *path)
+{
+    return lh_cover_path_is_webp(path);
+}
+
+void lh_cover_prefetch(const char *path, int w, int h)
+{
+    if (!path || !*path || w < 1 || h < 1 || !lh_cover_path_is_webp(path))
+        return;
+    pthread_mutex_lock(&g_cover_mu);
+    LhCoverCache *e = lh_cover_find_locked(path, w, h);
+    if (!e) {
+        e = (LhCoverCache *)calloc(1, sizeof(*e));
+        if (e) {
+            e->path = xstrdup(path);
+            if (!e->path) {
+                free(e);
+                e = NULL;
+            } else {
+                e->w = w;
+                e->h = h;
+                e->next = g_cover_cache;
+                g_cover_cache = e;
+            }
+        }
+    }
+    if (e && !e->ready && !e->failed && !e->queued)
+        lh_cover_enqueue_locked(e);
+    pthread_mutex_unlock(&g_cover_mu);
+}
+
+void lh_cover_set_prefetch_paused(bool paused)
+{
+    if (g_cover_pause_state == paused) return;
+    g_cover_pause_state = paused;
+    pthread_mutex_lock(&g_cover_mu);
+    g_cover_paused = paused;
+    if (!paused) pthread_cond_broadcast(&g_cover_cv);
+    pthread_mutex_unlock(&g_cover_mu);
+}
+
+bool lh_cover_ready(const char *path, int w, int h)
+{
+    if (!path || !*path || !lh_cover_path_is_webp(path)) return false;
+    pthread_mutex_lock(&g_cover_mu);
+    LhCoverCache *e = lh_cover_find_locked(path, w, h);
+    bool ready = e && e->ready;
+    pthread_mutex_unlock(&g_cover_mu);
+    return ready;
+}
+
+const uint32_t *lh_cover_ready_pixels(const char *path, int w, int h)
+{
+    if (!path || !*path || w < 1 || h < 1 ||
+        !lh_cover_path_is_webp(path))
+        return NULL;
+    pthread_mutex_lock(&g_cover_mu);
+    LhCoverCache *e = lh_cover_find_locked(path, w, h);
+    const uint32_t *px = (e && e->ready) ? e->px : NULL;
+    pthread_mutex_unlock(&g_cover_mu);
+    return px;
+}
+
+static LhCoverCache *lh_cover_get_or_decode(const char *path, int w, int h)
+{
+    /* Synchronous decode waiters must never block behind a paused prefetch
+     * worker (e.g. a software-fallback drag while the gesture pause is on). */
+    if (g_cover_pause_state) lh_cover_set_prefetch_paused(false);
+    if (lh_cover_path_is_webp(path)) {
+        pthread_mutex_lock(&g_cover_mu);
+        LhCoverCache *e = lh_cover_find_locked(path, w, h);
+        if (e && e->ready) {
+            pthread_mutex_unlock(&g_cover_mu);
+            return e;
+        }
+        if (e && e->failed) {
+            pthread_mutex_unlock(&g_cover_mu);
+            return NULL;
+        }
+        if (!e) {
+            e = (LhCoverCache *)calloc(1, sizeof(*e));
+            if (e) {
+                e->path = xstrdup(path);
+                if (!e->path) {
+                    free(e);
+                    e = NULL;
+                } else {
+                    e->w = w;
+                    e->h = h;
+                    e->next = g_cover_cache;
+                    g_cover_cache = e;
+                }
+            }
+        }
+        if (e && !e->queued && !e->failed)
+            lh_cover_enqueue_locked(e);
+        while (e && !e->ready && !e->failed)
+            pthread_cond_wait(&g_cover_cv, &g_cover_mu);
+        LhCoverCache *ret = (e && e->ready) ? e : NULL;
+        pthread_mutex_unlock(&g_cover_mu);
+        return ret;
+    }
+    LhCoverCache *e = (LhCoverCache *)calloc(1, sizeof(*e));
+    if (!e) return NULL;
+    e->path = xstrdup(path);
+    e->w = w;
+    e->h = h;
+    if (!e->path) {
+        free(e);
+        return NULL;
+    }
+    uint32_t *px = lh_cover_decode_lvgl(path, w, h);
+    if (!px) {
+        free(e->path);
+        free(e);
+        return NULL;
+    }
+    lh_cover_fill_dsc(e, px);
+    e->ready = true;
+    pthread_mutex_lock(&g_cover_mu);
+    e->next = g_cover_cache;
+    g_cover_cache = e;
+    pthread_mutex_unlock(&g_cover_mu);
+    return e;
+}
+
+lv_obj_t *lh_cover_cached(lv_obj_t *parent, const Game *g, int x, int y,
+                          int w, int h, int radius, bool contain,
+                          bool use_logo, const lv_font_t *fallback_font,
+                          uint32_t fallback_text)
+{
+    if (contain || w < 1 || h < 1)
+        return lh_cover(parent, g, x, y, w, h, radius, contain, use_logo,
+                        fallback_font, fallback_text);
+    const char *path = lh_art_path(g, use_logo);
+    if (!path || !*path || !file_exists(path))
+        return lh_cover(parent, g, x, y, w, h, radius, contain, use_logo,
+                        fallback_font, fallback_text);
+    LhCoverCache *e = lh_cover_get_or_decode(path, w, h);
+    if (!e || !e->dsc.data)
+        return lh_cover(parent, g, x, y, w, h, radius, contain, use_logo,
+                        fallback_font, fallback_text);
+    lv_obj_t *c = lh_box(parent, x, y, w, h, radius, 0xFF101827, LV_OPA_COVER);
+    lv_obj_set_style_clip_corner(c, true, 0);
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *img = lv_image_create(c);
+    lv_obj_remove_style_all(img);
+    lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(img, 0, 0);
+    lv_obj_set_size(img, w, h);
+    lv_image_set_src(img, &e->dsc);
+    lv_image_set_inner_align(img, LV_IMAGE_ALIGN_COVER);
+    return c;
+}
+
+static bool lh_draw_wallpaper_path(const char *custom, lv_obj_t *parent,
+                                   int w, int h, int dim_percent,
+                                   bool allow_theme_default)
 {
     if (!parent || w <= 0 || h <= 0) return false;
     char path[PATH_MAX];
     path[0] = '\0';
-    const char *custom = app && app->config.wallpaper_path
-                             ? app->config.wallpaper_path : NULL;
     if (custom && *custom && file_exists(custom)) {
         snprintf(path, sizeof(path), "%s", custom);
     } else if (allow_theme_default) {
@@ -296,6 +700,24 @@ bool lh_draw_wallpaper(App *app, lv_obj_t *parent, int w, int h,
         lv_obj_remove_flag(ov, LV_OBJ_FLAG_CLICKABLE);
     }
     return true;
+}
+
+bool lh_draw_wallpaper(App *app, lv_obj_t *parent, int w, int h,
+                       int dim_percent, bool allow_theme_default)
+{
+    const char *custom = app && app->config.wallpaper_path
+                             ? app->config.wallpaper_path : NULL;
+    return lh_draw_wallpaper_path(custom, parent, w, h, dim_percent,
+                                  allow_theme_default);
+}
+
+bool lh_draw_lock_wallpaper(App *app, lv_obj_t *parent, int w, int h,
+                            int dim_percent, bool allow_theme_default)
+{
+    const char *custom = app && app->config.lock_wallpaper_path
+                             ? app->config.lock_wallpaper_path : NULL;
+    return lh_draw_wallpaper_path(custom, parent, w, h, dim_percent,
+                                  allow_theme_default);
 }
 
 void lh_home_prepare(App *app, lv_obj_t **root_out, int *w_out, int *h_out)

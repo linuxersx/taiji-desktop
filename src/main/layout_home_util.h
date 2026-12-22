@@ -56,6 +56,28 @@ lv_obj_t *lh_cover(lv_obj_t *parent, const Game *g, int x, int y, int w, int h,
                    int radius, bool contain, bool use_logo,
                    const lv_font_t *fallback_font, uint32_t fallback_text);
 
+/* Same as lh_cover, but uses a cached, pre-scaled cover bitmap matching the
+ * destination size so LVGL can blit it 1:1 instead of software-transforming
+ * the 256x256 source on every redraw.  Falls back to lh_cover on any miss. */
+lv_obj_t *lh_cover_cached(lv_obj_t *parent, const Game *g, int x, int y,
+                          int w, int h, int radius, bool contain,
+                          bool use_logo, const lv_font_t *fallback_font,
+                          uint32_t fallback_text);
+
+/* Decode any supported image (PNG/JPG/WebP/BMP) into a square center-cropped
+ * ARGB buffer of `size` x `size`.  Used by the user-avatar cache. */
+uint32_t *lh_image_decode_cover_square(const char *path, int size);
+
+/* Asynchronous cover decode/pre-scale cache helpers.  Prefetch decodes WebP
+ * covers on background threads; checks whether a size variant is ready. */
+bool lh_cover_is_webp(const char *path);
+void lh_cover_prefetch(const char *path, int w, int h);
+bool lh_cover_ready(const char *path, int w, int h);
+/* Non-blocking pointer to a ready pre-scaled ARGB cover bitmap (or NULL). */
+const uint32_t *lh_cover_ready_pixels(const char *path, int w, int h);
+/* Pause/resume background cover decoding while a gesture is active. */
+void lh_cover_set_prefetch_paused(bool paused);
+
 const char *lh_game_name(const Game *g);
 const char *lh_platform_name(App *app, const char *id);
 const char *lh_art_path(const Game *g, bool use_logo);
@@ -64,5 +86,8 @@ void lh_home_prepare(App *app, lv_obj_t **root_out, int *w_out, int *h_out);
  * inspired wallpaper when allowed) plus the configured dim overlay. */
 bool lh_draw_wallpaper(App *app, lv_obj_t *parent, int w, int h,
                        int dim_percent, bool allow_theme_default);
+/* Same as lh_draw_wallpaper(), but using the separate lock-screen wallpaper. */
+bool lh_draw_lock_wallpaper(App *app, lv_obj_t *parent, int w, int h,
+                            int dim_percent, bool allow_theme_default);
 
 #endif

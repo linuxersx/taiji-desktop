@@ -6,6 +6,7 @@
  * Individual layout_*.c plugins are no longer required. */
 #include "layout.h"
 #include "layout_home_util.h"
+#include "../present/present_page.h"
 #include "app.h"
 #include "ui.h"
 #include "ui_glass_art.h"
@@ -23,6 +24,7 @@
 #include <time.h>
 
 #include "util.h"
+#include "../../third_party/lvgl/src/core/lv_obj_private.h"
 
 #define SW_MAX_COLS 8
 
@@ -1178,6 +1180,9 @@ static void sw_destroy(App *app)
 #define II_MAX_COLS 10
 #define II_MAX_ROWS 4
 #define II_MAX_PLATFORMS 64
+/* Number of pages cached on each side of the current page. */
+#define II_CACHE_DEPTH 4
+#define II_CACHE_SLOTS (II_CACHE_DEPTH * 2)
 
 enum { II_ZONE_GRID = 0, II_ZONE_DOCK };
 enum { II_MODE_ALL = 0, II_MODE_PLATFORM };
@@ -1208,6 +1213,13 @@ static const uint32_t II_DOCK_COLORS[II_DOCK_COUNT] = {
     0xFFFFC26E, 0xFFB795FF, 0xFFFFE079, 0xFF8EC5FF,
 };
 
+/* Saturated, brighter variants for the light theme so the dock icons keep
+ * their colour instead of reading as washed-out pastels on white glass. */
+static const uint32_t II_DOCK_COLORS_LIGHT[II_DOCK_COUNT] = {
+    0xFF179FD4, 0xFF12AD8C, 0xFFE34784, 0xFF3CB84A,
+    0xFFE9841C, 0xFF7A5AEA, 0xFFCF9A0B, 0xFF3F86E8,
+};
+
 typedef struct {
     bool light;
     uint32_t bg;
@@ -1222,6 +1234,70 @@ typedef struct {
     lv_opa_t border_opa;
 } IiSkin;
 
+/* Cached adjacent grid page: its LVGL layer, tile widget pointers and the
+ * page-level pagination targets used when the page becomes current. */
+typedef struct {
+    lv_obj_t *layer;
+    lv_obj_t *tiles[II_MAX_COLS * II_MAX_ROWS];
+    int items[II_MAX_COLS * II_MAX_ROWS];
+    Game *games[II_MAX_COLS * II_MAX_ROWS];
+    int count;
+    bool ready;
+    int target;
+    int prev_item, next_item;
+} IiSidePage;
+
+typedef struct {
+    int cols, rows;
+    int total, pages;
+    int page, count;
+    int sel;
+    int prev_item, next_item; /* page-wrap targets */
+    int item_idx[II_MAX_COLS * II_MAX_ROWS]; /* global game index per local slot */
+    int cell[II_MAX_COLS * II_MAX_ROWS];
+    int item_r[II_MAX_COLS * II_MAX_ROWS];
+    int item_c[II_MAX_COLS * II_MAX_ROWS];
+    int item_sc[II_MAX_COLS * II_MAX_ROWS];
+    int item_sr[II_MAX_COLS * II_MAX_ROWS];
+} IiGrid;
+
+#define II_TILE_CACHE_MAX 160
+#define II_COVER_CACHE_MAX 160
+
+typedef struct {
+    Game *game;
+    int item_idx;
+    int x, y, w, h, radius; /* tile object rect relative to grid panel */
+    bool hero;
+} IiTileSpec;
+
+typedef struct {
+    int id;
+    Game *game;
+    int w, h;
+    uint64_t stamp;
+} IiCoverTex;
+
+typedef struct {
+    bool valid;
+    bool covers_queued;
+    int target, prev_item, next_item, page;
+    int count;
+    IiGrid grid;
+    IiTileSpec tiles[II_MAX_COLS * II_MAX_ROWS];
+} IiPageLayout;
+
+typedef struct {
+    int id;
+    Game *game;
+    int w, h;
+    bool hero;
+    int tex_w, tex_h;
+    int off_x, off_y; /* snapshot draw rect offset relative to tile object */
+    uint64_t stamp;
+} IiTileTex;
+
+
 typedef struct {
     int zone;
     int dock_index;
@@ -1234,6 +1310,57 @@ typedef struct {
     int top_count;
     int top_index;
     lv_obj_t *dock_objs[II_DOCK_COUNT];
+    /* Current grid page widgets for in-place focus updates (no full rebuild) */
+    lv_obj_t *tile_objs[II_MAX_COLS * II_MAX_ROWS];
+    int tile_items[II_MAX_COLS * II_MAX_ROWS];
+    Game *tile_games[II_MAX_COLS * II_MAX_ROWS];
+    int tile_count;
+    float tile_U;
+    /* Centre title pill and its cached geometry */
+    lv_obj_t *title_pill;
+    lv_obj_t *title_label;
+    lv_obj_t *grid_clip;
+    lv_obj_t *grid_layer;
+    IiSidePage side_cache[II_CACHE_SLOTS];
+    /* GPU tile-composited page state (iiSU profile, GLES presenter). */
+    IiPageLayout cur_layout;
+    IiPageLayout layouts[II_CACHE_SLOTS];
+    IiTileTex tile_cache[II_TILE_CACHE_MAX];
+    int tile_cache_count;
+    IiCoverTex cover_tex[II_COVER_CACHE_MAX];
+    int cover_tex_count;
+    int next_tile_id;
+    uint64_t tile_stamp;
+    bool lv_page_dirty;
+    bool pages_dirty;
+    lv_obj_t *tile_scratch;
+    lv_obj_t *focus_proxy;
+    bool tap_valid;
+    bool title_is_dock;
+    int page_slide_dir; /* +1 next page slides in from right, -1 from left */
+    int grid_panel_x, grid_panel_y, grid_panel_w, grid_panel_h;
+    int grid_clip_radius;
+    int grid_inner_x, grid_inner_y, grid_tile_w, grid_tgap, grid_gy0;
+    int grid_radius_cap;
+    int grid_prev_item, grid_next_item;
+    int page_index, page_total;
+    lv_obj_t *dots_layer;
+    int page_dots_y, page_dots_h, screen_w;
+    /* Interactive horizontal page drag (touch / pointer) */
+    bool drag_tracking, drag_locked, drag_animating;
+    bool drag_shadows_off;
+    bool gpu_drag;
+    bool grid_override;
+    bool snap_bg_ok;
+    bool snap_prep_pending;
+    uint32_t snap_prep_at;
+    int drag_start_x, drag_start_y, drag_last_x;
+    int drag_last_tick, drag_offset, drag_commit;
+    uint32_t drag_anim_until;
+    float drag_velocity;
+    int title_w;
+    int title_h;
+    int title_pad;
     lv_obj_t *clock;
     lv_obj_t *date_label;
     lv_obj_t *batt_label;
@@ -1257,21 +1384,14 @@ static IiState I = {
     .last_charging = -1,
 };
 
-typedef struct {
-    int cols, rows;
-    int total, pages;
-    int page, count;
-    int sel;
-    int prev_item, next_item; /* page-wrap targets */
-    int item_idx[II_MAX_COLS * II_MAX_ROWS]; /* global game index per local slot */
-    int cell[II_MAX_COLS * II_MAX_ROWS];
-    int item_r[II_MAX_COLS * II_MAX_ROWS];
-    int item_c[II_MAX_COLS * II_MAX_ROWS];
-    int item_sc[II_MAX_COLS * II_MAX_ROWS];
-    int item_sr[II_MAX_COLS * II_MAX_ROWS];
-} IiGrid;
-
 static int ii_iabs(int v) { return v < 0 ? -v : v; }
+
+static uint64_t ii_now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+}
 
 static void ii_skin(IiSkin *k, const App *app)
 {
@@ -1329,17 +1449,58 @@ static lv_obj_t *ii_panel(lv_obj_t *parent, int x, int y, int w, int h, int r,
     return o;
 }
 
+/* Cache the sorted home list: library_query() sorts with locale collation
+ * and is surprisingly expensive (~10 ms for a few hundred games); it was
+ * being repeated for every snap/prep step and page commit. */
+static GameList g_ii_collect_cache;
+static char g_ii_collect_key[160];
+static bool g_ii_collect_valid;
+
+static void ii_grid_cache_invalidate(void);
+
+static void ii_collect_invalidate(void)
+{
+    game_list_free(&g_ii_collect_cache);
+    g_ii_collect_valid = false;
+    g_ii_collect_key[0] = '\0';
+    ii_grid_cache_invalidate();
+}
+
+static GameList *ii_collect_cached(App *app)
+{
+    if (!app) return NULL;
+    char key[160];
+    if (I.mode == II_MODE_PLATFORM && I.platform_id[0])
+        snprintf(key, sizeof(key), "p:%s", I.platform_id);
+    else
+        snprintf(key, sizeof(key), "all");
+    if (!g_ii_collect_valid || strcmp(key, g_ii_collect_key) != 0) {
+        game_list_free(&g_ii_collect_cache);
+        if (I.mode == II_MODE_PLATFORM && I.platform_id[0])
+            g_ii_collect_cache = library_query(&app->library, I.platform_id,
+                                               SORT_RECENT, FILTER_ALL, NULL);
+        else
+            g_ii_collect_cache = library_query(&app->library, "all",
+                                               SORT_RECENT, FILTER_ALL, NULL);
+        game_list_fixed_first(&g_ii_collect_cache);
+        snprintf(g_ii_collect_key, sizeof(g_ii_collect_key), "%s", key);
+        g_ii_collect_valid = true;
+        ii_grid_cache_invalidate();
+    }
+    return &g_ii_collect_cache;
+}
+
 static void ii_collect(App *app, GameList *out)
 {
     memset(out, 0, sizeof(*out));
     if (!app) return;
-    if (I.mode == II_MODE_PLATFORM && I.platform_id[0])
-        *out = library_query(&app->library, I.platform_id, SORT_RECENT,
-                             FILTER_ALL, NULL);
-    else
-        *out = library_query(&app->library, "all", SORT_RECENT, FILTER_ALL,
-                             NULL);
-    game_list_fixed_first(out);
+    GameList *src = ii_collect_cached(app);
+    if (!src || src->count <= 0) return;
+    int n = src->count;
+    out->items = (Game **)malloc((size_t)n * sizeof(Game *));
+    if (!out->items) return;
+    memcpy(out->items, src->items, (size_t)n * sizeof(Game *));
+    out->count = n;
 }
 
 static Game *ii_recent_game(const GameList *list)
@@ -1480,32 +1641,91 @@ static bool ii_grid_pack_try(IiGrid *out, const int *ids, int count,
  * (2x2/3x3) does not fit, small accepted tiles are backtracked to the next
  * page until it fits, so a 3x3 tile is never stranded beneath a full row of
  * 1x1 tiles and the page does not end with a half-empty grid. */
+static void ii_grid_copy_layout(IiGrid *dst, const IiGrid *src)
+{
+    memcpy(dst->cell, src->cell, sizeof(dst->cell));
+    memcpy(dst->item_idx, src->item_idx, sizeof(dst->item_idx));
+    memcpy(dst->item_r, src->item_r, sizeof(dst->item_r));
+    memcpy(dst->item_c, src->item_c, sizeof(dst->item_c));
+    memcpy(dst->item_sc, src->item_sc, sizeof(dst->item_sc));
+    memcpy(dst->item_sr, src->item_sr, sizeof(dst->item_sr));
+}
+
+/* Build one dense page.  Items are taken in list order; when a large tile
+ * (2x2/3x3) does not fit, small accepted tiles are backtracked to the next
+ * page until it fits, so a 3x3 tile is never stranded beneath a full row of
+ * 1x1 tiles and the page does not end with a half-empty grid.
+ *
+ * Fast path: almost every tile is 1x1 and has the lowest packing priority, so
+ * appending one never moves existing tiles — place it into the first free cell
+ * directly instead of re-packing the whole page.  Only 2x2/3x3 candidates run
+ * the sorted first-fit packer (three or four of them at most per page). */
 static int ii_grid_build_page(IiGrid *out, Game *const *all,
                               const bool *hero_flags, int total, bool *placed,
                               int cols, int rows)
 {
     int accepted[II_MAX_COLS * II_MAX_ROWS];
     int n = 0;
-    int work_ids[II_MAX_COLS * II_MAX_ROWS];
-    IiGrid scratch;
     int max_slots = cols * rows;
+    if (max_slots > II_MAX_COLS * II_MAX_ROWS)
+        max_slots = II_MAX_COLS * II_MAX_ROWS;
+    IiGrid work;
+    memset(&work, 0, sizeof(work));
+    work.cols = cols;
+    work.rows = rows;
+    work.total = total;
+    for (int i = 0; i < II_MAX_COLS * II_MAX_ROWS; i++) work.cell[i] = -1;
+
     for (int i = 0; i < total; i++) {
         if (placed[i]) continue;
         if (n >= max_slots) break; /* every cell already occupied */
+        int sc = 1, sr = 1;
+        ii_tile_span_for(all[i], hero_flags[i], cols, rows, &sc, &sr);
+        if (sc == 1 && sr == 1) {
+            int ar = -1, ac = -1;
+            for (int r = 0; r < rows && ar < 0; r++) {
+                for (int c = 0; c < cols; c++) {
+                    if (work.cell[r * cols + c] < 0) {
+                        ar = r;
+                        ac = c;
+                        break;
+                    }
+                }
+            }
+            if (ar < 0) break;
+            int li = n++;
+            accepted[li] = i;
+            work.item_idx[li] = i;
+            work.item_r[li] = ar;
+            work.item_c[li] = ac;
+            work.item_sc[li] = 1;
+            work.item_sr[li] = 1;
+            work.cell[ar * cols + ac] = li;
+            work.count = n;
+            placed[i] = true;
+            continue;
+        }
+
+        int work_ids[II_MAX_COLS * II_MAX_ROWS];
         for (int j = 0; j < n; j++) work_ids[j] = accepted[j];
         work_ids[n] = i;
+        IiGrid scratch;
         memset(&scratch, 0, sizeof(scratch));
         if (ii_grid_pack_try(&scratch, work_ids, n + 1, all, hero_flags,
                              cols, rows)) {
             accepted[n++] = i;
             placed[i] = true;
+            work = scratch;
+            work.cols = cols;
+            work.rows = rows;
+            work.total = total;
+            work.count = n;
             continue;
         }
-        int sc = 1, sr = 1;
-        ii_tile_span_for(all[i], hero_flags[i], cols, rows, &sc, &sr);
-        if (sc == 1 && sr == 1) break; /* single cell cannot fit: page full */
+
         /* Large tile: slide trailing 1x1 tiles to the next page until it
-         * fits, keeping the page densely packed. */
+         * fits, keeping the page densely packed.  Work on a copy so a failed
+         * attempt leaves the accepted page untouched. */
         int temp[II_MAX_COLS * II_MAX_ROWS];
         for (int j = 0; j < n; j++) temp[j] = accepted[j];
         int keep = n;
@@ -1537,12 +1757,18 @@ static int ii_grid_build_page(IiGrid *out, Game *const *all,
                 accepted[keep] = i;
                 n = keep + 1;
                 placed[i] = true;
+                ii_grid_copy_layout(&work, &scratch);
+                work.cols = cols;
+                work.rows = rows;
+                work.total = total;
+                work.count = n;
                 fit = true;
                 break;
             }
         }
         if (!fit) break;
     }
+
     if (n == 0) {
         for (int i = 0; i < total; i++) {
             if (!placed[i]) {
@@ -1553,39 +1779,44 @@ static int ii_grid_build_page(IiGrid *out, Game *const *all,
             }
         }
     }
-    for (int i = 1; i < n; i++) {
-        int key = accepted[i];
-        int j = i - 1;
-        while (j >= 0 && accepted[j] > key) {
-            accepted[j + 1] = accepted[j];
-            j--;
-        }
-        accepted[j + 1] = key;
-    }
     memset(out, 0, sizeof(*out));
     out->cols = cols;
     out->rows = rows;
     out->total = total;
-    if (!ii_grid_pack_try(out, accepted, n, all, hero_flags, cols, rows) &&
-        n > 0) {
-        /* Last-resort fallback (should never happen): place one tile. */
-        for (int i = 0; i < n; i++) placed[accepted[i]] = false;
-        int first = accepted[0];
-        placed[first] = true;
-        accepted[0] = first;
-        n = 1;
-        memset(out, 0, sizeof(*out));
-        out->cols = cols;
-        out->rows = rows;
-        out->total = total;
-        ii_grid_pack_try(out, accepted, 1, all, hero_flags, cols, rows);
+    if (n == 0) {
+        out->count = 0;
+        return 0;
     }
+    if (work.count != n || work.item_idx[n - 1] < 0) {
+        /* Safety: rebuild from the accepted list if the incremental layout
+         * was not initialised (e.g. the fallback branch above). */
+        if (!ii_grid_pack_try(out, accepted, n, all, hero_flags, cols, rows)) {
+            for (int i = 0; i < n; i++) placed[accepted[i]] = false;
+            int first = accepted[0];
+            placed[first] = true;
+            accepted[0] = first;
+            n = 1;
+            memset(out, 0, sizeof(*out));
+            out->cols = cols;
+            out->rows = rows;
+            out->total = total;
+            ii_grid_pack_try(out, accepted, 1, all, hero_flags, cols, rows);
+        }
+        out->count = n;
+        return n;
+    }
+    /* The incremental work grid already holds the exact sorted first-fit
+     * layout for the accepted items (1x1 appends never disturb larger tiles). */
+    ii_grid_copy_layout(out, &work);
+    out->cols = cols;
+    out->rows = rows;
+    out->total = total;
     out->count = n;
     return n;
 }
 
-static void ii_grid_init(IiGrid *g, const GameList *list, Game *hero,
-                         int selected, int cols, int rows)
+static void ii_grid_init_slow(IiGrid *g, const GameList *list, Game *hero,
+                              int selected, int cols, int rows)
 {
     memset(g, 0, sizeof(*g));
     if (cols < 1) cols = 1;
@@ -1654,6 +1885,147 @@ static void ii_grid_init(IiGrid *g, const GameList *list, Game *hero,
     free(placed);
 }
 
+/* All page layouts for the current collection are built once and cached.
+ * Navigating or flipping pages then only looks up the requested page instead
+ * of repacking every page from the start of the library, which keeps the home
+ * grid responsive with thousands of games per platform. */
+typedef struct {
+    bool valid;
+    Game *hero;
+    int list_count;
+    int cols, rows;
+    int total;
+    Game **order;        /* global item index -> Game* */
+    IiGrid *pages;
+    int page_count;
+    int *page_of_item;   /* global item index -> page index */
+} IiGridCache;
+
+static IiGridCache g_grid_cache;
+
+static void ii_grid_cache_invalidate(void)
+{
+    free(g_grid_cache.order);
+    free(g_grid_cache.pages);
+    free(g_grid_cache.page_of_item);
+    memset(&g_grid_cache, 0, sizeof(g_grid_cache));
+}
+
+static bool ii_grid_cache_ensure(const GameList *list, Game *hero,
+                                 int cols, int rows)
+{
+    if (!list || list->count <= 0) return false;
+    if (g_grid_cache.valid && g_grid_cache.list_count == list->count &&
+        g_grid_cache.hero == hero && g_grid_cache.cols == cols &&
+        g_grid_cache.rows == rows)
+        return true;
+    ii_grid_cache_invalidate();
+    int total = list->count;
+    Game **all = (Game **)malloc((size_t)total * sizeof(Game *));
+    bool *hero_flags = (bool *)malloc((size_t)total * sizeof(bool));
+    bool *placed = (bool *)calloc((size_t)total, sizeof(bool));
+    int *page_of = (int *)malloc((size_t)total * sizeof(int));
+    if (!all || !hero_flags || !placed || !page_of) {
+        free(all); free(hero_flags); free(placed); free(page_of);
+        return false;
+    }
+    int pos = 0;
+    if (hero) all[pos++] = hero;
+    for (int i = 0; i < list->count && pos < total; i++)
+        if (list->items[i] != hero) all[pos++] = list->items[i];
+    while (pos < total) all[pos++] = NULL;
+    for (int i = 0; i < total; i++) {
+        hero_flags[i] = (hero != NULL && i == 0);
+        page_of[i] = -1;
+    }
+    IiGrid *pages = NULL;
+    int page_count = 0, page_cap = 0;
+    int placed_count = 0;
+    while (placed_count < total && page_count < total) {
+        IiGrid tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        int n = ii_grid_build_page(&tmp, all, hero_flags, total, placed,
+                                   cols, rows);
+        if (n <= 0) break;
+        if (page_count >= page_cap) {
+            int ncap = page_cap ? page_cap * 2 : 32;
+            IiGrid *np = (IiGrid *)realloc(pages, (size_t)ncap * sizeof(IiGrid));
+            if (!np) break;
+            pages = np;
+            page_cap = ncap;
+        }
+        tmp.page = page_count;
+        tmp.sel = tmp.item_idx[0];
+        pages[page_count++] = tmp;
+        for (int i = 0; i < n; i++) {
+            int gi = tmp.item_idx[i];
+            if (gi >= 0 && gi < total) page_of[gi] = page_count - 1;
+        }
+        placed_count += n;
+    }
+    free(placed);
+    free(hero_flags);
+    if (page_count <= 0 || placed_count < total) {
+        free(all);
+        free(page_of);
+        free(pages);
+        return false;
+    }
+    for (int p = 0; p < page_count; p++) {
+        pages[p].pages = page_count;
+        pages[p].prev_item = p > 0 ?
+            pages[p - 1].item_idx[pages[p - 1].count - 1] : -1;
+        pages[p].next_item = p + 1 < page_count ?
+            pages[p + 1].item_idx[0] : -1;
+    }
+    g_grid_cache.valid = true;
+    g_grid_cache.hero = hero;
+    g_grid_cache.list_count = list->count;
+    g_grid_cache.cols = cols;
+    g_grid_cache.rows = rows;
+    g_grid_cache.total = total;
+    g_grid_cache.order = all;
+    g_grid_cache.pages = pages;
+    g_grid_cache.page_count = page_count;
+    g_grid_cache.page_of_item = page_of;
+    return true;
+}
+
+static void ii_grid_init(IiGrid *g, const GameList *list, Game *hero,
+                         int selected, int cols, int rows)
+{
+    memset(g, 0, sizeof(*g));
+    if (cols < 1) cols = 1;
+    if (cols > II_MAX_COLS) cols = II_MAX_COLS;
+    if (rows < 1) rows = 1;
+    if (rows > II_MAX_ROWS) rows = II_MAX_ROWS;
+    g->cols = cols;
+    g->rows = rows;
+    g->total = list ? list->count : 0;
+    g->prev_item = -1;
+    g->next_item = -1;
+    for (int i = 0; i < II_MAX_COLS * II_MAX_ROWS; i++) g->cell[i] = -1;
+    if (g->total <= 0) {
+        g->pages = 0;
+        g->sel = 0;
+        return;
+    }
+    if (selected < 0) selected = 0;
+    if (selected >= g->total) selected = g->total - 1;
+    g->sel = selected;
+    if (ii_grid_cache_ensure(list, hero, cols, rows)) {
+        int pi = g_grid_cache.page_of_item[selected];
+        if (pi >= 0 && pi < g_grid_cache.page_count) {
+            *g = g_grid_cache.pages[pi];
+            g->sel = selected;
+            g->page = pi;
+            g->pages = g_grid_cache.page_count;
+            return;
+        }
+    }
+    ii_grid_init_slow(g, list, hero, selected, cols, rows);
+}
+
 static int ii_grid_move(const IiGrid *g, InputAction action, bool *to_dock)
 {
     if (to_dock) *to_dock = false;
@@ -1693,32 +2065,8 @@ static int ii_grid_move(const IiGrid *g, InputAction action, bool *to_dock)
             }
         }
         if (best < 0) {
-            /* Wrap to the nearest row above (left) or below (right). */
-            if (left) {
-                int br = -1, bc = -1;
-                for (int i = 0; i < g->count; i++) {
-                    if (i == cur) continue;
-                    int r0 = g->item_r[i], c0 = g->item_c[i];
-                    int r1 = r0 + g->item_sr[i] - 1;
-                    int c1 = c0 + g->item_sc[i] - 1;
-                    if (r1 >= cr0) continue;
-                    if (r1 > br || (r1 == br && c1 > bc)) {
-                        br = r1; bc = c1; best = i;
-                    }
-                }
-            } else {
-                int br = 9999, bc = 9999;
-                for (int i = 0; i < g->count; i++) {
-                    if (i == cur) continue;
-                    int r0 = g->item_r[i], c0 = g->item_c[i];
-                    if (r0 <= cr1) continue;
-                    if (r0 < br || (r0 == br && c0 < bc)) {
-                        br = r0; bc = c0; best = i;
-                    }
-                }
-            }
-        }
-        if (best < 0) {
+            /* No horizontal neighbour in the same row band: scroll to the
+             * previous/next page instead of wrapping to another row. */
             if (left) {
                 if (g->prev_item >= 0) return g->prev_item;
             } else if (g->next_item >= 0) {
@@ -1964,10 +2312,15 @@ static void ii_activate_dock(App *app, int idx)
     }
 }
 
+static bool ii_focus_grid_inplace(App *app, GameList *list, Game *hero,
+                                  const IiGrid *grid, int next);
+
 static void ii_tile_clicked(lv_event_t *e)
 {
     App *app = (App *)lv_event_get_user_data(e);
     if (!app) return;
+    if (I.grid_override) return;
+    if (I.drag_animating || I.drag_tracking || I.drag_locked) return;
     int idx = (int)(intptr_t)lv_obj_get_user_data((lv_obj_t *)lv_event_get_target(e));
     GameList list;
     ii_collect(app, &list);
@@ -1981,8 +2334,15 @@ static void ii_tile_clicked(lv_event_t *e)
         app_launch_game(app, g);
         return;
     }
-    I.selected = idx;
     I.zone = II_ZONE_GRID;
+    IiGrid grid;
+    ii_grid_init(&grid, &list, hero, I.selected, I.cols, I.rows);
+    if (ii_focus_grid_inplace(app, &list, hero, &grid, idx)) {
+        game_list_free(&list);
+        audio_play(SND_NAV);
+        return;
+    }
+    I.selected = idx;
     game_list_free(&list);
     audio_play(SND_NAV);
     app_rebuild(app);
@@ -2034,6 +2394,35 @@ static void ii_make_hint(App *app, char *out, size_t out_size,
     ui_button_hint(app, out, out_size, fmt);
 }
 
+/* Apply the selected/resting border and shadow to a cover tile.  Used both
+ * when creating the page and when moving the grid focus in place. */
+static void ii_apply_tile_focus_style(lv_obj_t *tile, int border_style,
+                                      bool selected, const IiSkin *k, float U)
+{
+    if (!tile) return;
+    if (border_style < 0 || border_style > 2) border_style = 0;
+    int bw = selected ? lh_px(4 * U) : lh_px(2 * U);
+    if (bw < 1) bw = 1;
+    if (border_style == 0) {
+        lv_obj_set_style_border_width(tile, bw, 0);
+        lv_obj_set_style_border_color(
+            tile, lv_color_hex(selected ? k->accent
+                                        : (k->light ? 0xFFFFFFFF : 0x99FFFFFF)),
+            0);
+        lv_obj_set_style_border_opa(tile, selected ? 255
+                                                   : (k->light ? 235 : 150), 0);
+    } else {
+        lv_obj_set_style_border_width(tile, 0, 0);
+    }
+    lv_obj_set_style_shadow_width(tile, lh_px((float)(selected ? 26 : 12) * U),
+                                  0);
+    lv_obj_set_style_shadow_offset_y(tile, lh_px(6 * U), 0);
+    lv_obj_set_style_shadow_color(
+        tile, lv_color_hex(selected ? k->accent : 0x000000), 0);
+    lv_obj_set_style_shadow_opa(tile, selected ? 175
+                                               : (k->light ? 45 : 85), 0);
+}
+
 static lv_obj_t *ii_draw_tile(App *app, lv_obj_t *parent, const Game *g,
                               int x, int y, int w, int h, int radius,
                               bool hero, bool selected, const IiSkin *k,
@@ -2051,8 +2440,8 @@ static lv_obj_t *ii_draw_tile(App *app, lv_obj_t *parent, const Game *g,
         lv_obj_set_style_bg_grad_dir(ring, LV_GRAD_DIR_HOR, 0);
         lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
     }
-    lv_obj_t *tile = lh_cover(parent, g, x, y, w, h, radius, false, false,
-                              FONT_XXL, 0xFFFFFFFF);
+    lv_obj_t *tile = lh_cover_cached(parent, g, x, y, w, h, radius, false,
+                                     false, FONT_XXL, 0xFFFFFFFF);
     lv_obj_set_style_clip_corner(tile, true, 0);
     lv_obj_set_style_bg_color(tile, lv_color_hex(k->tile_bg), 0);
     if (hero) {
@@ -2067,9 +2456,9 @@ static lv_obj_t *ii_draw_tile(App *app, lv_obj_t *parent, const Game *g,
         if (thumb_s < 24) thumb_s = 24;
         int ty = h - pad - thumb_s;
         if (ty < pad) ty = pad;
-        lv_obj_t *thumb = lh_cover(tile, g, pad, ty, thumb_s, thumb_s,
-                                   lh_px(14 * U), false, false, FONT_LG,
-                                   0xFFFFFFFF);
+        lv_obj_t *thumb = lh_cover_cached(tile, g, pad, ty, thumb_s, thumb_s,
+                                          lh_px(14 * U), false, false, FONT_LG,
+                                          0xFFFFFFFF);
         lv_obj_set_style_border_width(thumb, lh_px(2 * U) > 1 ?
                                               lh_px(2 * U) : 1, 0);
         lv_obj_set_style_border_color(thumb, lv_color_hex(0xCCFFFFFF), 0);
@@ -2099,30 +2488,1609 @@ static lv_obj_t *ii_draw_tile(App *app, lv_obj_t *parent, const Game *g,
         lh_label(pill, hint, FONT_SM, 0xFFFFFFFF, 255, 0, 0, pill_w, pill_h,
                  LV_TEXT_ALIGN_CENTER);
     }
-    int bw = selected ? lh_px(4 * U) : lh_px(2 * U);
-    if (bw < 1) bw = 1;
-    if (border_style == 0) {
-        lv_obj_set_style_border_width(tile, bw, 0);
-        lv_obj_set_style_border_color(
-            tile, lv_color_hex(selected ? k->accent
-                                        : (k->light ? 0xFFFFFFFF : 0x99FFFFFF)),
-            0);
-        lv_obj_set_style_border_opa(tile, selected ? 255
-                                                   : (k->light ? 235 : 150), 0);
-    } else {
-        lv_obj_set_style_border_width(tile, 0, 0);
-    }
-    lv_obj_set_style_shadow_width(tile, lh_px((float)(selected ? 26 : 12) * U),
-                                  0);
-    lv_obj_set_style_shadow_offset_y(tile, lh_px(6 * U), 0);
-    lv_obj_set_style_shadow_color(
-        tile, lv_color_hex(selected ? k->accent : 0x000000), 0);
-    lv_obj_set_style_shadow_opa(tile, selected ? 175
-                                               : (k->light ? 45 : 85), 0);
+    ii_apply_tile_focus_style(tile, border_style, selected, k, U);
     lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(tile, ii_tile_clicked, LV_EVENT_CLICKED, app);
     lv_obj_set_user_data(tile, (void *)(intptr_t)item_idx);
     return tile;
+}
+
+static void ii_page_slide_exec(void *var, int32_t v)
+{
+    lv_obj_t *o = (lv_obj_t *)var;
+    if (o && lv_obj_is_valid(o)) lv_obj_set_style_translate_x(o, v, 0);
+}
+
+/* Fill the centre title pill for the focused game or dock entry.  Children
+ * live inside the pill with pill-relative coordinates so the same code can
+ * refresh the title in place without rebuilding the page. */
+static lv_obj_t *ii_title_label_create(lv_obj_t *parent, const char *text,
+                                       uint32_t color, lv_opa_t opa,
+                                       int x, int y, int w, int h)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_remove_style_all(l);
+    lv_label_set_text(l, text ? text : "");
+    lv_obj_set_style_text_font(l, FONT_XL, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_obj_set_style_text_opa(l, opa, 0);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(l, x, y);
+    lv_obj_set_size(l, w, h);
+    return l;
+}
+
+static void ii_set_title_content(App *app, const IiSkin *k, Game *sel_game,
+                                 bool dock_focus)
+{
+    (void)app;
+    if (!I.title_pill || !lv_obj_is_valid(I.title_pill)) return;
+    int w = I.title_w - I.title_pad * 2;
+    int h = I.title_h;
+    if (w < 1) w = 1;
+    int lh = FONT_XL ? FONT_XL->line_height : h;
+    if (lh < 1) lh = h;
+    int ty = (h - lh) / 2;
+    if (ty < 0) ty = 0;
+    if (dock_focus) {
+        const char *txt = II_DOCK_LABELS[I.dock_index];
+        if (I.title_label && lv_obj_is_valid(I.title_label) &&
+            lv_obj_get_parent(I.title_label) == I.title_pill) {
+            const char *cur = lv_label_get_text(I.title_label);
+            if (!cur || strcmp(cur, txt) != 0)
+                lv_label_set_text(I.title_label, txt);
+            lv_obj_set_style_text_color(I.title_label, lv_color_hex(k->text), 0);
+            lv_obj_set_style_text_opa(I.title_label, 255, 0);
+            lv_obj_set_pos(I.title_label, I.title_pad, ty);
+            lv_obj_set_size(I.title_label, w, lh);
+        } else {
+            lv_obj_clean(I.title_pill);
+            I.title_label = ii_title_label_create(I.title_pill, txt, k->text,
+                                                  255, I.title_pad, ty,
+                                                  w, lh);
+        }
+        I.title_is_dock = true;
+        return;
+    }
+    if (sel_game && !sel_game->fixed) {
+        const char *txt = tr(lh_game_name(sel_game));
+        int tw = ui_text_width(txt, (int)strlen(txt), FONT_XL, 0);
+        if (tw > w) tw = w;
+        if (tw < 1) tw = 1;
+        int tx = I.title_pad + (w - tw) / 2;
+        if (I.title_label && lv_obj_is_valid(I.title_label) &&
+            lv_obj_get_parent(I.title_label) == I.title_pill) {
+            const char *cur = lv_label_get_text(I.title_label);
+            if (!cur || strcmp(cur, txt) != 0)
+                lv_label_set_text(I.title_label, txt);
+            lv_obj_set_style_text_color(I.title_label, lv_color_hex(k->text), 0);
+            lv_obj_set_style_text_opa(I.title_label, 255, 0);
+            lv_obj_set_pos(I.title_label, tx, ty);
+            lv_obj_set_size(I.title_label, tw, lh);
+        } else {
+            lv_obj_clean(I.title_pill);
+            I.title_label = ii_title_label_create(I.title_pill, txt, k->text,
+                                                  255, tx, ty, tw, lh);
+        }
+        I.title_is_dock = false;
+        return;
+    }
+    lv_obj_clean(I.title_pill);
+    if (sel_game) {
+        lh_title_with_lock(I.title_pill, sel_game, lh_game_name(sel_game),
+                           FONT_XL, k->text, 255, I.title_pad, 0, w, h,
+                           LV_TEXT_ALIGN_CENTER);
+        I.title_label = NULL;
+    } else {
+        I.title_label = ii_title_label_create(I.title_pill, "还没有游戏",
+                                              k->muted, 230, I.title_pad, ty,
+                                              w, lh);
+    }
+    I.title_is_dock = false;
+}
+
+/* Draw the tiles of one IiGrid page into a layer (coordinates relative to the
+ * grid panel).  When record is true the widget pointers are cached for
+ * in-place focus changes or layer swaps. */
+static void ii_render_grid_tiles(App *app, lv_obj_t *layer, const GameList *list,
+                                 Game *hero, const IiGrid *grid,
+                                 const IiSkin *k, float U, bool record,
+                                 bool allow_select,
+                                 lv_obj_t **out_objs, int *out_items,
+                                 Game **out_games, int *out_count)
+{
+    if (!layer || !grid || !list) return;
+    if (record && out_objs && out_items) {
+        memset(out_objs, 0, sizeof(lv_obj_t *) * (size_t)(II_MAX_COLS * II_MAX_ROWS));
+        memset(out_items, 0, sizeof(int) * (size_t)(II_MAX_COLS * II_MAX_ROWS));
+        if (out_games)
+            memset(out_games, 0, sizeof(Game *) * (size_t)(II_MAX_COLS * II_MAX_ROWS));
+    }
+    for (int local = 0; local < grid->count; local++) {
+        int r = grid->item_r[local];
+        int c = grid->item_c[local];
+        int sc = grid->item_sc[local];
+        int sr = grid->item_sr[local];
+        int item_idx = grid->item_idx[local];
+        Game *g = ii_item_game(list, hero, item_idx);
+        if (!g) continue;
+        int x = I.grid_inner_x + c * (I.grid_tile_w + I.grid_tgap);
+        int y = I.grid_gy0 + r * (I.grid_tile_w + I.grid_tgap);
+        int w = sc * I.grid_tile_w + (sc - 1) * I.grid_tgap;
+        int h = sr * I.grid_tile_w + (sr - 1) * I.grid_tgap;
+        int minwh = w < h ? w : h;
+        int radius = (int)((float)minwh * 0.14f);
+        if (radius < 6) radius = 6;
+        if (radius > I.grid_radius_cap) radius = I.grid_radius_cap;
+        bool is_hero = (grid->page == 0 && hero && item_idx == 0 &&
+                        g->icon_size <= 0 && sc == 2 && sr == 2);
+        bool sel = allow_select && item_idx == I.selected &&
+                   I.zone == II_ZONE_GRID;
+        lv_obj_t *tile = ii_draw_tile(app, layer, g, x - I.grid_panel_x,
+                                      y - I.grid_panel_y, w, h, radius,
+                                      is_hero, sel, k, U, item_idx);
+        if (record && out_objs && out_items) {
+            out_objs[local] = tile;
+            out_items[local] = item_idx;
+            if (out_games) out_games[local] = g;
+        }
+    }
+    if (record && out_count) *out_count = grid->count;
+}
+
+static lv_indev_t *ii_pointer_indev(void)
+{
+    for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
+        if (lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER) return i;
+    return NULL;
+}
+
+/* Rebuild the page indicator dots inside their own container so a page swap
+ * can update them without touching the rest of the home screen. */
+static void ii_draw_dots(App *app, const IiSkin *k, int page, int pages)
+{
+    (void)app;
+    if (!I.dots_layer || !lv_obj_is_valid(I.dots_layer)) return;
+    lv_obj_clean(I.dots_layer);
+    if (pages <= 1) return;
+    int visible = pages < 7 ? pages : 7;
+    int start = page - visible / 2;
+    if (start < 0) start = 0;
+    if (start + visible > pages) start = pages - visible;
+    int dot = lh_px(10 * I.tile_U);
+    if (dot < 5) dot = 5;
+    int dgap = lh_px(14 * I.tile_U);
+    if (dgap < 6) dgap = 6;
+    int act_w = dot * 2 + lh_px(4 * I.tile_U);
+    int total_w = 0;
+    for (int i = 0; i < visible; i++)
+        total_w += ((start + i) == page ? act_w : dot) + dgap;
+    total_w -= dgap;
+    int box_x = (I.screen_w - total_w) / 2;
+    int dy = (I.page_dots_h - dot) / 2;
+    lv_obj_set_pos(I.dots_layer, box_x, I.page_dots_y);
+    lv_obj_set_size(I.dots_layer, total_w, I.page_dots_h);
+    int dx = 0;
+    for (int i = 0; i < visible; i++) {
+        bool active = (start + i) == page;
+        int w = active ? act_w : dot;
+        lh_box(I.dots_layer, dx, dy, w, dot, dot / 2,
+               active ? k->accent : (k->light ? 0x55607090 : 0x66FFFFFF),
+               LV_OPA_COVER);
+        dx += w + dgap;
+    }
+}
+
+static int ii_cache_idx_off(int off)
+{
+    return off > 0 ? II_CACHE_DEPTH + off - 1 : II_CACHE_DEPTH + off;
+}
+
+static int ii_cache_off_idx(int idx)
+{
+    return idx >= II_CACHE_DEPTH ? idx - II_CACHE_DEPTH + 1
+                                 : idx - II_CACHE_DEPTH;
+}
+
+static void ii_drag_apply_layers(int x)
+{
+    if (I.grid_layer && lv_obj_is_valid(I.grid_layer))
+        lv_obj_set_style_translate_x(I.grid_layer, x, 0);
+    IiSidePage *sp = &I.side_cache[ii_cache_idx_off(-1)];
+    if (sp->ready && sp->layer && lv_obj_is_valid(sp->layer))
+        lv_obj_set_style_translate_x(sp->layer, x - I.grid_panel_w, 0);
+    IiSidePage *sn = &I.side_cache[ii_cache_idx_off(1)];
+    if (sn->ready && sn->layer && lv_obj_is_valid(sn->layer))
+        lv_obj_set_style_translate_x(sn->layer, x + I.grid_panel_w, 0);
+}
+
+static void ii_drag_anim_exec(void *var, int32_t v)
+{
+    (void)var;
+    I.drag_offset = v;
+    if (I.gpu_drag) present_page_slide_offset((float)v);
+    else ii_drag_apply_layers(v);
+}
+
+/* Shadows are expensive in the software renderer; drop them from the moving
+ * page layers during a fallback (non-GPU) drag and restore them later. */
+static void ii_drag_shadows(App *app, bool enable)
+{
+    if (!app) return;
+    int border_style = app->config.icon_border;
+    if (border_style < 0 || border_style > 2) border_style = 0;
+    IiSkin k;
+    ii_skin(&k, app);
+    lv_obj_t *layers[3] = {
+        I.grid_layer,
+        I.side_cache[ii_cache_idx_off(-1)].layer,
+        I.side_cache[ii_cache_idx_off(1)].layer
+    };
+    for (int li = 0; li < 3; li++) {
+        lv_obj_t *layer = layers[li];
+        if (!layer || !lv_obj_is_valid(layer)) continue;
+        if (li == 1 && !I.side_cache[ii_cache_idx_off(-1)].ready) continue;
+        if (li == 2 && !I.side_cache[ii_cache_idx_off(1)].ready) continue;
+        uint32_t n = lv_obj_get_child_count(layer);
+        for (uint32_t i = 0; i < n; i++) {
+            lv_obj_t *tile = lv_obj_get_child(layer, (int32_t)i);
+            if (!tile || !lv_obj_is_valid(tile)) continue;
+            if (!enable) {
+                lv_obj_set_style_shadow_width(tile, 0, 0);
+            } else {
+                int item_idx = (int)(intptr_t)lv_obj_get_user_data(tile);
+                bool selected = (li == 0 && item_idx == I.selected &&
+                                 I.zone == II_ZONE_GRID);
+                ii_apply_tile_focus_style(tile, border_style, selected, &k,
+                                          I.tile_U);
+            }
+        }
+    }
+}
+
+static void ii_page_reset_side(IiSidePage *s)
+{
+    if (!s) return;
+    s->ready = false;
+    s->count = 0;
+    s->target = -1;
+    s->prev_item = -1;
+    s->next_item = -1;
+    memset(s->tiles, 0, sizeof(s->tiles));
+    memset(s->items, 0, sizeof(s->items));
+    if (s->layer && lv_obj_is_valid(s->layer)) {
+        lv_obj_clean(s->layer);
+        lv_obj_add_flag(s->layer, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_translate_x(s->layer, 0, 0);
+    }
+}
+
+static bool ii_inval_suppress(void)
+{
+    lv_display_t *disp = lv_display_get_default();
+    if (!disp) return false;
+    bool was = lv_display_is_invalidation_enabled(disp);
+    if (was) lv_display_enable_invalidation(disp, false);
+    return was;
+}
+
+static void ii_inval_restore(bool was)
+{
+    if (!was) return;
+    lv_display_t *disp = lv_display_get_default();
+    if (disp) lv_display_enable_invalidation(disp, true);
+}
+
+/* Build the widget layer for any page identified by its first selected item. */
+static bool ii_prepare_page_struct(App *app, IiSidePage *s, int target)
+{
+    if (!app || !s || !s->layer || target < 0) return false;
+    if (s->ready && s->target == target) return true;
+    GameList list;
+    ii_collect(app, &list);
+    Game *hero = ii_recent_game(&list);
+    if (!hero && list.count > 0) hero = list.items[0];
+    IiGrid pg;
+    ii_grid_init(&pg, &list, hero, target, I.cols, I.rows);
+    IiSkin k;
+    ii_skin(&k, app);
+    lv_obj_clean(s->layer);
+    memset(s->tiles, 0, sizeof(s->tiles));
+    memset(s->items, 0, sizeof(s->items));
+    memset(s->games, 0, sizeof(s->games));
+    s->count = 0;
+    ii_render_grid_tiles(app, s->layer, &list, hero, &pg, &k, I.tile_U,
+                         true, false, s->tiles, s->items, s->games,
+                         &s->count);
+    game_list_free(&list);
+    if (s->count <= 0) {
+        s->ready = false;
+        return false;
+    }
+    s->ready = true;
+    s->target = target;
+    s->prev_item = pg.prev_item;
+    s->next_item = pg.next_item;
+    lv_obj_set_style_translate_x(s->layer, 0, 0);
+    lv_obj_add_flag(s->layer, LV_OBJ_FLAG_HIDDEN);
+    return true;
+}
+
+/* Lazily build the widget layer for the adjacent page. */
+static bool ii_prepare_side(App *app, int dir)
+{
+    IiSidePage *s = &I.side_cache[ii_cache_idx_off(dir > 0 ? 1 : -1)];
+    int target = dir > 0 ? I.grid_next_item : I.grid_prev_item;
+    return ii_prepare_page_struct(app, s, target);
+}
+
+/* Side cache index for relative page offset in [-D..-1] U [1..D]. */
+static IiSidePage *ii_side_by_idx(int idx)
+{
+    if (idx < 0 || idx >= II_CACHE_SLOTS) return NULL;
+    return &I.side_cache[idx];
+}
+
+
+/* Upload the current framebuffer's grid-panel region to a presenter texture
+ * slot (-2 = clean panel background). */
+/* ── GPU tile-composited iiSU grid ──────────────────────────────────────
+ * Pages are lightweight layout lists; tiles are small cached textures drawn
+ * directly by the presenter.  No full-page screenshots or page-texture
+ * rotation are involved, so a flip only swaps lists and an uncached tile can
+ * fall back to a placeholder instead of stalling the gesture. */
+
+static IiPageLayout *ii_layout_side(int idx)
+{
+    if (idx < 0 || idx >= II_CACHE_SLOTS) return NULL;
+    return &I.layouts[idx];
+}
+
+static IiPageLayout *ii_layout_by_off(int off)
+{
+    if (off == 0) return &I.cur_layout;
+    return ii_layout_side(ii_cache_idx_off(off));
+}
+
+static void ii_tile_cache_clear_presenter(void)
+{
+    /* Presenter-side reset frees all tile GL textures; just drop our mirror. */
+    memset(I.tile_cache, 0, sizeof(I.tile_cache));
+    I.tile_cache_count = 0;
+    memset(I.cover_tex, 0, sizeof(I.cover_tex));
+    I.cover_tex_count = 0;
+}
+
+static void ii_layout_queue_covers(IiPageLayout *l)
+{
+    if (!l || !l->valid || l->covers_queued) return;
+    for (int i = 0; i < l->count; i++) {
+        IiTileSpec *ts = &l->tiles[i];
+        const char *ap = lh_art_path(ts->game, false);
+        if (ap && *ap && lh_cover_is_webp(ap))
+            lh_cover_prefetch(ap, ts->w, ts->h);
+    }
+    l->covers_queued = true;
+}
+
+static bool ii_layout_build(App *app, int target, IiPageLayout *out)
+{
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    if (!app || target < 0) return false;
+    GameList *list = ii_collect_cached(app);
+    if (!list || target >= list->count || list->count <= 0) return false;
+    Game *hero;
+    if (!g_grid_cache.valid || g_grid_cache.list_count != list->count ||
+        g_grid_cache.cols != I.cols || g_grid_cache.rows != I.rows ||
+        g_grid_cache.hero == NULL) {
+        hero = ii_recent_game(list);
+        if (!hero && list->count > 0) hero = list->items[0];
+    } else {
+        hero = g_grid_cache.hero;
+    }
+    IiGrid grid;
+    ii_grid_init(&grid, list, hero, target, I.cols, I.rows);
+    if (grid.count <= 0 || grid.sel != target) return false;
+    out->valid = true;
+    out->grid = grid;
+    out->target = target;
+    out->prev_item = grid.prev_item;
+    out->next_item = grid.next_item;
+    out->page = grid.page;
+    out->count = 0;
+    for (int li = 0; li < grid.count && out->count < II_MAX_COLS * II_MAX_ROWS;
+         li++) {
+        int item_idx = grid.item_idx[li];
+        Game *g = (g_grid_cache.order && item_idx >= 0 &&
+                   item_idx < g_grid_cache.total) ?
+                  g_grid_cache.order[item_idx] : NULL;
+        if (!g) continue;
+        int r = grid.item_r[li], c = grid.item_c[li];
+        int sc = grid.item_sc[li], sr = grid.item_sr[li];
+        int w = sc * I.grid_tile_w + (sc - 1) * I.grid_tgap;
+        int h = sr * I.grid_tile_w + (sr - 1) * I.grid_tgap;
+        int minwh = w < h ? w : h;
+        int radius = (int)((float)minwh * 0.14f);
+        if (radius < 6) radius = 6;
+        if (radius > I.grid_radius_cap) radius = I.grid_radius_cap;
+        IiTileSpec *ts = &out->tiles[out->count++];
+        ts->game = g;
+        ts->item_idx = item_idx;
+        ts->x = I.grid_inner_x - I.grid_panel_x +
+                c * (I.grid_tile_w + I.grid_tgap);
+        ts->y = I.grid_gy0 - I.grid_panel_y +
+                r * (I.grid_tile_w + I.grid_tgap);
+        ts->w = w;
+        ts->h = h;
+        ts->radius = radius;
+        ts->hero = (grid.page == 0 && hero && item_idx == 0 &&
+                    g->icon_size <= 0 && sc == 2 && sr == 2);
+    }
+    if (out->count <= 0) {
+        memset(out, 0, sizeof(*out));
+        return false;
+    }
+    return true;
+}
+
+static bool ii_layout_ensure(App *app, int off)
+{
+    if (!app) return false;
+    if (off == 0) {
+        if (I.cur_layout.valid) return true;
+        return ii_layout_build(app, I.selected, &I.cur_layout);
+    }
+    int dir = off > 0 ? 1 : -1;
+    int dist = off > 0 ? off : -off;
+    if (dist > II_CACHE_DEPTH) return false;
+    for (int d = 1; d <= dist; d++) {
+        int o = dir * d;
+        IiPageLayout *l = ii_layout_by_off(o);
+        if (!l) return false;
+        if (l->valid) continue;
+        IiPageLayout *closer = ii_layout_by_off(o - dir);
+        if (!closer || !closer->valid) return false;
+        int target = dir > 0 ? closer->next_item : closer->prev_item;
+        if (target < 0) return false;
+        if (!ii_layout_build(app, target, l)) return false;
+    }
+    IiPageLayout *res = ii_layout_by_off(off);
+    return res && res->valid;
+}
+
+static bool ii_tile_find_entry(Game *g, int w, int h, bool hero,
+                               IiTileTex **out)
+{
+    for (int i = 0; i < I.tile_cache_count; i++) {
+        IiTileTex *t = &I.tile_cache[i];
+        if (t->game == g && t->w == w && t->h == h && t->hero == hero) {
+            if (out) *out = t;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool ii_tiles_page_ready(const IiPageLayout *l)
+{
+    if (!l || !l->valid) return false;
+    for (int i = 0; i < l->count; i++) {
+        const IiTileSpec *ts = &l->tiles[i];
+        if (!ii_tile_find_entry(ts->game, ts->w, ts->h, ts->hero, NULL))
+            return false;
+    }
+    return true;
+}
+
+/* Straight-alpha src-over blend used to combine the 1-2 child snapshots
+ * (ring + tile) into a small per-tile texture. */
+static void ii_snap_canvas_blend(uint32_t *dst, int dw, int dh,
+                                 const uint32_t *src, int sw, int sh,
+                                 int src_stride, int dx, int dy)
+{
+    if (!dst || !src || sw <= 0 || sh <= 0) return;
+    for (int y = 0; y < sh; y++) {
+        int ty = dy + y;
+        if (ty < 0 || ty >= dh) continue;
+        const uint32_t *srow = src + (size_t)y * (size_t)src_stride;
+        uint32_t *drow = dst + (size_t)ty * (size_t)dw;
+        int x0 = 0, x1 = sw;
+        if (dx < 0) x0 = -dx;
+        if (dx + x1 > dw) x1 = dw - dx;
+        for (int x = x0; x < x1; x++) {
+            uint32_t sp = srow[x];
+            uint32_t sa = sp >> 24;
+            if (!sa) continue;
+            uint32_t *dp = &drow[dx + x];
+            uint32_t d = *dp;
+            uint32_t da = d >> 24;
+            if (sa == 255 || da == 0) {
+                *dp = sp;
+                continue;
+            }
+            uint32_t ia = 255u - sa;
+            uint32_t oa = sa + (da * ia + 127u) / 255u;
+            if (!oa) continue;
+            uint32_t dr = (d >> 16) & 0xFFu, dg = (d >> 8) & 0xFFu,
+                     db = d & 0xFFu;
+            uint32_t sr = (sp >> 16) & 0xFFu, sg = (sp >> 8) & 0xFFu,
+                     sb = sp & 0xFFu;
+            uint32_t wd = (da * ia) / 255u;
+            uint32_t orr = (sr * sa + dr * wd) / oa;
+            uint32_t og = (sg * sa + dg * wd) / oa;
+            uint32_t ob = (sb * sa + db * wd) / oa;
+            *dp = (oa << 24) | ((orr & 0xFFu) << 16) |
+                  ((og & 0xFFu) << 8) | (ob & 0xFFu);
+        }
+    }
+}
+
+static bool ii_tile_key_protected(Game *g, int w, int h, bool hero)
+{
+    /* Never evict a tile that belongs to the current page or one of its
+     * near neighbours: removing a visible texture makes the presenter fall
+     * back to a placeholder for a frame (an icon flashes while background
+     * prefetch keeps running). */
+    for (int off = -1; off <= 1; off++) {
+        IiPageLayout *l = ii_layout_by_off(off);
+        if (!l || !l->valid) continue;
+        for (int i = 0; i < l->count; i++) {
+            const IiTileSpec *ts = &l->tiles[i];
+            if (ts->game == g && ts->w == w && ts->h == h &&
+                ts->hero == hero)
+                return true;
+        }
+    }
+    return false;
+}
+
+static bool ii_tile_evict_oldest(void)
+{
+    int ev = -1;
+    uint64_t oldest = 0;
+    for (int i = 0; i < I.tile_cache_count; i++) {
+        IiTileTex *t = &I.tile_cache[i];
+        if (ii_tile_key_protected(t->game, t->w, t->h, t->hero)) continue;
+        if (ev < 0 || t->stamp < oldest) {
+            ev = i;
+            oldest = t->stamp;
+        }
+    }
+    if (ev < 0) return false;
+    if (present_page_slide_supported())
+        present_page_tile_free(I.tile_cache[ev].id);
+    I.tile_cache[ev] = I.tile_cache[I.tile_cache_count - 1];
+    memset(&I.tile_cache[I.tile_cache_count - 1], 0, sizeof(I.tile_cache[0]));
+    I.tile_cache_count--;
+    I.pages_dirty = true;
+    return true;
+}
+
+static IiCoverTex *ii_cover_find(Game *g, int w, int h)
+{
+    for (int i = 0; i < I.cover_tex_count; i++) {
+        IiCoverTex *t = &I.cover_tex[i];
+        if (t->game == g && t->w == w && t->h == h) return t;
+    }
+    return NULL;
+}
+
+static bool ii_cover_protected(Game *g, int w, int h)
+{
+    for (int off = -1; off <= 1; off++) {
+        IiPageLayout *l = ii_layout_by_off(off);
+        if (!l || !l->valid) continue;
+        for (int i = 0; i < l->count; i++) {
+            const IiTileSpec *ts = &l->tiles[i];
+            if (ts->game == g && ts->w == w && ts->h == h) return true;
+        }
+    }
+    return false;
+}
+
+static bool ii_cover_evict_oldest(void)
+{
+    int ev = -1;
+    uint64_t oldest = 0;
+    for (int i = 0; i < I.cover_tex_count; i++) {
+        IiCoverTex *t = &I.cover_tex[i];
+        if (ii_cover_protected(t->game, t->w, t->h)) continue;
+        if (ev < 0 || t->stamp < oldest) {
+            ev = i;
+            oldest = t->stamp;
+        }
+    }
+    if (ev < 0) return false;
+    if (present_page_slide_supported())
+        present_page_tile_free(I.cover_tex[ev].id);
+    I.cover_tex[ev] = I.cover_tex[I.cover_tex_count - 1];
+    memset(&I.cover_tex[I.cover_tex_count - 1], 0, sizeof(I.cover_tex[0]));
+    I.cover_tex_count--;
+    return true;
+}
+
+/* Upload ready pre-scaled cover bitmaps as lightweight fallback tiles while
+ * the full LVGL-snapshotted tile textures are still being prepared.  This
+ * keeps rapid page flips showing real cover art instead of an empty grid. */
+static void ii_cover_prep_tick(App *app, int max_units, uint64_t budget_us)
+{
+    if (!app || max_units <= 0 || !present_page_slide_supported()) return;
+    static const int order[5] = { 0, 1, -1, 2, -2 };
+    uint64_t start = ii_now_us();
+    int built = 0;
+    bool stop = false;
+    for (int oi = 0; oi < 5 && !stop; oi++) {
+        int off = order[oi];
+        IiPageLayout *pl = ii_layout_by_off(off);
+        if (!pl || !pl->valid) continue;
+        if (!pl->covers_queued) ii_layout_queue_covers(pl);
+        for (int i = 0; i < pl->count; i++) {
+            const IiTileSpec *ts = &pl->tiles[i];
+            if (ii_tile_find_entry(ts->game, ts->w, ts->h, ts->hero, NULL))
+                continue;
+            if (ii_cover_find(ts->game, ts->w, ts->h)) continue;
+            const char *ap = lh_art_path(ts->game, false);
+            if (!ap || !*ap || !lh_cover_is_webp(ap)) continue;
+            const uint32_t *px = lh_cover_ready_pixels(ap, ts->w, ts->h);
+            if (!px) continue; /* already queued by ii_layout_queue_covers */
+            if (I.cover_tex_count >= II_COVER_CACHE_MAX &&
+                !ii_cover_evict_oldest())
+                continue;
+            int id = I.next_tile_id++;
+            if (id <= 0) id = I.next_tile_id = 1;
+            if (!present_page_tile_upload(id, px, ts->w, ts->h, ts->w))
+                continue;
+            IiCoverTex *t = &I.cover_tex[I.cover_tex_count++];
+            memset(t, 0, sizeof(*t));
+            t->id = id;
+            t->game = ts->game;
+            t->w = ts->w;
+            t->h = ts->h;
+            t->stamp = ++I.tile_stamp;
+            if (off >= -1 && off <= 1) I.pages_dirty = true;
+            built++;
+            if (built >= max_units ||
+                ii_now_us() - start >= budget_us) {
+                stop = true;
+                break;
+            }
+        }
+    }
+}
+
+/* Build/snapshot one tile texture.  Returns 1 when built, 0 when its cover
+ * is still decoding in the worker, and -1 on failure. */
+static int ii_tile_build_one(App *app, const IiTileSpec *ts, bool visible)
+{
+    if (!app || !ts || !ts->game) return -1;
+    if (ii_tile_find_entry(ts->game, ts->w, ts->h, ts->hero, NULL)) return 1;
+    const char *ap = lh_art_path(ts->game, false);
+    if (ap && *ap && lh_cover_is_webp(ap) &&
+        !lh_cover_ready(ap, ts->w, ts->h)) {
+        lh_cover_prefetch(ap, ts->w, ts->h);
+        return 0;
+    }
+    if (!I.tile_scratch || !lv_obj_is_valid(I.tile_scratch)) return -1;
+    if (I.tile_cache_count >= II_TILE_CACHE_MAX && !ii_tile_evict_oldest())
+        return -1;
+    IiSkin k;
+    ii_skin(&k, app);
+    uint32_t before = lv_obj_get_child_count(I.tile_scratch);
+    bool inv = ii_inval_suppress();
+    ii_draw_tile(app, I.tile_scratch, ts->game, ts->x, ts->y, ts->w, ts->h,
+                 ts->radius, ts->hero, false, &k, I.tile_U, ts->item_idx);
+    uint32_t after = lv_obj_get_child_count(I.tile_scratch);
+    typedef struct {
+        lv_draw_buf_t *db;
+        lv_obj_t *obj;
+        int sw, sh, stride, rx, ry;
+    } SnapPart;
+    SnapPart parts[8];
+    int np = 0;
+    int tx_abs = I.grid_panel_x + ts->x;
+    int ty_abs = I.grid_panel_y + ts->y;
+    int minx = 0, miny = 0, maxx = 0, maxy = 0;
+    for (uint32_t ci = before; ci < after && np < 8; ci++) {
+        lv_obj_t *ch = lv_obj_get_child(I.tile_scratch, (int32_t)ci);
+        if (!ch || !lv_obj_is_valid(ch)) continue;
+        lv_draw_buf_t *db = lv_snapshot_take(ch, LV_COLOR_FORMAT_ARGB8888);
+        if (!db) continue;
+        int sw = (int)db->header.w, sh = (int)db->header.h;
+        int stride = (int)(db->header.stride / 4u);
+        lv_area_t coords;
+        lv_obj_get_coords(ch, &coords);
+        int ow = (int)lv_obj_get_width(ch);
+        int oh = (int)lv_obj_get_height(ch);
+        int ex = sw > ow ? (sw - ow) / 2 : 0;
+        int ey = sh > oh ? (sh - oh) / 2 : 0;
+        int rx = (int)coords.x1 - ex - tx_abs;
+        int ry = (int)coords.y1 - ey - ty_abs;
+        parts[np].db = db;
+        parts[np].sw = sw;
+        parts[np].sh = sh;
+        parts[np].stride = stride;
+        parts[np].rx = rx;
+        parts[np].ry = ry;
+        if (np == 0) {
+            minx = rx; miny = ry;
+            maxx = rx + sw; maxy = ry + sh;
+        } else {
+            if (rx < minx) minx = rx;
+            if (ry < miny) miny = ry;
+            if (rx + sw > maxx) maxx = rx + sw;
+            if (ry + sh > maxy) maxy = ry + sh;
+        }
+        np++;
+    }
+    ii_inval_restore(inv);
+    int uw = maxx - minx, uh = maxy - miny;
+    if (np <= 0 || uw <= 0 || uh <= 0) {
+        for (int i = 0; i < np; i++) lv_draw_buf_destroy(parts[i].db);
+        bool inv2 = ii_inval_suppress();
+        for (int i = 0; i < np; i++) {
+            if (parts[i].obj && lv_obj_is_valid(parts[i].obj))
+                lv_obj_delete(parts[i].obj);
+        }
+        /* delete any leftover children we failed to snapshot */
+        inv = ii_inval_suppress();
+        while (lv_obj_get_child_count(I.tile_scratch) > before) {
+            lv_obj_t *ch = lv_obj_get_child(I.tile_scratch,
+                                            (int32_t)lv_obj_get_child_count(I.tile_scratch) - 1);
+            if (!ch) break;
+            lv_obj_delete(ch);
+        }
+        ii_inval_restore(inv2);
+        return -1;
+    }
+    uint32_t *canvas = (uint32_t *)calloc((size_t)uw * (size_t)uh, 4u);
+    if (!canvas) {
+        for (int i = 0; i < np; i++) lv_draw_buf_destroy(parts[i].db);
+        inv = ii_inval_suppress();
+        while (lv_obj_get_child_count(I.tile_scratch) > before) {
+            lv_obj_t *ch = lv_obj_get_child(I.tile_scratch,
+                                            (int32_t)lv_obj_get_child_count(I.tile_scratch) - 1);
+            if (!ch) break;
+            lv_obj_delete(ch);
+        }
+        ii_inval_restore(inv);
+        return -1;
+    }
+    for (int i = 0; i < np; i++) {
+        if (parts[i].db->data)
+            ii_snap_canvas_blend(canvas, uw, uh,
+                                 (const uint32_t *)parts[i].db->data,
+                                 parts[i].sw, parts[i].sh, parts[i].stride,
+                                 parts[i].rx - minx, parts[i].ry - miny);
+        lv_draw_buf_destroy(parts[i].db);
+    }
+    int id = I.next_tile_id++;
+    if (id <= 0) id = I.next_tile_id = 1;
+    bool ok = present_page_slide_supported() &&
+              present_page_tile_upload(id, canvas, uw, uh, uw);
+    free(canvas);
+    inv = ii_inval_suppress();
+    while (lv_obj_get_child_count(I.tile_scratch) > before) {
+        lv_obj_t *ch = lv_obj_get_child(I.tile_scratch,
+                                        (int32_t)lv_obj_get_child_count(I.tile_scratch) - 1);
+        if (!ch) break;
+        lv_obj_delete(ch);
+    }
+    ii_inval_restore(inv);
+    if (!ok) return -1;
+    IiTileTex *t = &I.tile_cache[I.tile_cache_count++];
+    memset(t, 0, sizeof(*t));
+    t->id = id;
+    t->game = ts->game;
+    t->w = ts->w;
+    t->h = ts->h;
+    t->hero = ts->hero;
+    t->tex_w = uw;
+    t->tex_h = uh;
+    t->off_x = minx;
+    t->off_y = miny;
+    t->stamp = ++I.tile_stamp;
+    if (visible) I.pages_dirty = true;
+    return 1;
+}
+
+/* Push the current/adjacent page tile lists to the presenter. */
+static void ii_publish_pages(App *app)
+{
+    if (!present_page_slide_supported()) {
+        I.pages_dirty = false;
+        return;
+    }
+    IiSkin k;
+    ii_skin(&k, app);
+    uint32_t ph_color = 0xFF000000u |
+        (lh_color_mix(k.tile_bg, k.muted, k.light ? 0.22f : 0.16f) & 0xFFFFFFu);
+    for (int off = -1; off <= 1; off++) {
+        PresentGridTile arr[PRESENT_GRID_MAX_TILES];
+        int n = 0;
+        IiPageLayout *pl = ii_layout_by_off(off);
+        if (pl && pl->valid) {
+            for (int i = 0; i < pl->count && n < PRESENT_GRID_MAX_TILES; i++) {
+                const IiTileSpec *ts = &pl->tiles[i];
+                PresentGridTile *d = &arr[n++];
+                IiTileTex *t = NULL;
+                IiCoverTex *ct = NULL;
+                if (ii_tile_find_entry(ts->game, ts->w, ts->h, ts->hero, &t)) {
+                    d->id = t->id;
+                    d->x = (float)(ts->x + t->off_x);
+                    d->y = (float)(ts->y + t->off_y);
+                    d->w = (float)t->tex_w;
+                    d->h = (float)t->tex_h;
+                    d->radius = 0.0f;
+                    d->color = 0;
+                } else if ((ct = ii_cover_find(ts->game, ts->w, ts->h))) {
+                    d->id = ct->id;
+                    d->x = (float)ts->x;
+                    d->y = (float)ts->y;
+                    d->w = (float)ts->w;
+                    d->h = (float)ts->h;
+                    d->radius = (float)ts->radius;
+                    d->color = 0;
+                } else {
+                    d->id = 0;
+                    d->x = (float)ts->x;
+                    d->y = (float)ts->y;
+                    d->w = (float)ts->w;
+                    d->h = (float)ts->h;
+                    d->radius = (float)ts->radius;
+                    d->color = ph_color;
+                }
+            }
+        }
+        present_grid_page_set(off, n > 0 ? arr : NULL, n);
+    }
+    I.pages_dirty = false;
+}
+
+static void ii_gpu_prep_bg(App *app)
+{
+    if (I.snap_bg_ok) return;
+    if (!app || !I.grid_clip || !lv_obj_is_valid(I.grid_clip)) return;
+    if (I.grid_layer && lv_obj_is_valid(I.grid_layer))
+        lv_obj_add_flag(I.grid_layer, LV_OBJ_FLAG_HIDDEN);
+    for (int si = 0; si < II_CACHE_SLOTS; si++) {
+        lv_obj_t *sl = I.side_cache[si].layer;
+        if (sl && lv_obj_is_valid(sl))
+            lv_obj_add_flag(sl, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_invalidate(I.grid_clip);
+    lv_refr_now(NULL);
+    Backend *b = &app->backend;
+    bool ok = b->framebuffer && b->width > 0 && b->height > 0 &&
+              present_page_slide_supported() &&
+              present_grid_bg_upload(b->framebuffer, b->width, b->height,
+                                     b->width, I.grid_panel_x, I.grid_panel_y,
+                                     I.grid_panel_w, I.grid_panel_h);
+    if (I.grid_layer && lv_obj_is_valid(I.grid_layer))
+        lv_obj_remove_flag(I.grid_layer, LV_OBJ_FLAG_HIDDEN);
+    if (I.grid_clip && lv_obj_is_valid(I.grid_clip))
+        lv_obj_invalidate(I.grid_clip);
+    if (ok) {
+        I.snap_bg_ok = true;
+    }
+}
+
+static void ii_update_focus_proxy(App *app)
+{
+    (void)app;
+    if (!I.focus_proxy || !lv_obj_is_valid(I.focus_proxy)) return;
+    if (!I.cur_layout.valid) return;
+    for (int i = 0; i < I.cur_layout.count; i++) {
+        const IiTileSpec *ts = &I.cur_layout.tiles[i];
+        if (ts->item_idx != I.selected) continue;
+        lv_obj_set_pos(I.focus_proxy, I.grid_panel_x + ts->x,
+                       I.grid_panel_y + ts->y);
+        lv_obj_set_size(I.focus_proxy, ts->w, ts->h);
+        lv_obj_set_style_radius(I.focus_proxy, ts->radius, 0);
+        if (I.zone == II_ZONE_GRID)
+            ui_report_focus_widget(I.focus_proxy);
+        return;
+    }
+}
+
+static void ii_ensure_lv_current_page(App *app)
+{
+    if (!I.lv_page_dirty) return;
+    if (!app || !I.cur_layout.valid || !I.grid_layer ||
+        !lv_obj_is_valid(I.grid_layer))
+        return;
+    GameList list;
+    ii_collect(app, &list);
+    Game *hero = ii_recent_game(&list);
+    if (!hero && list.count > 0) hero = list.items[0];
+    IiSkin k;
+    ii_skin(&k, app);
+    bool inv = ii_inval_suppress();
+    lv_obj_clean(I.grid_layer);
+    ii_inval_restore(inv);
+    I.grid_prev_item = I.cur_layout.prev_item;
+    I.grid_next_item = I.cur_layout.next_item;
+    ii_render_grid_tiles(app, I.grid_layer, &list, hero, &I.cur_layout.grid,
+                         &k, I.tile_U, true, true, I.tile_objs, I.tile_items,
+                         I.tile_games, &I.tile_count);
+    game_list_free(&list);
+    I.lv_page_dirty = false;
+}
+
+static void ii_restyle_current_tiles(App *app)
+{
+    if (!app) return;
+    IiSkin k;
+    ii_skin(&k, app);
+    int bs = app->config.icon_border;
+    if (bs < 0 || bs > 2) bs = 0;
+    for (int i = 0; i < I.tile_count; i++) {
+        lv_obj_t *tile = I.tile_objs[i];
+        if (!tile || !lv_obj_is_valid(tile)) continue;
+        bool sel = (I.tile_items[i] == I.selected && I.zone == II_ZONE_GRID);
+        ii_apply_tile_focus_style(tile, bs, sel, &k, I.tile_U);
+    }
+}
+
+static bool ii_grid_override_enable(App *app, bool force)
+{
+    if (!app || I.grid_override || !present_page_slide_supported()) return false;
+    if (app->screen != SCREEN_HOME || app->ui_suspended) return false;
+    if (lock_screen_ui_visible(app)) return false;
+    if (app->modal != MODAL_NONE || app->ui.modal != NULL) return false;
+    if (!I.snap_bg_ok || !I.cur_layout.valid) return false;
+    if (!I.grid_clip || !lv_obj_is_valid(I.grid_clip) ||
+        !I.grid_layer || !lv_obj_is_valid(I.grid_layer))
+        return false;
+    if (!force && !ii_tiles_page_ready(&I.cur_layout)) return false;
+    if (I.pages_dirty) ii_publish_pages(app);
+    present_page_slide_geometry(I.grid_panel_x, I.grid_panel_y,
+                                I.grid_panel_w, I.grid_panel_h,
+                                I.grid_clip_radius);
+    present_page_slide_offset(0.0f);
+    present_page_slide_show(true);
+    if (!present_page_slide_active()) {
+        present_page_slide_show(false);
+        return false;
+    }
+    I.grid_override = true;
+    return true;
+}
+
+static void ii_grid_override_disable(App *app)
+{
+    if (!I.grid_override) return;
+    ii_ensure_lv_current_page(app);
+    ii_restyle_current_tiles(app);
+    if (I.grid_clip && lv_obj_is_valid(I.grid_clip)) {
+        lv_obj_invalidate(I.grid_clip);
+        lv_refr_now(NULL);
+    }
+    present_page_slide_clear();
+    present_page_slide_show(false);
+    I.grid_override = false;
+}
+
+static void ii_gpu_restore_current(App *app)
+{
+    (void)app;
+    I.gpu_drag = false;
+    if (I.grid_override && present_page_slide_active()) {
+        present_page_slide_offset(0.0f);
+        present_page_slide_show(true);
+    } else {
+        present_page_slide_clear();
+    }
+}
+
+static bool ii_gpu_start_drag(App *app, int dir)
+{
+    if (!app || !present_page_slide_supported() || dir == 0) return false;
+    if (!I.grid_layer || !lv_obj_is_valid(I.grid_layer) ||
+        !I.grid_clip || !lv_obj_is_valid(I.grid_clip) ||
+        I.grid_panel_w <= 0 || I.grid_panel_h <= 0)
+        return false;
+    if (!I.cur_layout.valid && !ii_layout_ensure(app, 0)) return false;
+    if (!I.snap_bg_ok) ii_gpu_prep_bg(app);
+    if (!I.snap_bg_ok) return false;
+    if (I.grid_next_item >= 0) ii_layout_ensure(app, 1);
+    if (I.grid_prev_item >= 0) ii_layout_ensure(app, -1);
+    if (dir > 0 && I.grid_next_item >= 0 && !ii_layout_ensure(app, 1))
+        return false;
+    if (dir < 0 && I.grid_prev_item >= 0 && !ii_layout_ensure(app, -1))
+        return false;
+    if (!I.grid_override) {
+        ii_publish_pages(app);
+        ii_grid_override_enable(app, true);
+    }
+    if (!I.grid_override) return false;
+    if (!present_page_slide_active()) {
+        I.grid_override = false;
+        present_page_slide_clear();
+        return false;
+    }
+    present_page_slide_geometry(I.grid_panel_x, I.grid_panel_y,
+                                I.grid_panel_w, I.grid_panel_h,
+                                I.grid_clip_radius);
+    I.gpu_drag = true;
+    return true;
+}
+
+/* Legacy LVGL layer translation used when the presenter has no GPU page
+ * compositing (e.g. software renderer). */
+static void ii_drag_prepare_layer(App *app, int dir)
+{
+    int target = dir > 0 ? I.grid_next_item : I.grid_prev_item;
+    if (!app || target < 0) return;
+    if (!ii_prepare_side(app, dir)) return;
+    IiSidePage *s = &I.side_cache[ii_cache_idx_off(dir > 0 ? 1 : -1)];
+    if (!s->layer || !lv_obj_is_valid(s->layer)) return;
+    lv_obj_remove_flag(s->layer, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_translate_x(
+        s->layer, I.drag_offset + (dir > 0 ? I.grid_panel_w : -I.grid_panel_w),
+        0);
+}
+
+/* Commit a completed GPU page flip by rotating the lightweight page-layout
+ * window.  Tile textures are shared/cached by game, so no page bitmap has to
+ * be rotated or uploaded here. */
+static bool ii_commit_page_inplace(App *app, int dir)
+{
+    if (!app || (dir != 1 && dir != -1)) return false;
+    if (!ii_layout_ensure(app, dir)) {
+        return false;
+    }
+    const int D = II_CACHE_DEPTH;
+    IiPageLayout old_cur = I.cur_layout;
+    IiPageLayout old_side[II_CACHE_SLOTS];
+    for (int i = 0; i < II_CACHE_SLOTS; i++) old_side[i] = I.layouts[i];
+    IiPageLayout new_cur = old_side[ii_cache_idx_off(dir)];
+    for (int off = -D; off <= D; off++) {
+        if (off == 0) continue;
+        IiPageLayout *dst = ii_layout_side(ii_cache_idx_off(off));
+        if (!dst) continue;
+        if (off == -dir) {
+            *dst = old_cur;
+            dst->target = dir > 0 ? new_cur.prev_item : new_cur.next_item;
+            dst->valid = dst->count > 0;
+            dst->grid.prev_item = old_cur.prev_item;
+            dst->grid.next_item = old_cur.next_item;
+            dst->covers_queued = true;
+        } else {
+            int old_off = off + dir;
+            if (old_off >= -D && old_off <= D && old_off != 0) {
+                *dst = old_side[ii_cache_idx_off(old_off)];
+            } else {
+                memset(dst, 0, sizeof(*dst));
+            }
+        }
+    }
+    I.cur_layout = new_cur;
+    I.selected = I.cur_layout.target;
+    I.grid_prev_item = I.cur_layout.prev_item;
+    I.grid_next_item = I.cur_layout.next_item;
+    if (I.cur_layout.grid.pages > 0) I.page_total = I.cur_layout.grid.pages;
+    I.page_index = I.cur_layout.page;
+    if (I.page_total > 0) {
+        if (I.page_index < 0) I.page_index = 0;
+        if (I.page_index >= I.page_total) I.page_index = I.page_total - 1;
+    }
+    I.lv_page_dirty = true;
+    IiSkin k;
+    ii_skin(&k, app);
+    Game *ng = NULL;
+    for (int i = 0; i < I.cur_layout.count; i++) {
+        if (I.cur_layout.tiles[i].item_idx == I.selected) {
+            ng = I.cur_layout.tiles[i].game;
+            break;
+        }
+    }
+    if (!ng) {
+        GameList list;
+        ii_collect(app, &list);
+        Game *hero = ii_recent_game(&list);
+        if (!hero && list.count > 0) hero = list.items[0];
+        ng = ii_item_game(&list, hero, I.selected);
+        game_list_free(&list);
+    }
+    ii_draw_dots(app, &k, I.page_index, I.page_total);
+    ii_set_title_content(app, &k, ng, false);
+    I.pages_dirty = true;
+    ii_publish_pages(app);
+    present_page_slide_offset(0.0f);
+    present_page_slide_show(true);
+    I.gpu_drag = false;
+    I.snap_prep_pending = true;
+    I.snap_prep_at = lv_tick_get();
+    ii_update_focus_proxy(app);
+    return true;
+}
+
+static void ii_layout_prepare_tick(App *app)
+{
+    static const int order[4] = { 1, -1, 2, -2 };
+    for (int oi = 0; oi < 4; oi++) {
+        int off = order[oi];
+        IiPageLayout *l = ii_layout_by_off(off);
+        if (!l || l->valid) continue;
+        int dir = off > 0 ? 1 : -1;
+        IiPageLayout *closer = ii_layout_by_off(off - dir);
+        if (!closer || !closer->valid) continue;
+        int target = dir > 0 ? closer->next_item : closer->prev_item;
+        if (target < 0) continue;
+        if (!ii_layout_build(app, target, l)) continue;
+        ii_layout_queue_covers(l);
+        return; /* one layout per tick keeps idle frames smooth */
+    }
+}
+
+static void ii_tile_prep_tick(App *app, int max_units, uint64_t budget_us)
+{
+    if (!app || max_units <= 0) return;
+    static const int order[5] = { 0, 1, -1, 2, -2 };
+    uint64_t start = ii_now_us();
+    int built = 0;
+    bool stop = false;
+    for (int oi = 0; oi < 5 && !stop; oi++) {
+        int off = order[oi];
+        IiPageLayout *pl = ii_layout_by_off(off);
+        if (!pl || !pl->valid) continue;
+        if (!pl->covers_queued) ii_layout_queue_covers(pl);
+        bool pending = false;
+        for (int i = 0; i < pl->count; i++) {
+            const IiTileSpec *ts = &pl->tiles[i];
+            if (ii_tile_find_entry(ts->game, ts->w, ts->h, ts->hero, NULL))
+                continue;
+            bool visible = off >= -1 && off <= 1;
+            int r = ii_tile_build_one(app, ts, visible);
+            if (r > 0) {
+                built++;
+                if (built >= max_units ||
+                    ii_now_us() - start >= budget_us) {
+                    stop = true;
+                    break;
+                }
+            } else if (r == 0) {
+                pending = true;
+            }
+        }
+        if (off == 0 && pending) stop = true;
+    }
+}
+
+static void ii_slide_cache_tick(App *app)
+{
+    if (!present_page_slide_supported() || !app) return;
+    if (lock_screen_ui_visible(app)) {
+        lh_cover_set_prefetch_paused(true);
+        return;
+    }
+    if (app->screen != SCREEN_HOME || app->ui_suspended) {
+        lh_cover_set_prefetch_paused(true);
+        return;
+    }
+    if (app->modal != MODAL_NONE || app->ui.modal != NULL) {
+        lh_cover_set_prefetch_paused(true);
+        return;
+    }
+    if (!I.grid_layer || !I.grid_clip || !lv_obj_is_valid(I.grid_layer) ||
+        !lv_obj_is_valid(I.grid_clip) || I.tile_count <= 0) {
+        lh_cover_set_prefetch_paused(true);
+        return;
+    }
+    bool touch = I.drag_tracking || I.drag_locked || app->backend.mouse_down;
+    bool animating = I.drag_animating || I.gpu_drag;
+    bool moving = touch || animating;
+    bool ui_anim = present_focus_animating();
+    /* Cover decoding runs on a low-priority worker so the next pages' cover
+     * fallbacks are ready even through a burst of rapid page flips.  Full
+     * LVGL tile snapshots stay idle-only to protect the 120 Hz slide. */
+    lh_cover_set_prefetch_paused(false);
+    if (I.grid_override && !present_page_slide_active()) {
+        I.grid_override = false;
+        if (I.grid_clip && lv_obj_is_valid(I.grid_clip))
+            lv_obj_invalidate(I.grid_clip);
+    }
+    uint32_t now = lv_tick_get();
+    bool waiting_start = I.snap_prep_pending && !I.snap_bg_ok &&
+                         (int32_t)(now - I.snap_prep_at) < 0;
+    if (waiting_start) {
+        if (I.pages_dirty) ii_publish_pages(app);
+        return;
+    }
+    if (!I.snap_bg_ok && !touch) ii_gpu_prep_bg(app);
+    /* Layout lookups are cheap with the page cache; one per frame keeps the
+     * upcoming page layouts (and their cover prefetch queue) warm even while
+     * the user is flinging through pages. */
+    ii_layout_prepare_tick(app);
+    /* Cover fallbacks upload on every tick with a tiny budget so a newly
+     * visible page shows real art immediately rather than an empty grid. */
+    ii_cover_prep_tick(app, moving ? 2 : 4, moving ? 700ull : 1200ull);
+    if (I.pages_dirty) ii_publish_pages(app);
+    if (!moving && !ui_anim) {
+        ii_tile_prep_tick(app, 1, 1800ull);
+        if (I.pages_dirty) ii_publish_pages(app);
+    }
+    if (!moving && !I.grid_override && I.snap_bg_ok &&
+        I.cur_layout.valid && ii_tiles_page_ready(&I.cur_layout)) {
+        ii_grid_override_enable(app, false);
+    }
+}
+
+static void ii_handle_grid_tap(App *app, int px, int py)
+{
+    if (!app || !I.cur_layout.valid) return;
+    int lx = px - I.grid_panel_x;
+    int ly = py - I.grid_panel_y;
+    if (lx < 0 || ly < 0 || lx >= I.grid_panel_w || ly >= I.grid_panel_h)
+        return;
+    for (int i = 0; i < I.cur_layout.count; i++) {
+        const IiTileSpec *ts = &I.cur_layout.tiles[i];
+        if (lx < ts->x || lx >= ts->x + ts->w ||
+            ly < ts->y || ly >= ts->y + ts->h)
+            continue;
+        Game *g = ts->game;
+        if (!g) return;
+        int idx = ts->item_idx;
+        if (idx == I.selected) {
+            audio_play(SND_ENTER);
+            app_launch_game(app, g);
+            return;
+        }
+        I.zone = II_ZONE_GRID;
+        I.selected = idx;
+        IiSkin k;
+        ii_skin(&k, app);
+        ii_set_title_content(app, &k, g, false);
+        I.lv_page_dirty = true;
+        ii_update_focus_proxy(app);
+        audio_play(SND_NAV);
+        return;
+    }
+}
+
+/* Interactive horizontal pager for touch/pointer: the grid follows the finger
+ * in real time, reveals the adjacent page, honours screen edges with rubber
+ * band resistance, and snaps to the nearest page with velocity.  On the GPU
+ * path the page images are composited by the presenter and LVGL stays idle
+ * while the finger moves. */
+static void ii_drag_update(App *app)
+{
+    if (!app) return;
+    /* Read the backend's latest pointer coordinates directly instead of the
+     * 30 ms LVGL indev timer: dragging then tracks the finger every frame. */
+    bool pressed = app->backend.mouse_down;
+    int px = app->backend.mouse_x;
+    int py = app->backend.mouse_y;
+    uint32_t now = lv_tick_get();
+
+    if (app->modal != MODAL_NONE || app->ui.modal != NULL) {
+        bool was_gpu = I.gpu_drag;
+        if (I.drag_tracking || I.drag_locked || I.drag_animating || I.gpu_drag) {
+            lv_anim_delete(&I, ii_drag_anim_exec);
+            I.drag_tracking = false;
+            I.drag_locked = false;
+            I.drag_animating = false;
+            I.drag_commit = 0;
+            I.drag_offset = 0;
+            I.drag_velocity = 0.0f;
+            I.gpu_drag = false;
+            I.tap_valid = false;
+            if (!was_gpu && !I.grid_override) {
+                ii_drag_apply_layers(0);
+                if (I.drag_shadows_off) {
+                    ii_drag_shadows(app, true);
+                    I.drag_shadows_off = false;
+                }
+                for (int si = 0; si < II_CACHE_SLOTS; si++) {
+                    lv_obj_t *sl = I.side_cache[si].layer;
+                    if (sl && lv_obj_is_valid(sl))
+                        lv_obj_add_flag(sl, LV_OBJ_FLAG_HIDDEN);
+                }
+            }
+        }
+        if (I.grid_override) {
+            ii_grid_override_disable(app);
+        } else if (was_gpu) {
+            present_page_slide_clear();
+        }
+        return;
+    }
+
+    if (I.drag_animating) {
+        bool expired = (int32_t)(now - I.drag_anim_until) >= 0;
+        bool inside_grid = px >= I.grid_panel_x &&
+                           px < I.grid_panel_x + I.grid_panel_w &&
+                           py >= I.grid_panel_y &&
+                           py < I.grid_panel_y + I.grid_panel_h;
+        bool interrupt = !expired && pressed && inside_grid;
+        if (expired || interrupt) {
+            if (interrupt) lv_anim_delete(&I, ii_drag_anim_exec);
+            int commit = I.drag_commit;
+            I.drag_commit = 0;
+            I.drag_animating = false;
+            if (I.gpu_drag) {
+                bool done = false;
+                if (commit != 0) {
+                    int target = commit > 0 ? I.grid_next_item : I.grid_prev_item;
+                    if (ii_commit_page_inplace(app, commit)) {
+                        done = true;
+                    } else {
+                        present_page_slide_clear();
+                        present_page_slide_show(false);
+                        I.gpu_drag = false;
+                        I.grid_override = false;
+                        if (I.grid_layer && lv_obj_is_valid(I.grid_layer))
+                            lv_obj_remove_flag(I.grid_layer, LV_OBJ_FLAG_HIDDEN);
+                        if (target >= 0) {
+                            I.selected = target;
+                            I.zone = II_ZONE_GRID;
+                            I.page_slide_dir = 0;
+                            I.drag_locked = false;
+                            I.drag_tracking = false;
+                            I.drag_offset = 0;
+                            app_rebuild(app);
+                            return;
+                        }
+                    }
+                }
+                if (!done) {
+                    I.drag_offset = 0;
+                    ii_gpu_restore_current(app);
+                }
+                I.drag_locked = false;
+                I.drag_tracking = false;
+                I.drag_offset = 0;
+                I.drag_velocity = 0.0f;
+                I.tap_valid = false;
+                if (interrupt && pressed && I.grid_layer &&
+                    lv_obj_is_valid(I.grid_layer)) {
+                    I.drag_tracking = true;
+                    I.drag_locked = false;
+                    I.drag_start_x = px;
+                    I.drag_start_y = py;
+                    I.drag_last_x = px;
+                    I.drag_last_tick = (int)now;
+                    I.drag_velocity = 0.0f;
+                    I.drag_offset = 0;
+                    I.drag_commit = 0;
+                    if (I.grid_override) {
+                        I.tap_valid = true;
+                        lv_indev_t *ptr = ii_pointer_indev();
+                        if (ptr) lv_indev_wait_release(ptr);
+                    }
+                }
+                return;
+            }
+            if (commit > 0 && I.grid_next_item >= 0) {
+                I.selected = I.grid_next_item;
+                I.zone = II_ZONE_GRID;
+                I.page_slide_dir = 0;
+                I.drag_locked = false;
+                I.drag_tracking = false;
+                I.drag_shadows_off = false;
+                app_rebuild(app);
+                return;
+            }
+            if (commit < 0 && I.grid_prev_item >= 0) {
+                I.selected = I.grid_prev_item;
+                I.zone = II_ZONE_GRID;
+                I.page_slide_dir = 0;
+                I.drag_locked = false;
+                I.drag_tracking = false;
+                I.drag_shadows_off = false;
+                app_rebuild(app);
+                return;
+            }
+            I.drag_offset = 0;
+            ii_drag_apply_layers(0);
+            if (I.drag_shadows_off) {
+                ii_drag_shadows(app, true);
+                I.drag_shadows_off = false;
+            }
+            for (int si = 0; si < II_CACHE_SLOTS; si++) {
+                lv_obj_t *sl = I.side_cache[si].layer;
+                if (sl && lv_obj_is_valid(sl))
+                    lv_obj_add_flag(sl, LV_OBJ_FLAG_HIDDEN);
+            }
+            I.drag_locked = false;
+            I.drag_tracking = false;
+            I.drag_velocity = 0.0f;
+            if (interrupt && pressed) {
+                I.drag_tracking = true;
+                I.drag_locked = false;
+                I.drag_start_x = px;
+                I.drag_start_y = py;
+                I.drag_last_x = px;
+                I.drag_last_tick = (int)now;
+                I.drag_velocity = 0.0f;
+                I.drag_offset = 0;
+                I.drag_commit = 0;
+            }
+        }
+        return;
+    }
+
+    if (!pressed) {
+        if (I.drag_tracking) {
+            I.drag_tracking = false;
+            if (!I.drag_locked && I.tap_valid && I.grid_override) {
+                I.tap_valid = false;
+                ii_handle_grid_tap(app, px, py);
+            }
+            I.tap_valid = false;
+            if (I.drag_locked) {
+                I.drag_locked = false;
+                int w = I.grid_panel_w > 0 ? I.grid_panel_w : 1;
+                int off = I.drag_offset;
+                float vel = I.drag_velocity;
+                int commit = 0;
+                if (off < -(w * 12 / 100) ||
+                    (vel < -0.25f && off < -(w * 4 / 100))) {
+                    if (I.grid_next_item >= 0) commit = 1;
+                } else if (off > (w * 12 / 100) ||
+                           (vel > 0.25f && off > (w * 4 / 100))) {
+                    if (I.grid_prev_item >= 0) commit = -1;
+                }
+                if (I.gpu_drag && commit != 0 && !ii_layout_ensure(app, commit))
+                    commit = 0;
+                I.drag_commit = commit;
+                int final_x = commit > 0 ? -w : (commit < 0 ? w : 0);
+                I.drag_animating = true;
+                I.drag_anim_until = now + 230;
+                lv_anim_t a;
+                lv_anim_init(&a);
+                lv_anim_set_var(&a, &I);
+                lv_anim_set_values(&a, off, final_x);
+                lv_anim_set_duration(&a, 220);
+                lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+                lv_anim_set_exec_cb(&a, ii_drag_anim_exec);
+                lv_anim_start(&a);
+            }
+        }
+        return;
+    }
+
+    if (!I.drag_tracking) {
+        if (!I.grid_clip || !lv_obj_is_valid(I.grid_clip) ||
+            !I.grid_layer || !lv_obj_is_valid(I.grid_layer) ||
+            I.grid_panel_w < 8 || I.grid_panel_h < 8)
+            return;
+        if (px < I.grid_panel_x ||
+            px >= I.grid_panel_x + I.grid_panel_w ||
+            py < I.grid_panel_y ||
+            py >= I.grid_panel_y + I.grid_panel_h)
+            return;
+        if (I.grid_prev_item < 0 && I.grid_next_item < 0 &&
+            !(present_page_slide_supported() && I.grid_override))
+            return;
+        I.drag_tracking = true;
+        I.drag_locked = false;
+        I.drag_start_x = px;
+        I.drag_start_y = py;
+        I.drag_last_x = px;
+        I.drag_last_tick = (int)now;
+        I.drag_velocity = 0.0f;
+        I.drag_offset = 0;
+        I.drag_commit = 0;
+        I.tap_valid = (present_page_slide_supported() && I.grid_override);
+        if (I.tap_valid) {
+            lv_indev_t *ptr = ii_pointer_indev();
+            if (ptr) lv_indev_wait_release(ptr);
+        }
+        return;
+    }
+
+    if (!I.drag_locked) {
+        int dx = px - I.drag_start_x;
+        int dy = py - I.drag_start_y;
+        if (ii_iabs(dx) >= 14 && ii_iabs(dx) * 10 > ii_iabs(dy) * 12) {
+            I.drag_locked = true;
+            I.tap_valid = false;
+            I.drag_last_x = px;
+            I.drag_last_tick = (int)now;
+            I.drag_velocity = 0.0f;
+            /* Suppress the tile click once the drag is recognised. */
+            lv_indev_t *ptr = ii_pointer_indev();
+            if (ptr) lv_indev_wait_release(ptr);
+        } else if (ii_iabs(dy) >= 18 &&
+                   ii_iabs(dy) * 10 > ii_iabs(dx) * 12) {
+            I.drag_tracking = false;
+            I.tap_valid = false;
+            return;
+        } else {
+            return;
+        }
+    }
+
+    if (I.drag_locked) {
+        int dx = px - I.drag_start_x;
+        int w = I.grid_panel_w > 0 ? I.grid_panel_w : 1;
+        int dir = dx < 0 ? 1 : -1;
+        if (!I.gpu_drag && !I.drag_shadows_off && present_page_slide_supported() &&
+            dx != 0) {
+            if (!ii_gpu_start_drag(app, dir) && I.grid_override)
+                ii_grid_override_disable(app);
+        }
+        if (I.gpu_drag) {
+            int target = dir > 0 ? I.grid_next_item : I.grid_prev_item;
+            int eff = dx;
+            (void)target;
+            bool at_edge = (dx > 0 && I.grid_prev_item < 0) ||
+                           (dx < 0 && I.grid_next_item < 0);
+            if (at_edge)
+                eff = dx * 30 / 100; /* rubber-band at the ends */
+            if (eff > w) eff = w;
+            if (eff < -w) eff = -w;
+            I.drag_offset = eff;
+            present_page_slide_offset((float)eff);
+            present_page_slide_show(true);
+            int dt = (int)now - I.drag_last_tick;
+            if (dt > 0) {
+                float inst = (float)(px - I.drag_last_x) / (float)dt;
+                I.drag_velocity = I.drag_velocity * 0.5f + inst * 0.5f;
+                I.drag_last_x = px;
+                I.drag_last_tick = (int)now;
+            }
+            return;
+        }
+        /* Software fallback. */
+        if (!I.drag_shadows_off) {
+            ii_drag_shadows(app, false);
+            I.drag_shadows_off = true;
+        }
+        if (dx < 0) ii_drag_prepare_layer(app, 1);
+        else if (dx > 0) ii_drag_prepare_layer(app, -1);
+        int eff = dx;
+        if ((dx > 0 && I.grid_prev_item < 0) ||
+            (dx < 0 && I.grid_next_item < 0))
+            eff = dx * 30 / 100; /* rubber-band at the ends */
+        if (eff > w) eff = w;
+        if (eff < -w) eff = -w;
+        I.drag_offset = eff;
+        ii_drag_apply_layers(eff);
+        int dt = (int)now - I.drag_last_tick;
+        if (dt > 0) {
+            float inst = (float)(px - I.drag_last_x) / (float)dt;
+            I.drag_velocity = I.drag_velocity * 0.5f + inst * 0.5f;
+            I.drag_last_x = px;
+            I.drag_last_tick = (int)now;
+        }
+    }
+}
+
+/* Animated GPU page flip for gamepad/D-pad page navigation.  Returns false
+ * when the presenter cannot composite it and the caller should rebuild. */
+static bool ii_gpu_page_flip(App *app, int dir)
+{
+    if (!app || !present_page_slide_supported()) return false;
+    if (dir != 1 && dir != -1) return false;
+    int target = dir > 0 ? I.grid_next_item : I.grid_prev_item;
+    if (target < 0) return false;
+    if (!ii_gpu_start_drag(app, dir)) {
+        return false;
+    }
+    present_page_slide_show(true);
+    present_page_slide_offset(0.0f);
+    I.drag_tracking = false;
+    I.drag_locked = false;
+    I.drag_animating = true;
+    I.drag_commit = dir;
+    I.drag_offset = 0;
+    I.drag_velocity = 0.0f;
+    I.drag_anim_until = lv_tick_get() + 215;
+    int32_t final_x = dir > 0 ? -I.grid_panel_w : I.grid_panel_w;
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, &I);
+    lv_anim_set_values(&a, 0, final_x);
+    lv_anim_set_duration(&a, 200);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&a, ii_drag_anim_exec);
+    lv_anim_start(&a);
+    return true;
 }
 
 static void ii_build(App *app, lv_obj_t *root_unused)
@@ -2137,6 +4105,60 @@ static void ii_build(App *app, lv_obj_t *root_unused)
     ii_skin(&k, app);
 
     memset(I.dock_objs, 0, sizeof(I.dock_objs));
+    ii_collect_invalidate();
+    if (I.drag_animating || I.drag_tracking || I.drag_locked || I.gpu_drag)
+        lv_anim_delete(&I, ii_drag_anim_exec);
+    if (present_page_slide_supported()) {
+        present_page_slide_clear();
+        present_page_slide_reset();
+    }
+    memset(&I.cur_layout, 0, sizeof(I.cur_layout));
+    memset(I.layouts, 0, sizeof(I.layouts));
+    ii_tile_cache_clear_presenter();
+    I.next_tile_id = 1;
+    I.tile_stamp = 0;
+    I.lv_page_dirty = false;
+    I.pages_dirty = false;
+    I.tile_scratch = NULL;
+    I.focus_proxy = NULL;
+    I.tap_valid = false;
+    memset(I.tile_objs, 0, sizeof(I.tile_objs));
+    memset(I.tile_items, 0, sizeof(I.tile_items));
+    memset(I.tile_games, 0, sizeof(I.tile_games));
+    I.tile_count = 0;
+    I.tile_U = U;
+    I.title_pill = NULL;
+    I.title_label = NULL;
+    I.grid_clip = NULL;
+    I.grid_layer = NULL;
+    for (int si = 0; si < II_CACHE_SLOTS; si++) {
+        I.side_cache[si].layer = NULL;
+        ii_page_reset_side(&I.side_cache[si]);
+    }
+    I.grid_prev_item = -1;
+    I.grid_next_item = -1;
+    I.page_index = 0;
+    I.page_total = 0;
+    I.dots_layer = NULL;
+    I.page_dots_y = 0;
+    I.page_dots_h = 0;
+    I.screen_w = W;
+    I.drag_tracking = false;
+    I.drag_locked = false;
+    I.drag_animating = false;
+    I.drag_shadows_off = false;
+    I.gpu_drag = false;
+    I.grid_override = false;
+    I.snap_bg_ok = false;
+    I.snap_prep_pending = false;
+    I.snap_prep_at = 0;
+    I.drag_commit = 0;
+    I.drag_offset = 0;
+    I.drag_velocity = 0.0f;
+    I.title_is_dock = false;
+    I.title_w = 0;
+    I.title_h = 0;
+    I.title_pad = 0;
     I.clock = I.date_label = I.batt_label = I.batt_icon = I.batt_fill = NULL;
     I.batt_fill_maxw = 0;
     I.last_clock[0] = '\0';
@@ -2256,28 +4278,19 @@ static void ii_build(App *app, lv_obj_t *root_unused)
 
     /* ── Centre glass pill: focused game title ─────────────────────── */
     if (center_w > lh_px(120 * U)) {
-        ii_panel(root, center_x, top_y, center_w, top_h, top_h / 2,
-                 k.panel, k.panel_opa, k.border, k.border_opa, bw_pill,
-                 lh_px(24 * U), k.light ? 55 : 85);
-        int tpadx = lh_px(28 * U);
+        lv_obj_t *tp = ii_panel(root, center_x, top_y, center_w, top_h,
+                                top_h / 2, k.panel, k.panel_opa, k.border,
+                                k.border_opa, bw_pill, lh_px(24 * U),
+                                k.light ? 55 : 85);
+        I.title_pill = tp;
+        I.title_w = center_w;
+        I.title_h = top_h;
+        I.title_pad = lh_px(28 * U);
         bool dock_focus = (I.zone == II_ZONE_DOCK && I.dock_index >= 0 &&
                            I.dock_index < II_DOCK_COUNT);
-        if (dock_focus) {
-            /* While the bottom dock owns focus the top title slot previews
-             * the focused dock item instead of the game selection. */
-            lh_label(root, II_DOCK_LABELS[I.dock_index], FONT_XL, k.text, 255,
-                     center_x + tpadx, top_y, center_w - tpadx * 2, top_h,
-                     LV_TEXT_ALIGN_CENTER);
-        } else if (sel_game) {
-            lh_title_with_lock(root, sel_game, lh_game_name(sel_game),
-                               FONT_XL, k.text, 255, center_x + tpadx, top_y,
-                               center_w - tpadx * 2, top_h,
-                               LV_TEXT_ALIGN_CENTER);
-        } else {
-            lh_label(root, "还没有游戏", FONT_XL, k.muted, 230,
-                     center_x + tpadx, top_y, center_w - tpadx * 2, top_h,
-                     LV_TEXT_ALIGN_CENTER);
-        }
+        /* While the bottom dock owns focus the top title slot previews
+         * the focused dock item instead of the game selection. */
+        ii_set_title_content(app, &k, sel_game, dock_focus);
     }
 
     /* ── Right glass pill: clock, date and battery ─────────────────── */
@@ -2316,26 +4329,28 @@ static void ii_build(App *app, lv_obj_t *root_unused)
                             fpct, top_h, LV_TEXT_ALIGN_LEFT);
     ii_badge(root, right_x + lh_px(8 * U), top_y - badge_h / 2,
              r2_w, badge_h, U, r2tok);
-    /* ── Avatar badge ──────────────────────────────────────────────── */
+    /* ── User avatar badge (same look as the lock-screen avatar) ───── */
     lv_obj_t *ring = lh_box(root, avatar_x, top_y, avatar_d, avatar_d,
                             avatar_d / 2, k.accent, LV_OPA_COVER);
     lv_obj_set_style_bg_grad_color(ring, lv_color_hex(k.accent2), 0);
     lv_obj_set_style_bg_grad_dir(ring, LV_GRAD_DIR_VER, 0);
+    int av_bw = lh_px(3 * U);
+    if (av_bw < 2) av_bw = 2;
+    lv_obj_set_style_border_width(ring, av_bw, 0);
+    lv_obj_set_style_border_color(ring, lv_color_hex(0xFFFFFFFF), 0);
+    lv_obj_set_style_border_opa(ring, k.light ? 235 : 120, 0);
     lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
     int inset = lh_px(4 * U);
     if (inset < 2) inset = 2;
     int inner_d = avatar_d - inset * 2;
     lv_obj_t *inner = lh_box(root, avatar_x + inset, top_y + inset, inner_d,
-                             inner_d, inner_d / 2,
-                             k.light ? 0xFFE9F1FE : 0xFF0D1730, LV_OPA_COVER);
+                             inner_d, inner_d / 2, k.accent, LV_OPA_COVER);
+    lv_obj_set_style_bg_grad_color(inner, lv_color_hex(k.accent2), 0);
+    lv_obj_set_style_bg_grad_dir(inner, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_clip_corner(inner, true, 0);
     lv_obj_remove_flag(inner, LV_OBJ_FLAG_CLICKABLE);
-    char icon_path[PATH_MAX];
-    const char *aroot = taiji_asset_root();
-    snprintf(icon_path, sizeof(icon_path), "%s/images/app_icon.png",
-             aroot && *aroot ? aroot : "/usr/share/taiji");
-    if (file_exists(icon_path)) {
-        char *src = ui_img_src(icon_path);
+    if (app->avatar_path[0] && file_exists(app->avatar_path)) {
+        char *src = ui_img_src(app->avatar_path);
         if (src) {
             lv_obj_t *img = lv_image_create(inner);
             lv_obj_remove_style_all(img);
@@ -2347,8 +4362,18 @@ static void ii_build(App *app, lv_obj_t *root_unused)
             free(src);
         }
     } else {
-        lh_label(inner, "太", FONT_MD, 0xFFFFFFFF, 255, 0, 0, inner_d,
-                 inner_d, LV_TEXT_ALIGN_CENTER);
+        int head_d = (int)(inner_d * 0.30f);
+        if (head_d < 4) head_d = 4;
+        lv_obj_t *head = lh_box(inner, (inner_d - head_d) / 2,
+                                (int)(inner_d * 0.17f), head_d, head_d,
+                                LV_RADIUS_CIRCLE, 0xFFFFFF, 242);
+        lv_obj_remove_flag(head, LV_OBJ_FLAG_CLICKABLE);
+        int torso_w = (int)(inner_d * 0.60f);
+        int torso_h = (int)(inner_d * 0.40f);
+        lv_obj_t *torso = lh_box(inner, (inner_d - torso_w) / 2,
+                                 (int)(inner_d * 0.53f), torso_w, torso_h,
+                                 (int)(inner_d * 0.17f), 0xFFFFFF, 242);
+        lv_obj_remove_flag(torso, LV_OBJ_FLAG_CLICKABLE);
     }
 
     /* ── Bottom dock / hint geometry ───────────────────────────────── */
@@ -2370,6 +4395,65 @@ static void ii_build(App *app, lv_obj_t *root_unused)
              k.panel, k.panel_opa - 24, k.border, k.border_opa,
              lh_px(2 * U) > 1 ? lh_px(2 * U) : 1, lh_px(34 * U),
              k.light ? 45 : 95);
+    /* Only the cover tiles live inside this static clip; current/adjacent
+     * page layers slide horizontally beneath the finger while the top pills,
+     * dock, hints and page background stay fixed. */
+    lv_obj_t *grid_clip = lv_obj_create(root);
+    lv_obj_remove_style_all(grid_clip);
+    lv_obj_set_pos(grid_clip, panel_x, panel_y);
+    lv_obj_set_size(grid_clip, panel_w, panel_h);
+    lv_obj_set_style_bg_opa(grid_clip, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_radius(grid_clip, lh_px(44 * U), 0);
+    lv_obj_set_style_clip_corner(grid_clip, true, 0);
+    lv_obj_remove_flag(grid_clip, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(grid_clip, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(grid_clip, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    I.grid_clip = grid_clip;
+    I.grid_clip_radius = lh_px(44 * U);
+    lv_obj_t *grid_layer = lv_obj_create(grid_clip);
+    lv_obj_remove_style_all(grid_layer);
+    lv_obj_set_pos(grid_layer, 0, 0);
+    lv_obj_set_size(grid_layer, panel_w, panel_h);
+    lv_obj_set_style_bg_opa(grid_layer, LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(grid_layer, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(grid_layer, LV_OBJ_FLAG_CLICKABLE);
+    I.grid_layer = grid_layer;
+    if (!present_page_slide_supported()) {
+        /* Software/non-GLES fallback keeps the old LVGL side-page layers. */
+        for (int si = 0; si < II_CACHE_SLOTS; si++) {
+            IiSidePage *sp = ii_side_by_idx(si);
+            sp->layer = lv_obj_create(grid_clip);
+            lv_obj_remove_style_all(sp->layer);
+            lv_obj_set_pos(sp->layer, 0, 0);
+            lv_obj_set_size(sp->layer, panel_w, panel_h);
+            lv_obj_set_style_bg_opa(sp->layer, LV_OPA_TRANSP, 0);
+            lv_obj_remove_flag(sp->layer, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_remove_flag(sp->layer, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_flag(sp->layer, LV_OBJ_FLAG_HIDDEN);
+        }
+    } else {
+        /* Hidden scratch layer for snapshots of individual tiles. */
+        lv_obj_t *sc = lv_obj_create(grid_clip);
+        lv_obj_remove_style_all(sc);
+        lv_obj_set_pos(sc, 0, 0);
+        lv_obj_set_size(sc, panel_w, panel_h);
+        lv_obj_set_style_bg_opa(sc, LV_OPA_TRANSP, 0);
+        lv_obj_remove_flag(sc, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(sc, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(sc, LV_OBJ_FLAG_HIDDEN);
+        I.tile_scratch = sc;
+        /* Lightweight transparent focus target so the presenter ring tracks
+         * the selected tile without needing a live LVGL tile widget tree. */
+        lv_obj_t *fp = lv_obj_create(root);
+        lv_obj_remove_style_all(fp);
+        lv_obj_set_style_bg_opa(fp, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_radius(fp, 12, 0);
+        lv_obj_remove_flag(fp, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(fp, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_pos(fp, panel_x, panel_y);
+        lv_obj_set_size(fp, 10, 10);
+        I.focus_proxy = fp;
+    }
 
     /* ── Cover grid ────────────────────────────────────────────────── */
     int gp = lh_px(26 * U);
@@ -2405,64 +4489,60 @@ static void ii_build(App *app, lv_obj_t *root_unused)
     if (base_radius < 6) base_radius = 6;
     int radius_cap = (int)((float)tile_w * 0.30f);
     if (radius_cap < base_radius) radius_cap = base_radius;
+    I.grid_panel_x = panel_x;
+    I.grid_panel_y = panel_y;
+    I.grid_panel_w = panel_w;
+    I.grid_panel_h = panel_h;
+    I.grid_inner_x = inner_x;
+    I.grid_inner_y = inner_y;
+    I.grid_tile_w = tile_w;
+    I.grid_tgap = tgap;
+    I.grid_gy0 = gy0;
+    I.grid_radius_cap = radius_cap;
+    I.grid_prev_item = grid.prev_item;
+    I.grid_next_item = grid.next_item;
+    I.page_index = grid.page;
+    I.page_total = grid.pages;
+    I.tile_U = U;
+    if (present_page_slide_supported()) {
+        ii_layout_build(app, I.selected, &I.cur_layout);
+        I.lv_page_dirty = false;
+        ii_update_focus_proxy(app);
+        I.pages_dirty = true;
+    }
     lv_obj_t *focus_tile = NULL;
 
     if (grid.total <= 0) {
         lh_label(root, "还没有游戏", FONT_XL, k.muted, 230, panel_x, panel_y,
                  panel_w, panel_h, LV_TEXT_ALIGN_CENTER);
     } else {
-        for (int local = 0; local < grid.count; local++) {
-            int r = grid.item_r[local];
-            int c = grid.item_c[local];
-            int sc = grid.item_sc[local];
-            int sr = grid.item_sr[local];
-            int item_idx = grid.item_idx[local];
-            Game *g = ii_item_game(&list, hero, item_idx);
-            if (!g) continue;
-            int x = inner_x + c * (tile_w + tgap);
-            int y = gy0 + r * (tile_w + tgap);
-            int w = sc * tile_w + (sc - 1) * tgap;
-            int h = sr * tile_w + (sr - 1) * tgap;
-            int minwh = w < h ? w : h;
-            int radius = (int)((float)minwh * 0.14f);
-            if (radius < 6) radius = 6;
-            if (radius > radius_cap) radius = radius_cap;
-            /* Hero chrome only for the default feature tile (now 2x2);
-             * explicit 1x1/2x2/3x3 tiles stay clean cover squares. */
-            bool is_hero = (grid.page == 0 && hero && item_idx == 0 &&
-                            g->icon_size <= 0 && sc == 2 && sr == 2);
-            bool sel = (item_idx == I.selected && I.zone == II_ZONE_GRID);
-            lv_obj_t *tile = ii_draw_tile(app, root, g, x, y, w, h, radius,
-                                          is_hero, sel, &k, U, item_idx);
-            if (sel) focus_tile = tile;
+        ii_render_grid_tiles(app, grid_layer, &list, hero, &grid, &k, U,
+                             true, true, I.tile_objs, I.tile_items,
+                             I.tile_games, &I.tile_count);
+        for (int local = 0; local < I.tile_count; local++) {
+            if (I.tile_items[local] == I.selected &&
+                I.zone == II_ZONE_GRID) {
+                focus_tile = I.tile_objs[local];
+                break;
+            }
         }
     }
 
     /* ── Page indicator dots ───────────────────────────────────────── */
-    if (grid.pages > 1) {
-        int visible = grid.pages < 7 ? grid.pages : 7;
-        int start = grid.page - visible / 2;
-        if (start < 0) start = 0;
-        if (start + visible > grid.pages) start = grid.pages - visible;
-        int dot = lh_px(10 * U);
-        if (dot < 5) dot = 5;
-        int dgap = lh_px(14 * U);
-        if (dgap < 6) dgap = 6;
-        int act_w = dot * 2 + lh_px(4 * U);
-        int total_w = 0;
-        for (int i = 0; i < visible; i++)
-            total_w += ((start + i) == grid.page ? act_w : dot) + dgap;
-        total_w -= dgap;
-        int dx = (W - total_w) / 2;
-        int dy = dots_y + (dots_h - dot) / 2;
-        for (int i = 0; i < visible; i++) {
-            bool active = (start + i) == grid.page;
-            int w = active ? act_w : dot;
-            lh_box(root, dx, dy, w, dot, dot / 2,
-                   active ? k.accent : (k.light ? 0x55607090 : 0x66FFFFFF),
-                   LV_OPA_COVER);
-            dx += w + dgap;
-        }
+    I.page_dots_y = dots_y;
+    I.page_dots_h = dots_h;
+    I.screen_w = W;
+    {
+        lv_obj_t *dl = lv_obj_create(root);
+        lv_obj_remove_style_all(dl);
+        lv_obj_set_pos(dl, 0, dots_y);
+        lv_obj_set_size(dl, W, dots_h);
+        lv_obj_add_flag(dl, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+        lv_obj_set_style_bg_opa(dl, LV_OPA_TRANSP, 0);
+        lv_obj_remove_flag(dl, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(dl, LV_OBJ_FLAG_CLICKABLE);
+        I.dots_layer = dl;
+        ii_draw_dots(app, &k, grid.page, grid.pages);
     }
 
     /* ── Corner hint pills ─────────────────────────────────────────── */
@@ -2530,39 +4610,195 @@ static void ii_build(App *app, lv_obj_t *root_unused)
     int isz = dock_item * 76 / 100;
     if (isz < 14) isz = 14;
     for (int i = 0; i < II_DOCK_COUNT; i++) {
-        bool focused = (I.zone == II_ZONE_DOCK && I.dock_index == i);
         int x = di_x + i * (dock_item + dock_gap);
         lv_obj_t *item = lh_box(root, x, di_y, dock_item, dock_item,
-                                lh_px(18 * U), k.accent,
-                                focused ? 60 : LV_OPA_TRANSP);
-        if (focused) {
-            lv_obj_set_style_border_width(item, lh_px(2 * U) > 1 ?
-                                                  lh_px(2 * U) : 1, 0);
-            lv_obj_set_style_border_color(item, lv_color_hex(k.accent), 0);
-            lv_obj_set_style_border_opa(item, 255, 0);
-        }
+                                lh_px(18 * U), k.accent, LV_OPA_TRANSP);
         lv_obj_add_flag(item, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(item, ii_dock_clicked, LV_EVENT_CLICKED, app);
         lv_obj_set_user_data(item, (void *)(intptr_t)i);
         I.dock_objs[i] = item;
+        uint32_t icon_col = k.light ? II_DOCK_COLORS_LIGHT[i]
+                                    : II_DOCK_COLORS[i];
         lh_icon(item, (dock_item - isz) / 2, (dock_item - isz) / 2, isz,
-                II_DOCK_ICONS[i], II_DOCK_COLORS[i], 255);
+                II_DOCK_ICONS[i], icon_col, 255);
     }
 
     /* ── Focus ring + live status ──────────────────────────────────── */
     if (I.zone == II_ZONE_DOCK && I.dock_index >= 0 &&
         I.dock_index < II_DOCK_COUNT && I.dock_objs[I.dock_index]) {
         ui_report_focus_widget(I.dock_objs[I.dock_index]);
+    } else if (present_page_slide_supported() && I.focus_proxy) {
+        ii_update_focus_proxy(app);
     } else if (focus_tile) {
         ui_report_focus_widget(focus_tile);
     }
     game_list_free(&list);
+    if (I.page_slide_dir != 0) {
+        int dir = I.page_slide_dir;
+        I.page_slide_dir = 0;
+        if (!app->config.reduce_motion && I.grid_layer &&
+            lv_obj_is_valid(I.grid_layer)) {
+            int from = dir > 0 ? panel_w : -panel_w;
+            lv_obj_set_style_translate_x(I.grid_layer, from, 0);
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, I.grid_layer);
+            lv_anim_set_values(&a, from, 0);
+            lv_anim_set_duration(&a, 240);
+            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+            lv_anim_set_exec_cb(&a, ii_page_slide_exec);
+            lv_anim_start(&a);
+        }
+    }
+    if (present_page_slide_supported() && I.tile_count > 0) {
+        I.snap_prep_pending = true;
+        I.snap_prep_at = lv_tick_get() + 120;
+        I.pages_dirty = true;
+    }
     ii_update_status(app);
+}
+
+static bool ii_focus_grid_inplace(App *app, GameList *list, Game *hero,
+                                  const IiGrid *grid, int next)
+{
+    if (!app || !list || !grid) return false;
+    if (present_page_slide_supported() && I.grid_override &&
+        I.cur_layout.valid) {
+        bool has_cur = false, has_new = false;
+        for (int i = 0; i < I.cur_layout.count; i++) {
+            int idx = I.cur_layout.tiles[i].item_idx;
+            if (idx == I.selected) has_cur = true;
+            if (idx == next) has_new = true;
+        }
+        if (has_cur && has_new) {
+            IiSkin k;
+            ii_skin(&k, app);
+            I.selected = next;
+            I.zone = II_ZONE_GRID;
+            Game *ng = ii_item_game(list, hero, next);
+            ii_set_title_content(app, &k, ng, false);
+            ii_update_focus_proxy(app);
+            return true;
+        }
+    }
+    int cur_local = -1, new_local = -1;
+    for (int li = 0; li < grid->count; li++) {
+        if (grid->item_idx[li] == I.selected) cur_local = li;
+        if (grid->item_idx[li] == next) new_local = li;
+    }
+    bool can_inplace =
+        new_local >= 0 && cur_local >= 0 &&
+        I.tile_count == grid->count && I.tile_U > 0.0f &&
+        app->config.icon_border == 0 &&
+        I.tile_objs[cur_local] && I.tile_objs[new_local] &&
+        lv_obj_is_valid(I.tile_objs[cur_local]) &&
+        lv_obj_is_valid(I.tile_objs[new_local]) &&
+        I.tile_items[cur_local] == I.selected &&
+        I.tile_items[new_local] == next;
+    if (!can_inplace) return false;
+    IiSkin k;
+    ii_skin(&k, app);
+    if (!I.grid_override) {
+        ii_apply_tile_focus_style(I.tile_objs[cur_local], 0, false, &k,
+                                  I.tile_U);
+        ii_apply_tile_focus_style(I.tile_objs[new_local], 0, true, &k,
+                                  I.tile_U);
+    }
+    I.selected = next;
+    Game *ng = ii_item_game(list, hero, next);
+    ii_set_title_content(app, &k, ng, false);
+    ui_report_focus_widget(I.tile_objs[new_local]);
+    return true;
+}
+
+static Game *ii_focused(App *app);
+
+/* Move keyboard focus between the grid and the bottom dock in place.  The
+ * old path called app_rebuild(), recreating the whole home page (and its
+ * tile cache/background) on every transition, which made the focus ring
+ * visibly stall while sliding. */
+static bool ii_switch_focus_zone(App *app, int zone)
+{
+    if (!app || (zone != II_ZONE_GRID && zone != II_ZONE_DOCK)) return false;
+    if (I.drag_animating || I.drag_tracking || I.drag_locked) return false;
+    if (I.zone == zone) return true;
+    I.zone = zone;
+    IiSkin k;
+    ii_skin(&k, app);
+    if (zone == II_ZONE_DOCK) {
+        ii_set_title_content(app, &k, NULL, true);
+        if (!I.grid_override) ii_restyle_current_tiles(app);
+        if (I.dock_index >= 0 && I.dock_index < II_DOCK_COUNT &&
+            I.dock_objs[I.dock_index])
+            ui_report_focus_widget(I.dock_objs[I.dock_index]);
+        return true;
+    }
+    Game *ng = NULL;
+    if (I.cur_layout.valid) {
+        for (int i = 0; i < I.cur_layout.count; i++) {
+            if (I.cur_layout.tiles[i].item_idx == I.selected) {
+                ng = I.cur_layout.tiles[i].game;
+                break;
+            }
+        }
+    }
+    if (!ng) ng = ii_focused(app);
+    if (!I.grid_override) ii_restyle_current_tiles(app);
+    ii_set_title_content(app, &k, ng, false);
+    if (present_page_slide_supported() && I.focus_proxy) {
+        ii_update_focus_proxy(app);
+    } else {
+        lv_obj_t *ft = NULL;
+        for (int i = 0; i < I.tile_count; i++) {
+            if (I.tile_items[i] == I.selected) {
+                ft = I.tile_objs[i];
+                break;
+            }
+        }
+        if (ft) ui_report_focus_widget(ft);
+    }
+    return true;
 }
 
 static bool ii_input(App *app, InputAction action)
 {
     if (!app || action == IN_NONE) return false;
+    if (I.drag_animating || I.drag_tracking || I.drag_locked) return true;
+
+    if (action == IN_PAGE_PREV || action == IN_PAGE_NEXT) {
+        GameList list;
+        ii_collect(app, &list);
+        Game *hero = ii_recent_game(&list);
+        if (!hero && list.count > 0) hero = list.items[0];
+        int total = list.count;
+        if (total <= 0) {
+            game_list_free(&list);
+            return true;
+        }
+        if (I.selected < 0) I.selected = 0;
+        if (I.selected >= total) I.selected = total - 1;
+        IiGrid grid;
+        ii_grid_init(&grid, &list, hero, I.selected, I.cols, I.rows);
+        int dir = action == IN_PAGE_NEXT ? 1 : -1;
+        int next = dir > 0 ? grid.next_item : grid.prev_item;
+        if (next >= 0 && next < total && next != I.selected) {
+            I.zone = II_ZONE_GRID;
+            I.grid_prev_item = grid.prev_item;
+            I.grid_next_item = grid.next_item;
+            audio_play(SND_NAV);
+            if (ii_gpu_page_flip(app, dir)) {
+                game_list_free(&list);
+                return true;
+            }
+            I.selected = next;
+            I.page_slide_dir = dir;
+            game_list_free(&list);
+            app_rebuild(app);
+            return true;
+        }
+        game_list_free(&list);
+        return true;
+    }
 
     if (action == IN_LB || action == IN_RB) {
         ii_cycle_platform(app, action == IN_LB ? -1 : 1);
@@ -2575,14 +4811,22 @@ static bool ii_input(App *app, InputAction action)
             I.dock_index = (I.dock_index + dir + II_DOCK_COUNT) %
                            II_DOCK_COUNT;
             audio_play(SND_NAV);
-            app_rebuild(app);
+            /* Only the dock focus and top title change: update them in
+             * place instead of rebuilding the whole home page. */
+            IiSkin k;
+            ii_skin(&k, app);
+            ii_set_title_content(app, &k, NULL, true);
+            if (I.dock_objs[I.dock_index])
+                ui_report_focus_widget(I.dock_objs[I.dock_index]);
             return true;
         }
         if (action == IN_UP || action == IN_CANCEL || action == IN_B ||
             action == IN_PAD_BACK) {
-            I.zone = II_ZONE_GRID;
             audio_play(action == IN_UP ? SND_NAV : SND_BACK);
-            app_rebuild(app);
+            if (!ii_switch_focus_zone(app, II_ZONE_GRID)) {
+                I.zone = II_ZONE_GRID;
+                app_rebuild(app);
+            }
             return true;
         }
         if (action == IN_CONFIRM || action == IN_A) {
@@ -2612,9 +4856,11 @@ static bool ii_input(App *app, InputAction action)
     int total = list.count;
     if (total <= 0) {
         if (action == IN_DOWN) {
-            I.zone = II_ZONE_DOCK;
             audio_play(SND_NAV);
-            app_rebuild(app);
+            if (!ii_switch_focus_zone(app, II_ZONE_DOCK)) {
+                I.zone = II_ZONE_DOCK;
+                app_rebuild(app);
+            }
             game_list_free(&list);
             return true;
         }
@@ -2647,14 +4893,32 @@ static bool ii_input(App *app, InputAction action)
         bool to_dock = false;
         int next = ii_grid_move(&grid, action, &to_dock);
         if (to_dock) {
-            I.zone = II_ZONE_DOCK;
             audio_play(SND_NAV);
+            if (!ii_switch_focus_zone(app, II_ZONE_DOCK)) {
+                I.zone = II_ZONE_DOCK;
+                app_rebuild(app);
+            }
             game_list_free(&list);
-            app_rebuild(app);
             return true;
         }
         if (next >= 0 && next < total && next != I.selected) {
+            if (ii_focus_grid_inplace(app, &list, hero, &grid, next)) {
+                audio_play(SND_NAV);
+                game_list_free(&list);
+                return true;
+            }
+            int dir = action == IN_RIGHT ? 1 : (action == IN_LEFT ? -1 : 0);
+            if (dir != 0) {
+                I.grid_prev_item = grid.prev_item;
+                I.grid_next_item = grid.next_item;
+                if (ii_gpu_page_flip(app, dir)) {
+                    audio_play(SND_NAV);
+                    game_list_free(&list);
+                    return true;
+                }
+            }
             I.selected = next;
+            if (dir != 0) I.page_slide_dir = dir;
             audio_play(SND_NAV);
             game_list_free(&list);
             app_rebuild(app);
@@ -2745,13 +5009,69 @@ static Game *ii_focused(App *app)
 }
 
 static bool ii_at_top_edge(App *app) { (void)app; return false; }
-static void ii_resume(App *app) { ii_update_status(app); }
-static void ii_update(App *app) { ii_update_status(app); }
+static void ii_resume(App *app)
+{
+    ii_collect_invalidate();
+    ii_update_status(app);
+    if (app && app->screen == SCREEN_HOME && I.grid_override) {
+        if (!I.snap_bg_ok || !I.cur_layout.valid) {
+            I.grid_override = false;
+            present_page_slide_clear();
+            return;
+        }
+        if (I.pages_dirty) ii_publish_pages(app);
+        present_page_slide_geometry(I.grid_panel_x, I.grid_panel_y,
+                                    I.grid_panel_w, I.grid_panel_h,
+                                    I.grid_clip_radius);
+        present_page_slide_offset(0.0f);
+        present_page_slide_show(true);
+        if (!present_page_slide_active()) {
+            present_page_slide_show(false);
+            I.grid_override = false;
+        }
+    }
+}
+static void ii_update(App *app)
+{
+    ii_update_status(app);
+    if (app && app->screen == SCREEN_HOME) {
+        ii_slide_cache_tick(app);
+        ii_drag_update(app);
+    }
+}
 static void ii_destroy(App *app)
 {
     (void)app;
+    ii_collect_invalidate();
+    lh_cover_set_prefetch_paused(true);
+    if (I.gpu_drag || I.drag_animating || I.drag_locked)
+        lv_anim_delete(&I, ii_drag_anim_exec);
+    if (present_page_slide_supported()) {
+        present_page_slide_clear();
+        present_page_slide_reset();
+    }
+    memset(&I.cur_layout, 0, sizeof(I.cur_layout));
+    memset(I.layouts, 0, sizeof(I.layouts));
+    ii_tile_cache_clear_presenter();
+    I.lv_page_dirty = false;
+    I.pages_dirty = false;
+    I.tile_scratch = NULL;
+    I.focus_proxy = NULL;
+    I.tap_valid = false;
     memset(I.dock_objs, 0, sizeof(I.dock_objs));
     I.clock = I.date_label = I.batt_label = I.batt_icon = I.batt_fill = NULL;
+    I.grid_clip = I.grid_layer = NULL;
+    for (int si = 0; si < II_CACHE_SLOTS; si++)
+        I.side_cache[si].layer = NULL;
+    I.dots_layer = NULL;
+    I.drag_tracking = I.drag_locked = I.drag_animating = false;
+    I.drag_shadows_off = false;
+    I.gpu_drag = false;
+    I.grid_override = false;
+    I.snap_bg_ok = false;
+    I.snap_prep_pending = false;
+    I.drag_commit = 0;
+    I.drag_offset = 0;
 }
 
 enum { DK_FILTER_ALL = 0, DK_FILTER_FAV, DK_FILTER_MULTI };

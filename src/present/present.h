@@ -20,6 +20,7 @@
 #include <string>
 
 #include "present_glass.h"
+#include "present_page.h"
 
 namespace gpu {
 
@@ -55,6 +56,10 @@ public:
 
     /* Multiplies the final frame (0 = black); used for fade-ins. */
     virtual void set_fade(float f) = 0;
+
+    /* CRT-style screen-off collapse (t 0..1, on=false resets). */
+    virtual bool crt_supported() const { return false; }
+    virtual void set_crt(float t, bool on) { (void)t; (void)on; }
 
     /* Flowing focus ring: conic rainbow border around (x, y, w, h) in the
      * LVGL coordinate space (top-left origin). */
@@ -118,6 +123,40 @@ public:
     virtual void slide_set_progress(float t) { (void)t; }
     virtual void slide_clear() {}
     virtual bool slide_active() const { return false; }
+
+    /* GPU-composited tiled home grid.  The presenter keeps a static panel
+     * background and per-tile textures; pages are lightweight placement
+     * lists translated horizontally while dragging. */
+    virtual bool page_slide_supported() const { return false; }
+    virtual void page_slide_reset() {}
+    virtual bool page_slide_upload_bg(const uint32_t* fb, int fb_w, int fb_h,
+                                      int stride, int x, int y, int w, int h)
+    {
+        (void)fb; (void)fb_w; (void)fb_h; (void)stride;
+        (void)x; (void)y; (void)w; (void)h;
+        return false;
+    }
+    virtual void page_slide_geometry(int x, int y, int w, int h, int radius)
+    {
+        (void)x; (void)y; (void)w; (void)h; (void)radius;
+    }
+    virtual bool page_tile_upload(int id, const uint32_t* pixels, int w, int h,
+                                  int stride)
+    {
+        (void)id; (void)pixels; (void)w; (void)h; (void)stride;
+        return false;
+    }
+    virtual void page_tile_free(int id) { (void)id; }
+    virtual bool page_tiles_set(int offset, const PresentGridTile* tiles,
+                                int count)
+    {
+        (void)offset; (void)tiles; (void)count;
+        return false;
+    }
+    virtual void page_slide_offset(float dx) { (void)dx; }
+    virtual void page_slide_show(bool on) { (void)on; }
+    virtual void page_slide_clear() {}
+    virtual bool page_slide_active() const { return false; }
 
     /* Submit the frame: composite the overlay, then swap/present. */
     virtual void end_frame() = 0;

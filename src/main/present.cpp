@@ -5,6 +5,7 @@
  */
 #include "present.h"
 #include "../present/present_glass.h"
+#include "../present/present_page.h"
 #include "../present/present_zoom.h"
 
 #include <SDL3/SDL.h>
@@ -27,6 +28,13 @@ void present_resize(int width, int height);
 void present_frame(const uint32_t *fb, int width, int height, int stride,
                    int x, int y, int rw, int rh);
 }
+
+static bool g_page_slide_dirty = false;
+static bool g_page_slide_shown = false;
+static float g_page_slide_off = 0.0f;
+static int g_page_geom[5] = {-99999, -99999, -1, -1, -1};
+static bool g_crt_on = false;
+static float g_crt_t = 0.0f;
 
 static gpu::Presenter *g_presenter = nullptr;
 static gpu::BackendApi g_pref = gpu::BackendApi::Auto;
@@ -67,6 +75,13 @@ extern "C" bool present_create(SDL_Window *window, int width, int height,
     }
     if (width > 0 && height > 0) g_presenter->resize(width, height);
     g_presenter->set_fade(1.0f);
+    g_crt_on = false;
+    g_crt_t = 0.0f;
+    g_presenter->set_crt(0.0f, false);
+    g_page_slide_shown = false;
+    g_page_slide_off = 0.0f;
+    g_page_slide_dirty = false;
+    for (int i = 0; i < 5; i++) g_page_geom[i] = -99999;
     fprintf(stderr, "[present] backend: %s\n", g_presenter->name());
     return true;
 }
@@ -75,6 +90,26 @@ extern "C" void present_destroy(void)
 {
     delete g_presenter;
     g_presenter = nullptr;
+    g_crt_on = false;
+    g_crt_t = 0.0f;
+    g_page_slide_shown = false;
+    g_page_slide_off = 0.0f;
+    g_page_slide_dirty = false;
+}
+
+extern "C" bool present_crt_supported(void)
+{
+    return g_presenter && g_presenter->crt_supported();
+}
+
+extern "C" void present_set_crt(bool on, float t)
+{
+    if (on && !present_crt_supported()) on = false;
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    g_crt_on = on;
+    g_crt_t = t;
+    if (g_presenter) g_presenter->set_crt(g_crt_t, g_crt_on);
 }
 
 extern "C" bool present_valid(void) { return g_presenter != nullptr; }
@@ -228,19 +263,125 @@ extern "C" bool present_slide_active(void)
     return g_presenter && g_presenter->slide_active();
 }
 
-extern "C" void present_frame(const uint32_t *fb, int width, int height, int stride,
-                              int x, int y, int rw, int rh)
+extern "C" bool present_page_slide_supported(void)
+{
+    return g_presenter && g_presenter->page_slide_supported();
+}
+
+extern "C" void present_page_slide_reset(void)
+{
+    if (g_presenter) g_presenter->page_slide_reset();
+    bool was_shown = g_page_slide_shown;
+    g_page_slide_shown = false;
+    g_page_slide_off = 0.0f;
+    for (int i = 0; i < 5; i++) g_page_geom[i] = -99999;
+    if (was_shown) g_page_slide_dirty = true;
+}
+
+extern "C" bool present_grid_bg_upload(const uint32_t *fb, int fb_w,
+                                       int fb_h, int stride, int x, int y,
+                                       int w, int h)
+{
+    bool ok = g_presenter &&
+              g_presenter->page_slide_upload_bg(fb, fb_w, fb_h, stride,
+                                                x, y, w, h);
+    if (ok && g_page_slide_shown) g_page_slide_dirty = true;
+    return ok;
+}
+
+extern "C" void present_page_slide_geometry(int x, int y, int w, int h,
+                                            int radius)
+{
+    if (g_page_geom[0] == x && g_page_geom[1] == y &&
+        g_page_geom[2] == w && g_page_geom[3] == h &&
+        g_page_geom[4] == radius)
+        return;
+    g_page_geom[0] = x; g_page_geom[1] = y; g_page_geom[2] = w;
+    g_page_geom[3] = h; g_page_geom[4] = radius;
+    if (g_presenter) g_presenter->page_slide_geometry(x, y, w, h, radius);
+    if (g_page_slide_shown) g_page_slide_dirty = true;
+}
+
+extern "C" bool present_page_tile_upload(int id, const uint32_t *pixels,
+                                         int w, int h, int stride)
+{
+    return g_presenter &&
+           g_presenter->page_tile_upload(id, pixels, w, h, stride);
+}
+
+extern "C" void present_page_tile_free(int id)
+{
+    if (g_presenter) g_presenter->page_tile_free(id);
+}
+
+extern "C" bool present_grid_page_set(int offset, const PresentGridTile *tiles,
+                                      int count)
+{
+    return g_presenter &&
+           g_presenter->page_tiles_set(offset, tiles, count);
+}
+
+extern "C" void present_page_slide_offset(float dx)
+{
+    if (dx == g_page_slide_off) return;
+    g_page_slide_off = dx;
+    if (g_presenter) g_presenter->page_slide_offset(dx);
+    if (g_page_slide_shown) g_page_slide_dirty = true;
+}
+
+extern "C" void present_page_slide_show(bool on)
+{
+    if (g_presenter) g_presenter->page_slide_show(on);
+    if (on == g_page_slide_shown) return;
+    g_page_slide_shown = on;
+    g_page_slide_dirty = true;
+}
+
+extern "C" void present_page_slide_clear(void)
+{
+    if (g_presenter) g_presenter->page_slide_clear();
+    bool was = g_page_slide_shown;
+    g_page_slide_shown = false;
+    g_page_slide_off = 0.0f;
+    if (was) g_page_slide_dirty = true;
+}
+
+extern "C" bool present_page_slide_active(void)
+{
+    return g_presenter && g_presenter->page_slide_active();
+}
+
+extern "C" bool present_page_slide_take_dirty(void)
+{
+    bool d = g_page_slide_dirty;
+    g_page_slide_dirty = false;
+    return d;
+}
+
+extern "C" void present_frame_regions(const uint32_t *fb, int width,
+                                      int height, int stride,
+                                      const int *rects, int count)
 {
     if (!g_presenter || !fb) return;
     g_presenter->begin_frame();
 
-    /* rw/rh == 0 means nothing changed; the overlay texture from the previous
-     * frame is still valid. */
-    if (rw > 0 && rh > 0) {
+    /* A zero area/rect means nothing changed; the previous overlay texture
+     * is still valid. */
+    for (int i = 0; i < count; i++) {
+        int x = rects[i * 4 + 0], y = rects[i * 4 + 1];
+        int rw = rects[i * 4 + 2], rh = rects[i * 4 + 3];
+        if (rw <= 0 || rh <= 0) continue;
         if (x == 0 && y == 0 && rw >= width && rh >= height)
             g_presenter->set_overlay(fb, width, height, stride);
         else
             g_presenter->set_overlay_region(fb, width, height, stride, x, y, rw, rh);
     }
     g_presenter->end_frame();
+}
+
+extern "C" void present_frame(const uint32_t *fb, int width, int height,
+                              int stride, int x, int y, int rw, int rh)
+{
+    int rc[4] = { x, y, rw, rh };
+    present_frame_regions(fb, width, height, stride, rc, (rw > 0 && rh > 0) ? 1 : 0);
 }

@@ -27,6 +27,7 @@
 #include "icon_index.h"
 #include "appstream_index.h"
 #include "ui.h"
+#include "lockscreen.h"
 #include "scx.h"
 
 typedef enum {
@@ -156,6 +157,8 @@ typedef enum {
     TEXT_MEDIA_PICK,    /* import media library folder via the built-in picker */
     TEXT_WALLPAPER,     /* custom wallpaper path (text fallback) */
     TEXT_WALLPAPER_PICK,/* custom wallpaper image via the built-in picker */
+    TEXT_AVATAR,        /* user avatar image path (text fallback) */
+    TEXT_AVATAR_PICK,   /* user avatar image via the built-in picker */
 } TextPurpose;
 
 typedef enum {
@@ -175,6 +178,7 @@ typedef enum {
     CHOICE_OPEN_WITH,
     CHOICE_EXTRACT_TARGET,
     CHOICE_CORE,
+    CHOICE_AVATAR,
 } ChoicePurpose;
 
 typedef enum {
@@ -269,6 +273,8 @@ typedef enum {
     OOBE_STEP_LANGUAGE,
     OOBE_STEP_TIMEZONE,
     OOBE_STEP_THEME,
+    OOBE_STEP_LAYOUT,
+    OOBE_STEP_AVATAR,
     OOBE_STEP_NETWORK,
     OOBE_STEP_GAMES,
     OOBE_STEP_OTHER,
@@ -364,6 +370,10 @@ typedef struct {
 typedef struct App {
     Backend backend;
     Config config;
+    LockScreen lock;
+    /* Cached square PNG path for the current Linux user avatar (empty when
+     * no custom avatar is configured). */
+    char avatar_path[PATH_MAX];
     Library library;
     AppList apps;
     AppRuntime runtime;
@@ -563,6 +573,7 @@ typedef struct App {
     char input_buf[2048];
     int input_cursor;
     TextPurpose text_purpose;
+    bool wallpaper_lock;    /* wallpaper picker target: true = lock screen */
     ChoicePurpose choice_purpose;
     ConfirmPurpose confirm_purpose;
     int modal_arg;
@@ -764,7 +775,7 @@ void app_update_poll(App *app);
  * path text prompt if the picker binary is unavailable). */
 void app_open_rom_dir_picker(App *app);
 void app_open_media_dir_picker(App *app);
-void app_open_wallpaper_picker(App *app);
+void app_open_wallpaper_picker(App *app, bool lock_screen);
 void app_open_control_center_view(App *app, int view);
 void app_open_power_menu(App *app);
 void app_power_action(App *app, int action);
@@ -802,6 +813,12 @@ const char *app_timezone_option_id(App *app, int index);
 const char *app_timezone_option_label(App *app, int index);
 void app_filter_apps(App *app);
 void app_update_pad_labels(App *app);
+/* User avatar settings (AccountsService / ~/.face compatible). */
+void app_sync_avatar_path(App *app);
+void app_open_avatar_picker(App *app);
+void app_open_avatar_picker_file(App *app);
+void app_apply_avatar_file(App *app, const char *path);
+void app_reset_avatar(App *app);
 int app_selected_app_index(App *app);
 AppEntry *app_selected_entry(App *app);
 void app_set_app_category(App *app, const char *id);
@@ -875,6 +892,7 @@ void oobe_start(App *app, bool prefill);
 void app_reset_settings(App *app);
 void app_oobe_apply_language(App *app, int lang);
 void app_oobe_apply_theme(App *app, int preset, bool auto_mode);
+void app_oobe_apply_layout(App *app, int index);
 void app_oobe_cycle_ui_scale(App *app, int dir);
 void app_oobe_cycle_refresh(App *app, int dir);
 void app_oobe_cycle_render(App *app, int dir);

@@ -113,6 +113,9 @@ target_link_libraries(taiji-presentshim PUBLIC taiji-present lvgl)
 add_executable(taiji
   src/main/main.c
   src/main/app.c
+  src/main/lockscreen.c
+  src/main/user_avatar.c
+  src/main/power_lock_client.c
   src/main/apps.c
   src/main/tasks.c
   src/files/files_fs.c

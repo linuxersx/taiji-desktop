@@ -21,6 +21,7 @@ bool ui_embedded_compact(void) { return g_embed_compact; }
 #include "ui_glass_backdrop.h"
 #include "external_osk.h"
 #include "../present/present_glass.h"
+#include "../present/present_page.h"
 
 static void ui_modal_page_reset(void);
 static void ui_modal_page_show(void);
@@ -454,8 +455,9 @@ static void restore_page_focus(App *app);
 
 /* Dialogs drawn by the compositor layer (taiji-dialog): the in-app sheet is
  * only a state model and must not paint or bake glass. */
-static bool modal_is_layer_drawn(ModalKind m)
+static bool modal_is_layer_drawn(const App *app, ModalKind m)
 {
+    (void)app;
     return m == MODAL_CONTROL || m == MODAL_APP || m == MODAL_POWER ||
            m == MODAL_CONFIRM || m == MODAL_CHOICE || m == MODAL_MENU ||
            m == MODAL_HELP || m == MODAL_EDITOR_HELP ||
@@ -592,14 +594,18 @@ void ui_recover_control_overlay(struct App *app)
 void ui_focus_rainbow_animate(lv_obj_t *obj)
 {
     if (!obj || !lv_obj_is_valid(obj)) return;
-    lv_obj_set_style_outline_width(obj, 0, 0);
+    /* Avoid a redundant local style write: it invalidates the whole tile even
+     * though the outline is already handled by the presenter ring. */
+    if (lv_obj_get_style_outline_width(obj, 0) != 0)
+        lv_obj_set_style_outline_width(obj, 0, 0);
     g_focus_obj = obj;
 }
 
 void ui_focus_rainbow(lv_obj_t *obj, bool focused, int width)
 {
     if (!obj) return;
-    lv_obj_set_style_outline_width(obj, 0, 0);
+    if (lv_obj_get_style_outline_width(obj, 0) != 0)
+        lv_obj_set_style_outline_width(obj, 0, 0);
     if (!focused) {
         if (g_focus_obj == obj) g_focus_obj = NULL;
         return;
@@ -1849,7 +1855,20 @@ static void ui_root_gesture(lv_event_t *e)
         case SCREEN_APPS:
             /* Swipe left = next page/category, swipe right = previous.
              * Do not rebuild the screen from inside the gesture callback:
-             * the root object is deleted by app_rebuild(). */
+             * the root object is deleted by app_rebuild().  iiSU home uses
+             * horizontal swipes to flip its icon grid pages instead of
+             * cycling platforms (L/R shoulders still cycle platforms). */
+            if (app->screen == SCREEN_HOME) {
+                const ThemeStyle *st = theme_style();
+                bool iisu_home =
+                    (st && strcmp(st->layout_ui.home_engine, "iisu") == 0) ||
+                    (st && strcmp(st->layout, "iisu_home") == 0);
+                if (iisu_home) {
+                    /* iiSU home follows the finger interactively in the
+                     * layout plugin; don't fire a second page flip here. */
+                    return;
+                }
+            }
             app->pending_input_action = dir == LV_DIR_LEFT ? IN_RB : IN_LB;
             break;
         default:
@@ -2185,6 +2204,16 @@ static void page_cache_restore(App *app, PageCache *p)
     ui_glass_status_tick(app);
 }
 
+void ui_resume_current_page(App *app)
+{
+    if (!app || app->ui_suspended) return;
+    if (app->screen == SCREEN_HOME) {
+        const LayoutPlugin *plugin = layout_find(theme_style()->layout);
+        if (plugin && plugin->resume) plugin->resume(app);
+    }
+    ui_glass_home_side_sync(app);
+}
+
 bool ui_page_cached(int screen)
 {
     if (screen < 0 || screen >= PAGE_CACHE_SLOTS || !g_page_cache[screen].valid ||
@@ -2306,6 +2335,11 @@ static void ui_finish_build(App *app)
 void ui_build(App *app)
 {
     g_ui_app = app;
+    /* The iiSU GPU grid overlay belongs to the home screen only.  Cached
+     * home pages keep their tile lists/textures alive, but the presenter
+     * overlay must be hidden while another screen (overview, library, etc.)
+     * is visible, otherwise it paints the old home grid over that page. */
+    if (app->screen != SCREEN_HOME) present_page_slide_clear();
     /* 记住时区列表的滚动位置：整页重建后仍从原位置继续，
      * 只有焦点真正到达可视区边缘时才滚动。 */
     if (app->oobe && app->ui.oobe_tz_list)
@@ -2750,7 +2784,7 @@ void ui_modal_render_tick(App *app)
      * glass surface.  Alternating a live-page pass underneath it made every
      * selection step flash the whole screen, so those dialogs draw only the
      * dialog pass. */
-    if (modal_is_layer_drawn(app->modal)) {
+    if (modal_is_layer_drawn(app, app->modal)) {
         /* Layer dialogs (menu/choice/confirm/…) are painted by taiji-dialog
          * over the live page.  The in-app two-pass toggle below alternately
          * un-hid the hidden state-model panel (its children then leaked out
@@ -2825,7 +2859,7 @@ static void fade_out_done(lv_anim_t *a)
     if (app->modal == ctx->modal) app->modal = MODAL_NONE;
     /* The editor and power menu are drawn by the taiji-dialog layer; drop
      * the layer together with the model. */
-    if (modal_is_layer_drawn(ctx->modal) && ctx->modal != MODAL_CONTROL)
+    if (modal_is_layer_drawn(app, ctx->modal) && ctx->modal != MODAL_CONTROL)
         dialog_overlay_send("hide");
     ui_modal_page_show();
     ui_glass_snapshot_clear();
@@ -2843,7 +2877,7 @@ void ui_fade_in_modal(App *app)
     lv_obj_t *target = app->ui.modal_panel ? app->ui.modal_panel : app->ui.modal;
     /* Mode 0 is never set on a modal sheet (only the background body's
      * bg_opa uses it), so a local style override is safe here. */
-    if (modal_is_layer_drawn(app->modal)) return;
+    if (modal_is_layer_drawn(app, app->modal)) return;
     app->ui.modal_anim_target = target;
     lv_obj_set_style_opa(target, 0, 0);
     lv_anim_t a;
@@ -2880,7 +2914,7 @@ void ui_fade_out_modal(App *app)
      * away.  Waiting for the fade callback loses the "hide" datagram when the
      * caller rebuilds the page (which is what left the delete-confirm sheet
      * on screen after the app was deleted). */
-    if (app->ui.modal && modal_is_layer_drawn(app->modal)) {
+    if (app->ui.modal && modal_is_layer_drawn(app, app->modal)) {
         taiji_debug_log("fade_out layer modal=%d hide_ok=%d", (int)app->modal,
                         dialog_overlay_send("hide") ? 1 : 0);
         app->modal = MODAL_NONE;
@@ -3141,6 +3175,17 @@ bool ui_obj_fully_visible_in_clip(lv_obj_t *o)
 
 void ui_tick(App *app)
 {
+    if (app && lock_screen_ui_visible(app)) {
+        lock_screen_tick(app);
+        /* The unlock animation may have completed in this tick; only skip the
+         * normal page tick if the lock overlay is still actually visible. */
+        if (lock_screen_ui_visible(app)) {
+            backend_set_focus_rect(&app->backend, 0, 0, 0, 0, 0, false);
+            return;
+        }
+    }
+    if (app && lock_screen_is_active(app))
+        lock_screen_tick(app);
     backdrop_push_glass();
     {
         static uint32_t last_status;
@@ -3201,7 +3246,9 @@ void ui_tick(App *app)
         }
         /* A modal/popup owns the screen; the rainbow focus frame is painted
          * by the backend presenter above the app surface, so it would cut
-         * across the dialog.  Hide it while any other modal is open. */
+         * across the dialog.  Hide it while any other modal is open; the
+         * app editor explicitly uses it (the avatar picker composites its
+         * own ring into the dialog pixels). */
         if (g_focus_obj && !focus_obj_hidden(g_focus_obj) &&
             focus_obj_visible_in_clip(g_focus_obj) &&
             (!modal_owns_focus || app_editor_ring)) {
@@ -3441,7 +3488,7 @@ void ui_build_modal(App *app)
     if (app->ui.modal == NULL) g_modal_return_focus = g_focus_obj;
     g_focus_obj = NULL;
     if (app->ui.modal == NULL) {
-        if (modal_is_layer_drawn(app->modal)) {
+        if (modal_is_layer_drawn(app, app->modal)) {
             /* The control centre and the app editor are separate compositor
              * layers (taiji-control / taiji-dialog).  The page must stay
              * untouched: do not capture a page texture and do not hide the
@@ -3524,7 +3571,7 @@ void ui_build_modal(App *app)
     /* Modal builders are often called outside ui_build(); process the
      * deferred glass queue here so control-centre rows/cards do not stay as
      * flat dark-blue rectangles next to liquid-glass siblings. */
-    bool layer_sheet = modal_is_layer_drawn(app->modal) &&
+    bool layer_sheet = modal_is_layer_drawn(app, app->modal) &&
                        app->modal != MODAL_CONTROL;
     if (app->ui.modal_panel) {
         if (layer_sheet) {
@@ -3555,7 +3602,7 @@ void ui_build_modal(App *app)
             }
         }
     }
-    if (!modal_is_layer_drawn(app->modal))
+    if (!modal_is_layer_drawn(app, app->modal))
         ui_modal_page_hide(app);
     if (app->ui.modal) lv_obj_move_foreground(app->ui.modal);
     backdrop_set_modal_build(false);
@@ -3635,7 +3682,7 @@ void ui_refresh_modal(App *app)
      * in-app state model on focus changes, so hide the freshly built sheet
      * here too; otherwise the in-app rim/glass stays visible behind the
      * layer dialog and shows up as a second overlapping border. */
-    if (modal_is_layer_drawn(app->modal) && app->modal != MODAL_CONTROL) {
+    if (modal_is_layer_drawn(app, app->modal) && app->modal != MODAL_CONTROL) {
         if (app->ui.modal_panel)
             lv_obj_add_flag(app->ui.modal_panel, LV_OBJ_FLAG_HIDDEN);
     }
@@ -3843,7 +3890,7 @@ static lv_obj_t *ui_modal_add_sheet(App *app, ModalFit fit, int aw)
     g_sx = 1.0f;
     g_sy = 1.0f;
     lv_obj_t *panel;
-    if (modal_is_layer_drawn(app->modal) && app->modal != MODAL_CONTROL) {
+    if (modal_is_layer_drawn(app, app->modal) && app->modal != MODAL_CONTROL) {
         /* This sheet is only an input/state model for dialogs painted by
          * taiji-dialog/taiji-control.  Do not create any in-app glass
          * surface here: even hidden surfaces could still leave a stale

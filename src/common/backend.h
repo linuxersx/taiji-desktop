@@ -31,10 +31,21 @@ typedef enum {
      * independently of the user's face-button mapping.  Used to guarantee
      * the control centre closes even when A/B are swapped. */
     IN_PAD_BACK,
+    /* Horizontal swipe on the iiSU home grid (page prev/next). */
+    IN_PAGE_PREV,
+    IN_PAGE_NEXT,
 } InputAction;
 
 typedef struct Backend Backend;
 typedef void (*BackendInputCb)(void *userdata, InputAction action, const char *text);
+/* Raw controller input for the standby lock screen.  `raw_button` is the SDL
+ * gamepad button index, or BACKEND_RAW_BTN_LT / BACKEND_RAW_BTN_RT for the
+ * analog trigger axes.  Only physical press/release edges are reported. */
+typedef void (*BackendLockInputCb)(void *userdata, int raw_button, bool down);
+enum {
+    BACKEND_RAW_BTN_LT = 64,
+    BACKEND_RAW_BTN_RT = 65,
+};
 /* Called at the start of every backend_present(), before the frame is drawn.
  * Lets the UI refresh presenter-composited glass quads for frames presented
  * from event handlers (navigation, page switches) as well as the main loop. */
@@ -62,6 +73,11 @@ struct Backend {
     int dirty_y1;
     int dirty_x2;
     int dirty_y2;
+    /* Individual damaged rectangles (merged only when they touch) so a frame
+     * that updates the title and the page dots does not upload the whole
+     * screen bounding box between them. */
+    int dirty_rect_count;
+    int dirty_rects[8][4];
     bool running;
     bool resized;
     bool fullscreen;
@@ -83,6 +99,10 @@ struct Backend {
     void *input_userdata;
     BackendPrePresentCb pre_present_cb;
     void *pre_present_userdata;
+    BackendLockInputCb lock_input_cb;
+    void *lock_input_userdata;
+    bool lock_raw_lt_down;
+    bool lock_raw_rt_down;
 
     uint32_t last_frame_ms;
 };
@@ -91,6 +111,7 @@ bool backend_init(Backend *b, int width, int height, BackendInputCb cb, void *us
 void backend_poll(Backend *b);
 void backend_present(Backend *b);
 void backend_set_pre_present(Backend *b, BackendPrePresentCb cb, void *userdata);
+void backend_set_lock_input(Backend *b, BackendLockInputCb cb, void *userdata);
 /* Force the next present to upload and redraw the entire overlay.  Used on
  * screen switches so no stale pixels from the previous page can survive. */
 void backend_request_full_redraw(Backend *b);
