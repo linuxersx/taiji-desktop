@@ -159,6 +159,9 @@ typedef enum {
     TEXT_WALLPAPER_PICK,/* custom wallpaper image via the built-in picker */
     TEXT_AVATAR,        /* user avatar image path (text fallback) */
     TEXT_AVATAR_PICK,   /* user avatar image via the built-in picker */
+    TEXT_SSH_USER,      /* Network -> SSH service fields */
+    TEXT_SSH_PORT,
+    TEXT_SSH_PASSWORD,  /* stored via config, masked in UI */
 } TextPurpose;
 
 typedef enum {
@@ -169,6 +172,17 @@ typedef enum {
     CHOICE_FILTER,
     CHOICE_UI_SCALE,
     CHOICE_ICON_SIZE,
+    CHOICE_APP_ICON_SIZE,
+    CHOICE_GAMEPAD_PROFILE,
+    CHOICE_WIFI_NETWORK,
+    CHOICE_BT_DEVICE,
+    CHOICE_CPU_MODE,
+    CHOICE_GPU_MODE,
+    CHOICE_CPU_FREQ,
+    CHOICE_GPU_FREQ,
+    CHOICE_AUDIO_SINK,
+    CHOICE_AUDIO_SOURCE,
+    CHOICE_SCX,
     CHOICE_APP_SCALE,
     CHOICE_APP_SCALE_ITEM,
     CHOICE_RENDERER,
@@ -179,6 +193,7 @@ typedef enum {
     CHOICE_EXTRACT_TARGET,
     CHOICE_CORE,
     CHOICE_AVATAR,
+    CHOICE_AUTO_SCREEN_OFF,
 } ChoicePurpose;
 
 typedef enum {
@@ -394,6 +409,17 @@ typedef struct App {
     bool control_subview;
     bool restore_focus_after_modal;
     int choice_top;              /* first visible row of a choice list */
+    int choice_aux;              /* extra parameter for parameterized choices */
+    int settings_scan_pending;   /* 0 none, 1 Wi-Fi, 2 Bluetooth */
+    int settings_adjust_row;     /* focused slider row, -1 = none */
+    uint32_t idle_last_activity_ms; /* auto screen-off idle tracker */
+    uint32_t idle_last_mouse_ms;    /* backend pointer/touch activity */
+    bool auto_off_pending;          /* lock requested; wait CRT then blank */
+    uint32_t auto_off_pending_since; /* lv_tick when the lock request started */
+    int settings_submenu;        /* third-level menu ChoicePurpose, -1 = none */
+    int settings_submenu_aux;    /* saved choice_aux for the Settings submenu */
+    int settings_submenu_focus;
+    char settings_submenu_title[96];
     bool vol_out_open;           /* output device list expanded */
     bool vol_in_open;            /* input device list expanded */
     bool vol_apps_open;          /* application stream list expanded */
@@ -426,6 +452,7 @@ typedef struct App {
     uint32_t control_closed_at;   /* ms; swallows the close key that follows */
     uint32_t control_opened_at;
     char wifi_connect_ssid[128];
+    bool wifi_connect_to_settings;
     Launcher launcher;
     Ui ui;
     UiLayout layout;
@@ -839,6 +866,9 @@ void app_open_confirm(App *app, ConfirmPurpose purpose, int arg,
                       const char *title, const char *body);
 void app_open_choice(App *app, ChoicePurpose purpose, const char *title);
 void app_do_choice(App *app, int index, int value);
+int app_choice_index_count(App *app);
+int app_choice_current_option(App *app);
+const char *app_choice_option_label(App *app, int index);
 void app_settings_rows(App *app, int *count);
 bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                            char *value, size_t value_size, int *kind);
@@ -846,8 +876,16 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
 void app_platform_core_summary(App *app, const char *platform_id,
                                char *buf, size_t size);
 int app_settings_page_size(int cat);
+void app_settings_category_entered(App *app, int cat);
 void app_settings_activate(App *app, int row);
 void app_settings_adjust(App *app, int row, int dir);
+int app_settings_slider_value(App *app, int row);
+const char *app_settings_group_title(App *app, int row);
+void app_settings_submenu_click(App *app, int index);
+void app_settings_submenu_back(App *app);
+const char *app_settings_submenu_note(App *app, int index);
+int app_settings_submenu_count(App *app);
+const char *app_settings_submenu_option_label(App *app, int index);
 const char *app_settings_category_name(int cat, const char **subtitle);
 int app_settings_category_count(void);
 int app_settings_rail_count(void);
@@ -863,6 +901,7 @@ void app_apply_gamepad_config(App *app);
 void app_save_settings(App *app);
 /* Applied on the UI thread after the sync worker finishes. */
 void app_sync_apply_settings(App *app);
+void app_apply_theme_style(App *app);
 void app_sync_apply_favorites(App *app, const char *ids);
 void app_goto_screen(App *app, Screen screen);
 void app_files_enter(App *app);

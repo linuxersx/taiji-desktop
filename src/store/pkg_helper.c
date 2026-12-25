@@ -231,6 +231,32 @@ int main(int argc, char **argv)
     snprintf(logbuf, sizeof(logbuf), "op=%s count=%d", op, count);
     log_line(logbuf);
 
+    /* Refresh the sync databases before an install.  The store list can be
+     * loaded from cache while the mirror has already moved on to newer
+     * package versions; installing the cached version then requests a file
+     * that no longer exists on the mirror (HTTP 404). */
+    if (strcmp(op, "install") == 0) {
+        log_line("op=sync");
+        pid_t sp = fork();
+        if (sp == 0) {
+            char *sync_args[] = {"pacman", "-Sy", "--noconfirm", NULL};
+            execvp(sync_args[0], sync_args);
+            _exit(127);
+        }
+        int sstatus = 0;
+        pid_t swr = -1;
+        if (sp > 0) {
+            do {
+                swr = waitpid(sp, &sstatus, 0);
+            } while (swr < 0 && errno == EINTR);
+        }
+        if (sp < 0 || swr != sp ||
+            !WIFEXITED(sstatus) || WEXITSTATUS(sstatus) != 0) {
+            fprintf(stderr, "同步软件包数据库失败\n");
+            return 1;
+        }
+    }
+
     char **args = calloc((size_t)count + 8, sizeof(char *));
     int k = 0;
     if (strcmp(op, "mirror") == 0) {

@@ -45,6 +45,11 @@ bool hwctl_devfreq_governor(const char *name, const char *governor);
 bool hwctl_ged(const char *attr, int value);
 bool hwctl_platform_profile(const char *value);
 bool hwctl_amdgpu(const char *value);
+/* Apply SSH user/password/port and (re)start sshd through the privileged helper.
+ * Returns false and fills err on failure. */
+bool hwctl_ssh_service(const char *user, const char *password, int port,
+                       char *err, size_t errcap);
+bool hwctl_ssh_stop(char *err, size_t errcap);
 
 /* 用桌面默认程序打开文件（xdg-open / gio open）。 */
 bool fs_open_default(const char *path);

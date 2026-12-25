@@ -349,6 +349,151 @@ bool hwctl_amdgpu(const char *value)
 }
 
 
+static bool hwctl_ssh_run(const char *mode, const char *user, const char *port,
+                          const char *stdin_line, char *err, size_t errcap,
+                          const char *fail_default)
+{
+    if (err && errcap) err[0] = '\0';
+    const char *env = getenv("TAIJI_HWCTL");
+    const char *helper = (env && *env) ? env : "/usr/libexec/taiji/taiji-hwctl";
+    const char *pkexec = "/usr/bin/pkexec";
+    if (access(pkexec, X_OK) != 0 || access(helper, X_OK) != 0) {
+        if (err && errcap) snprintf(err, errcap, "缺少权限组件，无法管理 SSH 服务");
+        return false;
+    }
+    int inp[2] = {-1, -1};
+    int outp[2] = {-1, -1};
+    if (stdin_line && pipe(inp) != 0) {
+        if (err && errcap) snprintf(err, errcap, "%s", fail_default);
+        return false;
+    }
+    if (pipe(outp) != 0) {
+        if (inp[0] >= 0) { close(inp[0]); close(inp[1]); }
+        if (err && errcap) snprintf(err, errcap, "%s", fail_default);
+        return false;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (inp[0] >= 0) { close(inp[0]); close(inp[1]); }
+        close(outp[0]); close(outp[1]);
+        if (err && errcap) snprintf(err, errcap, "%s", fail_default);
+        return false;
+    }
+    if (pid == 0) {
+        if (stdin_line) {
+            close(inp[1]);
+            dup2(inp[0], STDIN_FILENO);
+            if (inp[0] > 2) close(inp[0]);
+        } else {
+            int nullfd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+            if (nullfd >= 0) {
+                dup2(nullfd, STDIN_FILENO);
+                if (nullfd > 2) close(nullfd);
+            }
+        }
+        close(outp[0]);
+        dup2(outp[1], STDERR_FILENO);
+        if (outp[1] > 2) close(outp[1]);
+        int nullfd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+        if (nullfd >= 0) {
+            dup2(nullfd, STDOUT_FILENO);
+            if (nullfd > 2) close(nullfd);
+        }
+        char *argv[8];
+        int k = 0;
+        argv[k++] = (char *)pkexec;
+        argv[k++] = (char *)helper;
+        argv[k++] = (char *)mode;
+        if (user) argv[k++] = (char *)user;
+        if (port) argv[k++] = (char *)port;
+        argv[k] = NULL;
+        execv(pkexec, argv);
+        _exit(127);
+    }
+    if (stdin_line) {
+        close(inp[0]);
+        size_t plen = strlen(stdin_line);
+        size_t off = 0;
+        while (off < plen) {
+            ssize_t w = write(inp[1], stdin_line + off, plen - off);
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            off += (size_t)w;
+        }
+        close(inp[1]);
+    }
+    close(outp[1]);
+
+    char msg[512];
+    size_t got = 0;
+    for (;;) {
+        char chunk[128];
+        ssize_t r = read(outp[0], chunk, sizeof(chunk));
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        size_t copy = (size_t)r;
+        if (got + copy >= sizeof(msg)) copy = sizeof(msg) - 1 - got;
+        if (copy > 0) {
+            memcpy(msg + got, chunk, copy);
+            got += copy;
+        }
+    }
+    close(outp[0]);
+    msg[got] = '\0';
+    while (got > 0 && (msg[got - 1] == '\n' || msg[got - 1] == '\r' ||
+                       msg[got - 1] == ' '))
+        msg[--got] = '\0';
+    int status = 0;
+    pid_t wr;
+    do {
+        wr = waitpid(pid, &status, 0);
+    } while (wr < 0 && errno == EINTR);
+    bool exited_ok = wr == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (exited_ok) return true;
+    if (err && errcap) {
+        if (strstr(msg, "Not authorized") || strstr(msg, "not authorized"))
+            snprintf(err, errcap, "权限不足（polkit 授权失败）");
+        else if (msg[0])
+            snprintf(err, errcap, "%s", msg);
+        else
+            snprintf(err, errcap, "%s", fail_default);
+    }
+    return false;
+}
+
+bool hwctl_ssh_service(const char *user, const char *password, int port,
+                       char *err, size_t errcap)
+{
+    if (err && errcap) err[0] = '\0';
+    if (!user || !password || !*user || port < 1 || port > 65535) {
+        if (err && errcap) snprintf(err, errcap, "SSH 配置不完整");
+        return false;
+    }
+    char portbuf[16];
+    snprintf(portbuf, sizeof(portbuf), "%d", port);
+    size_t plen = strlen(password);
+    char *pdata = xmalloc(plen + 2);
+    memcpy(pdata, password, plen);
+    pdata[plen] = '\n';
+    pdata[plen + 1] = '\0';
+    bool ok = hwctl_ssh_run("ssh-service", user, portbuf, pdata, err, errcap,
+                            "启动 SSH 服务失败");
+    memset(pdata, 0, plen + 2);
+    free(pdata);
+    return ok;
+}
+
+bool hwctl_ssh_stop(char *err, size_t errcap)
+{
+    return hwctl_ssh_run("ssh-stop", NULL, NULL, NULL, err, errcap,
+                         "停止 SSH 服务失败");
+}
+
 bool write_file_atomic(const char *path, const char *data, size_t len)
 {
     char *dir = path_dirname_dup(path);

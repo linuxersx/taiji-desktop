@@ -57,6 +57,7 @@ void ui_glass_home_activate_side(App *app, int index);
 
 static int g_bg_w = -1, g_bg_h = -1;
 static uint32_t g_last_bg, g_last_bgb;
+static char g_last_theme_wp[1024];
 static int g_cover_w = -1, g_cover_h = -1;
 static int g_home_cover_w = -1, g_home_cover_h = -1;
 static bool g_art_home_mode = false;
@@ -1226,6 +1227,7 @@ static void preview_path(int idx, char *out, size_t n)
 
 static void preview_save(int idx, const PagePreview *p)
 {
+    if (!p || !p->px || p->w <= 0 || p->h <= 0) return;
     char path[512], dir[512];
     snprintf(dir, sizeof(dir), "%s/.cache/taiji/previews",
              getenv("HOME") && *getenv("HOME") ? getenv("HOME") : "/tmp");
@@ -2617,14 +2619,26 @@ void ui_page_glass_backdrop(App *app)
     int H = app->backend.height > 0 ? app->backend.height : app->layout.h;
     /* transparent screen: stale widgets would otherwise show through */
     backend_clear_frame(&app->backend);
-    if (W != g_bg_w || H != g_bg_h || PAL.bg != g_last_bg ||
-        PAL.bg_bottom != g_last_bgb) {
+    /* Flat layout presets (Switch / iiSU) destroy the backdrop and never
+     * build one.  Switching back to Game Desktop with the same palette/size
+     * used to skip this rebuild and leave presenter glass without a
+     * wallpaper source, so check readiness and the flat -> glass transition
+     * as well as size/colour. */
+    static bool g_was_flat;
+    bool flat = ui_flat_mode();
+    const char *theme_wp = theme_style()->wallpaper;
+    if (!flat && (g_was_flat || !backdrop_is_ready() ||
+                  W != g_bg_w || H != g_bg_h ||
+                  PAL.bg != g_last_bg || PAL.bg_bottom != g_last_bgb ||
+                  strcmp(theme_wp, g_last_theme_wp) != 0)) {
         backdrop_build(W, H);
         g_bg_w = W;
         g_bg_h = H;
         g_last_bg = PAL.bg;
         g_last_bgb = PAL.bg_bottom;
+        snprintf(g_last_theme_wp, sizeof(g_last_theme_wp), "%s", theme_wp);
     }
+    g_was_flat = flat;
     backdrop_draw(app->ui.root);
 }
 

@@ -9,6 +9,7 @@
 #include "util.h"
 #include "user_avatar.h"
 #include "external_osk.h"
+#include "gamepad_profile.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -148,6 +149,88 @@ static int list_dlg_selected(App *app)
     }
 }
 
+/* Mirror the taiji-dialog layer's sheet geometry (dialog_overlay.c) so the
+ * sheet can shrink to its actual content on every aspect ratio instead of
+ * keeping a fixed fraction of the screen height with a large blank tail. */
+static int list_dlg_sc(float s, int v)
+{
+    return (int)lround((double)v * (double)s);
+}
+
+static float list_dlg_scale(int sheet_w)
+{
+    const char *env = getenv("TAIJI_DIALOG_SCALE");
+    double sc;
+    if (env && *env) sc = atof(env);
+    else sc = (sheet_w > 200) ? (double)sheet_w / 998.0 : 1.0;
+    if (sc < 0.50) sc = 0.50;
+    return (float)sc;
+}
+
+/* Height of a list / grid / input dialog in physical pixels, matching the
+ * rows produced by dialog_overlay.c.  Returns -1 for dialogs with custom
+ * layouts (confirm, detail/media cards) that should keep their design size. */
+static int utf8_codepoints(const char *s)
+{
+    int n = 0;
+    if (!s) return 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+        if ((*p & 0xC0) != 0x80) n++;
+    return n;
+}
+
+static int list_dlg_content_height(int sheet_w, bool actions)
+{
+    if (g_list_dlg.progress[0] || g_list_dlg.image[0] || g_list_dlg.block[0])
+        return -1;
+    float s = list_dlg_scale(sheet_w);
+    if (g_list_dlg.sel_kind == DLG_SEL_CONFIRM) {
+        /* Confirm layout (dialog_overlay.c g_confirm): title, wrapped body,
+         * then the two bottom buttons. */
+        int sc22 = list_dlg_sc(s, 22);
+        int sc18 = list_dlg_sc(s, 18);
+        int sc10 = list_dlg_sc(s, 10);
+        int sc26 = list_dlg_sc(s, 26);
+        int title_h = list_dlg_sc(s, 52);
+        int sub_h = list_dlg_sc(s, 30);
+        int btn_h = list_dlg_sc(s, 76);
+        if (btn_h < 44) btn_h = 44;
+        int chars = utf8_codepoints(g_list_dlg.body);
+        int cpl = (sheet_w - list_dlg_sc(s, 64)) / (sub_h > 0 ? sub_h : 1);
+        if (cpl < 8) cpl = 8;
+        int lines = chars > 0 ? (chars + cpl - 1) / cpl : 1;
+        int body_h = lines * sub_h;
+        int body_min = sub_h * 2 + 4;
+        if (body_h < body_min) body_h = body_min;
+        return sc22 + title_h + sc18 + sc10 + body_h + btn_h + sc26;
+    }
+    int sc12 = list_dlg_sc(s, 12);
+    int top = sc12 + list_dlg_sc(s, 52) + sc12;
+    if (g_list_dlg.body[0])
+        top += list_dlg_sc(s, 6) + list_dlg_sc(s, 30);
+    if (g_list_dlg.input[0])
+        top += list_dlg_sc(s, 64) + sc12;
+    int bottom = sc12 + (actions ? list_dlg_sc(s, 48) + list_dlg_sc(s, 10) : 0);
+
+    int content = 0;
+    int n = g_list_dlg.n;
+    if (g_list_dlg.grid && n > 0) {
+        int tiny = list_dlg_sc(s, 28);
+        int th = list_dlg_sc(s, 136);
+        if (th < tiny + list_dlg_sc(s, 8)) th = tiny + list_dlg_sc(s, 8);
+        int cell_h = list_dlg_sc(s, 8) + th + list_dlg_sc(s, 4) + tiny +
+                     list_dlg_sc(s, 10);
+        int gapy = list_dlg_sc(s, 8);
+        int rows = (n + 3) / 4;
+        content = rows * cell_h + (rows - 1) * gapy;
+    } else if (n > 0) {
+        int rh = list_dlg_sc(s, 120);
+        int gap = list_dlg_sc(s, 8);
+        content = n * rh + (n - 1) * gap;
+    }
+    return top + content + bottom;
+}
+
 static void list_dlg_send(App *app)
 {
     if (!app || !g_list_dlg.valid) return;
@@ -185,6 +268,13 @@ static void list_dlg_send(App *app)
     if (maxh < 300) maxh = 300;
     if (h < min_h) h = min_h;
     if (h > maxh) h = maxh;
+    {
+        int fit_h = list_dlg_content_height(w, compact_form);
+        if (fit_h > 0 && fit_h < h) {
+            if (fit_h < 120) fit_h = 120;
+            h = fit_h;
+        }
+    }
     /* Input dialogs sit above the on-screen keyboard instead of under it. */
     /* The text/search dialogs always drive the on-screen keyboard: reserve
      * its area even on the first publish, before the OSK reports visible. */
@@ -681,7 +771,8 @@ void ui_build_modal_text(App *app)
     lv_obj_add_event_cb(box, ime_box_clicked, LV_EVENT_CLICKED, app);
     ui_glass_attach(box, 16, false);
     char body[2100], shown[2100];
-    if (app->text_purpose == TEXT_SMB_PASS) {
+    if (app->text_purpose == TEXT_SMB_PASS ||
+        app->text_purpose == TEXT_SSH_PASSWORD) {
         size_t n = strlen(app->input_buf);
         if (n >= sizeof(body) - 1) n = sizeof(body) - 2;
         memset(body, '*', n);
@@ -734,7 +825,8 @@ void ui_build_modal_text(App *app)
     }
     {
         char in[512];
-        if (app->text_purpose == TEXT_SMB_PASS) {
+        if (app->text_purpose == TEXT_SMB_PASS ||
+            app->text_purpose == TEXT_SSH_PASSWORD) {
             size_t n = strlen(app->input_buf);
             if (n > sizeof(in) - 2) n = sizeof(in) - 2;
             memset(in, '*', n);
@@ -754,7 +846,8 @@ void ui_build_modal_text(App *app)
 static void modal_text_sync(App *app)
 {
     char body[2100], shown[2100];
-    if (app->text_purpose == TEXT_SMB_PASS) {
+    if (app->text_purpose == TEXT_SMB_PASS ||
+        app->text_purpose == TEXT_SSH_PASSWORD) {
         size_t n = strlen(app->input_buf);
         if (n >= sizeof(body) - 1) n = sizeof(body) - 2;
         memset(body, '*', n);
@@ -769,7 +862,8 @@ static void modal_text_sync(App *app)
             lv_color_hex(app->input_buf[0] ? PAL.text : PAL.text3), 0);
     }
     char in[2100];
-    if (app->text_purpose == TEXT_SMB_PASS) {
+    if (app->text_purpose == TEXT_SMB_PASS ||
+        app->text_purpose == TEXT_SSH_PASSWORD) {
         size_t n = strlen(app->input_buf);
         if (n >= sizeof(in) - 1) n = sizeof(in) - 2;
         memset(in, '*', n);
@@ -913,6 +1007,9 @@ static void choice_click_cb(lv_event_t *e)
     int value = ctx->index;
     if (app->choice_purpose == CHOICE_THEME) value = ctx->index;
     else if (app->choice_purpose == CHOICE_COLUMNS) value = values[ctx->index];
+    else if (app->choice_purpose == CHOICE_ICON_SIZE ||
+             app->choice_purpose == CHOICE_APP_ICON_SIZE)
+        value = ctx->index + 1;
     else if (app->choice_purpose == CHOICE_SORT) value = ctx->index;
     else if (app->choice_purpose == CHOICE_UI_SCALE) {
         int vals[16];
@@ -952,7 +1049,13 @@ void ui_build_modal_choice(App *app)
     bool grid = false;
     int n = 0;
     app->core_scrolled = false;
-    if (app->choice_purpose == CHOICE_CORE) {
+    int shared_n = app_choice_index_count(app);
+    if (shared_n >= 0) {
+        n = shared_n;
+        if (n > 64) n = 64;
+        for (int i = 0; i < n; i++)
+            opts[i] = app_choice_option_label(app, i);
+    } else if (app->choice_purpose == CHOICE_CORE) {
         n = app->core_item_count;
         if (n > 64) n = 64;
         for (int i = 0; i < n; i++) opts[i] = app->core_items[i].label;
@@ -1045,11 +1148,15 @@ void ui_build_modal_choice(App *app)
                      (double)vals[i] / 100.0, vals[i]);
             opts[i] = labels[i];
         }
-    } else if (app->choice_purpose == CHOICE_ICON_SIZE) {
+    } else if (app->choice_purpose == CHOICE_ICON_SIZE ||
+               app->choice_purpose == CHOICE_APP_ICON_SIZE) {
         n = 3;
         opts[0] = "1x1";
         opts[1] = "2x2";
         opts[2] = "3x3";
+    } else if (app->choice_purpose == CHOICE_GAMEPAD_PROFILE) {
+        n = GPAD_PROFILE_COUNT;
+        for (int i = 0; i < n; i++) opts[i] = gamepad_profile_label(i);
     } else if (app->choice_purpose == CHOICE_APP_SCALE ||
                app->choice_purpose == CHOICE_APP_SCALE_ITEM) {
         static char labels[16][24];
@@ -1086,7 +1193,9 @@ void ui_build_modal_choice(App *app)
                         "A 确认 / B 取消", thumbs, symbols, grid);
 
     int current = -1;
-    if (app->choice_purpose == CHOICE_TIMEZONE) {
+    if (shared_n >= 0) {
+        current = app_choice_current_option(app);
+    } else if (app->choice_purpose == CHOICE_TIMEZONE) {
         current = app_timezone_current_option(app);
     } else if (app->choice_purpose == CHOICE_LANGUAGE) {
         current = app->config.language == 1 ? 1 : 0;
@@ -1130,10 +1239,30 @@ void ui_build_modal_choice(App *app)
                       : NULL;
         if (g && g->icon_size >= 1 && g->icon_size <= 3)
             current = g->icon_size - 1;
+    } else if (app->choice_purpose == CHOICE_APP_ICON_SIZE) {
+        AppEntry *ae = (app->app_edit_index >= 0 &&
+                        app->app_edit_index < app->apps.count)
+                           ? &app->apps.apps[app->app_edit_index] : NULL;
+        if (ae) {
+            if (ae->icon_size >= 1 && ae->icon_size <= 3)
+                current = ae->icon_size - 1;
+            else {
+                int fp = -1;
+                for (int i = 0; i < app->app_filter_count; i++) {
+                    if (app->app_filter[i] == app->app_edit_index) {
+                        fp = i;
+                        break;
+                    }
+                }
+                current = (fp == 0) ? 1 : 0;
+            }
+        }
     } else if (app->choice_purpose == CHOICE_SORT) {
         current = app->sort_mode;
     } else if (app->choice_purpose == CHOICE_FILTER) {
         current = app->filter_mode;
+    } else if (app->choice_purpose == CHOICE_GAMEPAD_PROFILE) {
+        current = gamepad_profile_current_id();
     } else if (app->choice_purpose == CHOICE_UI_SCALE &&
                !app->config.ui_scale_auto) {
         int vals[16];
@@ -2100,19 +2229,6 @@ void ui_build_modal_oobe_date(App *app)
     ui_button_hint(app, hint, sizeof(hint),
                    tr("{A} 应用 / {B} 取消"));
     ui_label_center(panel, hint, FONT_XS, PAL.text3, 0, 310, 640, 20);
-    {
-        const char *dl[5] = {"年", "月", "日", "时", "分"};
-        char dv[5][16];
-        snprintf(dv[0], sizeof(dv[0]), "%04d", app->oobe_date[0]);
-        snprintf(dv[1], sizeof(dv[1]), "%02d", app->oobe_date[1]);
-        snprintf(dv[2], sizeof(dv[2]), "%02d", app->oobe_date[2]);
-        snprintf(dv[3], sizeof(dv[3]), "%02d", app->oobe_date[3]);
-        snprintf(dv[4], sizeof(dv[4]), "%02d", app->oobe_date[4]);
-        dialog_publish_rows(app, DLG_SEL_DATE, tr("设置日期与时间"),
-                            tr("左右选择要修改的部分，上下调整数值；应用后会关闭自动时间同步。"),
-                            dl, (const char *const *)dv, 5, hint,
-                            0.52f, 0.70f);
-    }
 }
 
 void ui_oobe_date_focus_update(App *app)

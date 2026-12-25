@@ -116,6 +116,7 @@ add_executable(taiji
   src/main/lockscreen.c
   src/main/user_avatar.c
   src/main/power_lock_client.c
+  src/main/screen_power.c
   src/main/apps.c
   src/main/tasks.c
   src/files/files_fs.c
@@ -144,6 +145,7 @@ add_executable(taiji
   src/main/fan.c
   src/main/network.c
   src/main/bluetooth.c
+  src/main/gamepad_profile.c
   src/main/audio.c
   src/common/theme.c
   src/common/theme_auto.c
@@ -332,6 +334,7 @@ target_compile_definitions(taiji-control PRIVATE
   TAIJI_VERSION="${TAIJI_VERSION}")
 target_compile_options(taiji-control PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare)
 install(TARGETS taiji-control RUNTIME DESTINATION libexec/taiji)
+
 
 add_executable(taiji-dialog
   src/main/dialog_overlay.c

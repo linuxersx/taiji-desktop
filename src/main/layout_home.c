@@ -735,21 +735,22 @@ static void sw_build(App *app, lv_obj_t *root_unused)
     S.clock = lh_label(root, clock_s, FONT_LG, c.text, 255, rx, sy, clk_w,
                        stat_h, LV_TEXT_ALIGN_RIGHT);
 
-    /* ── Bottom dock + hint strip ─────────────────────────────── */
-    int hint_h = lh_px(62 * U);
+    /* Collect the list early: the dock position and the cover block are
+     * resolved together from measured content sizes. */
+    GameList list;
+    sw_collect(app, &list);
+    int n = sw_display_count(&list);
+    if (S.selected < 0) S.selected = 0;
+    if (S.selected >= n) S.selected = n - 1;
+    if (n <= 0) S.selected = 0;
+    sw_window_follow(n);
+
+    /* ── Bottom hint strip (auto height from measured font metrics) ── */
     int hint_line = lv_font_get_line_height(FONT_SM);
-    if (hint_h < hint_line + lh_px(14 * U))
-        hint_h = hint_line + lh_px(14 * U);
-    int cfg_circle = theme_style()->layout_ui.home_dock_circle;
-    if (cfg_circle < 60) cfg_circle = 126;
-    int cfg_dock_gap = theme_style()->layout_ui.home_dock_gap;
-    if (cfg_dock_gap < 4) cfg_dock_gap = 22;
-    int circle_norm = lh_px((float)cfg_circle * U);
-    int dock_gap = lh_px((float)cfg_dock_gap * U);
-    int dock_pad_y = lh_px(14 * U);
-    int dock_h = circle_norm + dock_pad_y * 2;
+    int hint_pad_y = lh_px(12 * U);
+    if (hint_pad_y < 4) hint_pad_y = 4;
+    int hint_h = hint_line + hint_pad_y * 2;
     int sep_y = H - hint_h;
-    int dock_top = sep_y - dock_h - lh_px(10 * U);
 
     /* No separator line above the hint strip; larger hint typography. */
     lh_box(root, 0, sep_y, W, hint_h, 0, c.bg, LV_OPA_COVER);
@@ -768,6 +769,85 @@ static void sw_build(App *app, lv_obj_t *root_unused)
     lh_label(root, right_hint, FONT_SM, c.muted, 185, pad_x,
              sep_y, W - pad_x * 2, hint_h, LV_TEXT_ALIGN_RIGHT);
 
+    /* ── Dock + cover geometry ──────────────────────────────────── */
+    int cfg_circle = theme_style()->layout_ui.home_dock_circle;
+    if (cfg_circle < 60) cfg_circle = 126;
+    int cfg_dock_gap = theme_style()->layout_ui.home_dock_gap;
+    if (cfg_dock_gap < 4) cfg_dock_gap = 22;
+    int circle_norm = lh_px((float)cfg_circle * U);
+    int dock_gap = lh_px((float)cfg_dock_gap * U);
+    int dock_pad_y = lh_px(14 * U);
+    int dock_h = circle_norm + dock_pad_y * 2;
+    int avail = W - pad_x * 2;
+    const int cover_cols = sw_cfg_cols();
+    bool show_names = theme_style()->layout_ui.home_show_names;
+    int name_h = lv_font_get_line_height(FONT_LG) + lh_px(6 * U);
+    int name_gap = lh_px(10 * U);
+    int title_block = show_names ? name_h + name_gap : 0;
+
+    int page_start = S.view_start;
+    int page_end = page_start + cover_cols;
+    if (page_end > n) page_end = n;
+    int vis_n = page_end - page_start;
+    if (vis_n < 1) vis_n = 1;
+
+    int item_w[SW_MAX_COLS];
+    int item_x[SW_MAX_COLS];
+    int item_h = 0, total_w = 0, icon_sz = 64;
+    int area_top = top_h;
+    int dock_top = sep_y - dock_h - lh_px(24 * U);
+    if (dock_top < area_top + 140) dock_top = area_top + 140;
+    if (dock_top + dock_h > sep_y) dock_top = sep_y - dock_h;
+    int area_h = dock_top - area_top;
+    if (area_h < 140) area_h = 140;
+
+    for (int pass = 0; pass < 3; pass++) {
+        if (n > 0) {
+            int cfg_gap = theme_style()->layout_ui.home_cover_gap;
+            if (cfg_gap < 0) cfg_gap = 12;
+            int cover_gap = lh_px((float)cfg_gap * U);
+            int sz = (W - pad_x * 2 - cover_gap * (cover_cols - 1)) / cover_cols;
+            if (sz > (int)(area_h * 0.86f)) sz = (int)(area_h * 0.86f);
+            if (sz < 64) sz = 64;
+            icon_sz = sz;
+            item_h = icon_sz;
+            total_w = 0;
+            for (int j = 0; j < vis_n; j++) {
+                int i = page_start + j;
+                float ar = sw_is_all_tile(&list, i) ? 1.0f
+                                                     : sw_cover_aspect(list.items[i]);
+                int w = lh_px((float)icon_sz * ar);
+                if (w < lh_px(48 * U)) w = lh_px(48 * U);
+                item_w[j] = w;
+                total_w += w + (j > 0 ? cover_gap : 0);
+            }
+            if (total_w > avail && total_w > 0) {
+                float fit = (float)avail / (float)total_w;
+                item_h = lh_px((float)icon_sz * fit);
+                total_w = 0;
+                for (int j = 0; j < vis_n; j++) {
+                    item_w[j] = lh_px((float)item_w[j] * fit);
+                    total_w += item_w[j] + (j > 0 ? cover_gap : 0);
+                }
+            }
+        }
+        int block_h = item_h + ((n > 0) ? title_block : 0);
+        /* Cover+title block centred between the top bar and the dock; the
+         * dock centred between that block and the bottom hint strip. */
+        int nd = (top_h + block_h + 2 * sep_y - 2 * dock_h) / 3;
+        if (nd < top_h + 140) nd = top_h + 140;
+        if (nd + dock_h > sep_y) nd = sep_y - dock_h;
+        if (nd < top_h) nd = top_h;
+        dock_top = nd;
+        area_top = top_h;
+        area_h = dock_top - area_top;
+        if (area_h < 140) area_h = 140;
+    }
+    int radius = lh_px(30 * U);
+    if (radius > icon_sz / 6) radius = icon_sz / 6;
+    if (radius < 8) radius = 8;
+
+    /* Draw the rounded dock panel + circles. */
     int total_dock_w = DOCK_COUNT * circle_norm +
                        (DOCK_COUNT - 1) * dock_gap;
     int side_pad = lh_px(30 * U);
@@ -783,9 +863,9 @@ static void sw_build(App *app, lv_obj_t *root_unused)
      * row is centred both horizontally and vertically inside it. */
     if (theme_style()->layout_ui.home_dock_panel) {
         /* Semicircular pill ends on the dock panel. */
-        int radius = dock_h / 2;
+        int dock_r = dock_h / 2;
         lv_obj_t *dock_bar = lh_box(root, panel_x, dock_top, panel_w,
-                                    dock_h, radius, PAL.surface,
+                                    dock_h, dock_r, PAL.surface,
                                     LV_OPA_COVER);
         lv_obj_set_style_border_width(dock_bar, 1, 0);
         lv_obj_set_style_border_color(dock_bar, lv_color_hex(c.line), 0);
@@ -823,83 +903,39 @@ static void sw_build(App *app, lv_obj_t *root_unused)
     }
 
     /* ── Game carousel ────────────────────────────────────────── */
-    GameList list;
-    sw_collect(app, &list);
-    int n = sw_display_count(&list);
-    if (S.selected < 0) S.selected = 0;
-    if (S.selected >= n) S.selected = n - 1;
-    if (n <= 0) S.selected = 0;
-    sw_window_follow(n);
-
-    int area_top = top_h;
-    int area_bottom = dock_top;
-    int area_h = area_bottom - area_top;
-    if (area_h < 140) area_h = 140;
-    /* Match the Switch HOME layout: four square covers per page, left-aligned
-     * and a little larger, instead of a three-item centred carousel. */
-    const int cover_cols = sw_cfg_cols();
-    int cfg_gap = theme_style()->layout_ui.home_cover_gap;
-    if (cfg_gap < 0) cfg_gap = 12;
-    int cover_gap = lh_px((float)cfg_gap * U);
-    int icon_sz = (W - pad_x * 2 - cover_gap * (cover_cols - 1)) / cover_cols;
-    if (icon_sz > (int)(area_h * 0.86f)) icon_sz = (int)(area_h * 0.86f);
-    if (icon_sz < 64) icon_sz = 64;
-    int cy = area_top + area_h / 2;
-    int radius = lh_px(30 * U);
-    if (radius > icon_sz / 6) radius = icon_sz / 6;
-    if (radius < 8) radius = 8;
-
     if (n <= 0) {
         lh_label(root, "还没有游戏", FONT_XL, c.muted, 255, 0, area_top,
                  W, area_h, LV_TEXT_ALIGN_CENTER);
     } else {
-        int page_start = S.view_start;
-        int page_end = page_start + cover_cols;
-        if (page_end > n) page_end = n;
-        int vis_n = page_end - page_start;
-        if (vis_n < 1) vis_n = 1;
-        int item_w[SW_MAX_COLS];
-        int item_x[SW_MAX_COLS];
-        int item_h = icon_sz;
-        int avail = W - pad_x * 2;
-        int total_w = 0;
-        for (int j = 0; j < vis_n; j++) {
-            int i = page_start + j;
-            float ar = sw_is_all_tile(&list, i) ? 1.0f
-                                                 : sw_cover_aspect(list.items[i]);
-            int w = lh_px((float)icon_sz * ar);
-            if (w < lh_px(48 * U)) w = lh_px(48 * U);
-            item_w[j] = w;
-            total_w += w + (j > 0 ? cover_gap : 0);
-        }
-        if (total_w > avail && total_w > 0) {
-            float fit = (float)avail / (float)total_w;
-            item_h = lh_px((float)icon_sz * fit);
-            total_w = 0;
-            for (int j = 0; j < vis_n; j++) {
-                item_w[j] = lh_px((float)item_w[j] * fit);
-                total_w += item_w[j] + (j > 0 ? cover_gap : 0);
-            }
-        }
+        int cfg_gap = theme_style()->layout_ui.home_cover_gap;
+        if (cfg_gap < 0) cfg_gap = 12;
+        int cover_gap = lh_px((float)cfg_gap * U);
         /* Four visible covers spread evenly across the row: when some covers
          * are narrower (portrait aspect), grow the gaps instead of leaving
          * them huddled on the left. */
+        int sum_w = 0;
+        for (int j = 0; j < vis_n; j++) sum_w += item_w[j];
         int gap_use = cover_gap;
-        if (vis_n == cover_cols) {
-            int sum_w = 0;
-            for (int j = 0; j < vis_n; j++) sum_w += item_w[j];
+        if (vis_n == cover_cols && vis_n > 1) {
             int spare = avail - sum_w;
             if (spare > 0) {
                 int g = spare / (vis_n - 1);
                 if (g > gap_use) gap_use = g;
             }
         }
-        int xcur = pad_x;
+        int row_w_actual = sum_w + gap_use * (vis_n - 1);
+        int row_x = (W - row_w_actual) / 2;
+        if (row_x < pad_x) row_x = pad_x;
+        int xcur = row_x;
         for (int j = 0; j < vis_n; j++) {
             item_x[j] = xcur;
             xcur += item_w[j] + gap_use;
         }
-        int y0 = cy - item_h / 2;
+        int block_h = item_h + title_block;
+        int block_top = (area_top + dock_top) / 2 - block_h / 2;
+        if (block_top < top_h + lh_px(4 * U))
+            block_top = top_h + lh_px(4 * U);
+        int y0 = block_top + title_block;
         /* Draw the selected cover last so its ring/shadow stays on top. */
         for (int pass = 0; pass < 2; pass++) {
             for (int j = 0; j < vis_n; j++) {
@@ -943,8 +979,7 @@ static void sw_build(App *app, lv_obj_t *root_unused)
         int sel_j = S.selected - page_start;
         if (sel_game && theme_style()->layout_ui.home_show_names &&
             sel_j >= 0 && sel_j < vis_n) {
-            int name_h = lv_font_get_line_height(FONT_LG) + lh_px(6 * U);
-            int name_y = y0 - name_h - lh_px(10 * U);
+            int name_y = y0 - name_h - name_gap;
             if (name_y < top_h + lh_px(4 * U)) name_y = top_h + lh_px(4 * U);
             lh_title_with_lock(root, sel_game, lh_game_name(sel_game),
                                FONT_LG, c.text, 255,
@@ -1479,22 +1514,27 @@ static GameList *ii_collect_cached(App *app)
     char key[160];
     bool fav = app->screen == SCREEN_FAVORITES;
     if (fav)
-        snprintf(key, sizeof(key), "fav");
+        snprintf(key, sizeof(key), "fav/s%d/f%d", app->sort_mode,
+                 app->filter_mode);
     else if (I.mode == II_MODE_PLATFORM && I.platform_id[0])
-        snprintf(key, sizeof(key), "p:%s", I.platform_id);
+        snprintf(key, sizeof(key), "p:%s/s%d/f%d", I.platform_id,
+                 app->sort_mode, app->filter_mode);
     else
-        snprintf(key, sizeof(key), "all");
+        snprintf(key, sizeof(key), "all/s%d/f%d", app->sort_mode,
+                 app->filter_mode);
     if (!g_ii_collect_valid || strcmp(key, g_ii_collect_key) != 0) {
         game_list_free(&g_ii_collect_cache);
+        SortMode sort = (SortMode)app->sort_mode;
+        FilterMode filter = (FilterMode)app->filter_mode;
         if (fav)
             g_ii_collect_cache = library_query(&app->library, "favorites",
-                                               SORT_RECENT, FILTER_ALL, NULL);
+                                               sort, filter, NULL);
         else if (I.mode == II_MODE_PLATFORM && I.platform_id[0])
             g_ii_collect_cache = library_query(&app->library, I.platform_id,
-                                               SORT_RECENT, FILTER_ALL, NULL);
+                                               sort, filter, NULL);
         else
             g_ii_collect_cache = library_query(&app->library, "all",
-                                               SORT_RECENT, FILTER_ALL, NULL);
+                                               sort, filter, NULL);
         game_list_fixed_first(&g_ii_collect_cache);
         snprintf(g_ii_collect_key, sizeof(g_ii_collect_key), "%s", key);
         g_ii_collect_valid = true;
@@ -1516,16 +1556,12 @@ static void ii_collect(App *app, GameList *out)
     out->count = n;
 }
 
-static Game *ii_recent_game(const GameList *list)
+/* The 2x2 feature tile follows the first item of the current sorted /
+ * filtered collection, so Start-menu sorting controls the whole grid order. */
+static Game *ii_grid_hero(const GameList *list)
 {
-    Game *best = NULL;
-    if (!list) return NULL;
-    for (int i = 0; i < list->count; i++) {
-        Game *g = list->items[i];
-        if (!g || g->last_played <= 0) continue;
-        if (!best || g->last_played > best->last_played) best = g;
-    }
-    return best;
+    if (!list || list->count <= 0) return NULL;
+    return list->items[0];
 }
 
 static Game *ii_item_game(const GameList *list, Game *hero, int idx)
@@ -2039,6 +2075,54 @@ static void ii_grid_init(IiGrid *g, const GameList *list, Game *hero,
     ii_grid_init_slow(g, list, hero, selected, cols, rows);
 }
 
+/* Item to focus in the adjacent page when flipping horizontally from
+ * `selected`.  Keeps the focus on the same row number instead of jumping to
+ * the destination page's first item or its last-row/last-column item; on the
+ * next page enter at the left edge of that row, on the previous page enter
+ * at its right edge.  Falls back to the page-level edges when the page cache
+ * is unavailable (e.g. allocation failure). */
+static int ii_grid_edge_target(const IiGrid *g, int selected, int dir)
+{
+    if (!g || g->cols < 1 || g->rows < 1 || dir == 0) return selected;
+    int fallback = dir > 0 ? g->next_item : g->prev_item;
+    if (!g_grid_cache.valid || !g_grid_cache.pages || g->page < 0 ||
+        g_grid_cache.page_count <= 0)
+        return fallback;
+    int cur_local = -1;
+    for (int i = 0; i < g->count; i++) {
+        if (g->item_idx[i] == selected) { cur_local = i; break; }
+    }
+    if (cur_local < 0) return fallback;
+    int target_page = g->page + dir;
+    if (target_page < 0 || target_page >= g_grid_cache.page_count)
+        return fallback;
+    const IiGrid *tp = &g_grid_cache.pages[target_page];
+    int cur_r = g->item_r[cur_local];
+    int best = -1, best_row = 9999, best_edge = 9999, best_c = 9999;
+    for (int i = 0; i < tp->count; i++) {
+        int r0 = tp->item_r[i];
+        int r1 = r0 + (tp->item_sr[i] > 0 ? tp->item_sr[i] : 1) - 1;
+        int rdiff;
+        if (cur_r >= r0 && cur_r <= r1) rdiff = 0;
+        else if (r1 < cur_r) rdiff = cur_r - r1;
+        else rdiff = r0 - cur_r;
+        int c0 = tp->item_c[i];
+        int c1 = c0 + (tp->item_sc[i] > 0 ? tp->item_sc[i] : 1) - 1;
+        int edge = dir > 0 ? c0 : -c1;
+        if (best < 0 || rdiff < best_row ||
+            (rdiff == best_row && edge < best_edge) ||
+            (rdiff == best_row && edge == best_edge && c0 < best_c)) {
+            best = i;
+            best_row = rdiff;
+            best_edge = edge;
+            best_c = c0;
+        }
+    }
+    if (best < 0) return fallback;
+    int idx = tp->item_idx[best];
+    return idx >= 0 ? idx : fallback;
+}
+
 static int ii_grid_move(const IiGrid *g, InputAction action, bool *to_dock)
 {
     if (to_dock) *to_dock = false;
@@ -2078,13 +2162,10 @@ static int ii_grid_move(const IiGrid *g, InputAction action, bool *to_dock)
             }
         }
         if (best < 0) {
-            /* No horizontal neighbour in the same row band: scroll to the
-             * previous/next page instead of wrapping to another row. */
-            if (left) {
-                if (g->prev_item >= 0) return g->prev_item;
-            } else if (g->next_item >= 0) {
-                return g->next_item;
-            }
+            /* No horizontal neighbour in the same row band: flip to the
+             * adjacent page, keeping the current row number. */
+            int tgt = ii_grid_edge_target(g, g->sel, left ? -1 : 1);
+            if (tgt >= 0) return tgt;
             return g->sel;
         }
         return g->item_idx[best];
@@ -2362,7 +2443,7 @@ static void ii_tile_clicked(lv_event_t *e)
     int idx = (int)(intptr_t)lv_obj_get_user_data((lv_obj_t *)lv_event_get_target(e));
     GameList list;
     ii_collect(app, &list);
-    Game *hero = ii_recent_game(&list);
+    Game *hero = ii_grid_hero(&list);
     if (!hero && list.count > 0) hero = list.items[0];
     Game *g = ii_item_game(&list, hero, idx);
     if (!g) { game_list_free(&list); return; }
@@ -2829,7 +2910,7 @@ static bool ii_prepare_page_struct(App *app, IiSidePage *s, int target)
     if (s->ready && s->target == target) return true;
     GameList list;
     ii_collect(app, &list);
-    Game *hero = ii_recent_game(&list);
+    Game *hero = ii_grid_hero(&list);
     if (!hero && list.count > 0) hero = list.items[0];
     IiGrid pg;
     ii_grid_init(&pg, &list, hero, target, I.cols, I.rows);
@@ -2925,7 +3006,7 @@ static bool ii_layout_build(App *app, int target, IiPageLayout *out)
     if (!g_grid_cache.valid || g_grid_cache.list_count != list->count ||
         g_grid_cache.cols != I.cols || g_grid_cache.rows != I.rows ||
         g_grid_cache.hero == NULL) {
-        hero = ii_recent_game(list);
+        hero = ii_grid_hero(list);
         if (!hero && list->count > 0) hero = list->items[0];
     } else {
         hero = g_grid_cache.hero;
@@ -3388,10 +3469,19 @@ static void ii_publish_pages(App *app)
     I.pages_dirty = false;
 }
 
+static bool ii_toast_visible(const App *app)
+{
+    return ui_toast_active(app);
+}
+
 static void ii_gpu_prep_bg(App *app)
 {
     if (I.snap_bg_ok) return;
     if (!app || !I.grid_clip || !lv_obj_is_valid(I.grid_clip)) return;
+    /* Never bake a transient toast into the GPU grid panel background: the
+     * presenter composites that snapshot over the LVGL page, so toast pixels
+     * captured here would outlive the toast widget and linger in the grid. */
+    if (ii_toast_visible(app)) return;
     if (I.grid_layer && lv_obj_is_valid(I.grid_layer))
         lv_obj_add_flag(I.grid_layer, LV_OBJ_FLAG_HIDDEN);
     for (int si = 0; si < II_CACHE_SLOTS; si++) {
@@ -3442,15 +3532,15 @@ static void ii_ensure_lv_current_page(App *app)
         return;
     GameList list;
     ii_collect(app, &list);
-    Game *hero = ii_recent_game(&list);
+    Game *hero = ii_grid_hero(&list);
     if (!hero && list.count > 0) hero = list.items[0];
     IiSkin k;
     ii_skin(&k, app);
     bool inv = ii_inval_suppress();
     lv_obj_clean(I.grid_layer);
     ii_inval_restore(inv);
-    I.grid_prev_item = I.cur_layout.prev_item;
-    I.grid_next_item = I.cur_layout.next_item;
+    I.grid_prev_item = ii_grid_edge_target(&I.cur_layout.grid, I.selected, -1);
+    I.grid_next_item = ii_grid_edge_target(&I.cur_layout.grid, I.selected, 1);
     ii_render_grid_tiles(app, I.grid_layer, &list, hero, &I.cur_layout.grid,
                          &k, I.tile_U, true, true, I.tile_objs, I.tile_items,
                          I.tile_games, &I.tile_count);
@@ -3480,6 +3570,9 @@ static bool ii_grid_override_enable(App *app, bool force)
         app->ui_suspended) return false;
     if (lock_screen_ui_visible(app)) return false;
     if (app->modal != MODAL_NONE || app->ui.modal != NULL) return false;
+    /* The GPU grid overlay is composited above the LVGL surface and would
+     * clip a visible toast.  Keep the LVGL grid on screen until it expires. */
+    if (ii_toast_visible(app)) return false;
     if (!I.snap_bg_ok || !I.cur_layout.valid) return false;
     if (!I.grid_clip || !lv_obj_is_valid(I.grid_clip) ||
         !I.grid_layer || !lv_obj_is_valid(I.grid_layer))
@@ -3525,9 +3618,26 @@ static void ii_gpu_restore_current(App *app)
     }
 }
 
+/* Point an adjacent page layout at the row-preserving target item for the
+ * current flip (the page itself was prebuilt with the page-level edge). */
+static void ii_layout_patch_target(int dir, int want)
+{
+    if (dir != 1 && dir != -1) return;
+    IiPageLayout *l = ii_layout_by_off(dir);
+    if (!l || !l->valid || want < 0) return;
+    for (int i = 0; i < l->count; i++) {
+        if (l->tiles[i].item_idx == want) {
+            l->target = want;
+            l->grid.sel = want;
+            return;
+        }
+    }
+}
+
 static bool ii_gpu_start_drag(App *app, int dir)
 {
     if (!app || !present_page_slide_supported() || dir == 0) return false;
+    if (ii_toast_visible(app)) return false;
     if (!I.grid_layer || !lv_obj_is_valid(I.grid_layer) ||
         !I.grid_clip || !lv_obj_is_valid(I.grid_clip) ||
         I.grid_panel_w <= 0 || I.grid_panel_h <= 0)
@@ -3541,6 +3651,7 @@ static bool ii_gpu_start_drag(App *app, int dir)
         return false;
     if (dir < 0 && I.grid_prev_item >= 0 && !ii_layout_ensure(app, -1))
         return false;
+    ii_layout_patch_target(dir, dir > 0 ? I.grid_next_item : I.grid_prev_item);
     if (!I.grid_override) {
         ii_publish_pages(app);
         ii_grid_override_enable(app, true);
@@ -3609,8 +3720,9 @@ static bool ii_commit_page_inplace(App *app, int dir)
     }
     I.cur_layout = new_cur;
     I.selected = I.cur_layout.target;
-    I.grid_prev_item = I.cur_layout.prev_item;
-    I.grid_next_item = I.cur_layout.next_item;
+    I.cur_layout.grid.sel = I.selected;
+    I.grid_prev_item = ii_grid_edge_target(&I.cur_layout.grid, I.selected, -1);
+    I.grid_next_item = ii_grid_edge_target(&I.cur_layout.grid, I.selected, 1);
     if (I.cur_layout.grid.pages > 0) I.page_total = I.cur_layout.grid.pages;
     I.page_index = I.cur_layout.page;
     if (I.page_total > 0) {
@@ -3630,7 +3742,7 @@ static bool ii_commit_page_inplace(App *app, int dir)
     if (!ng) {
         GameList list;
         ii_collect(app, &list);
-        Game *hero = ii_recent_game(&list);
+        Game *hero = ii_grid_hero(&list);
         if (!hero && list.count > 0) hero = list.items[0];
         ng = ii_item_game(&list, hero, I.selected);
         game_list_free(&list);
@@ -3725,6 +3837,15 @@ static void ii_slide_cache_tick(App *app)
     bool animating = I.drag_animating || I.gpu_drag;
     bool moving = touch || animating;
     bool ui_anim = present_focus_animating();
+    bool toast_live = ii_toast_visible(app);
+    if (toast_live && I.grid_override) {
+        if (I.drag_animating) lv_anim_delete(&I, ii_drag_anim_exec);
+        I.drag_animating = false;
+        I.gpu_drag = false;
+        I.drag_tracking = false;
+        I.drag_locked = false;
+        ii_grid_override_disable(app);
+    }
     /* Cover decoding runs on a low-priority worker so the next pages' cover
      * fallbacks are ready even through a burst of rapid page flips.  Full
      * LVGL tile snapshots stay idle-only to protect the 120 Hz slide. */
@@ -3741,7 +3862,7 @@ static void ii_slide_cache_tick(App *app)
         if (I.pages_dirty) ii_publish_pages(app);
         return;
     }
-    if (!I.snap_bg_ok && !touch) ii_gpu_prep_bg(app);
+    if (!I.snap_bg_ok && !touch && !toast_live) ii_gpu_prep_bg(app);
     /* Layout lookups are cheap with the page cache; one per frame keeps the
      * upcoming page layouts (and their cover prefetch queue) warm even while
      * the user is flinging through pages. */
@@ -3754,7 +3875,7 @@ static void ii_slide_cache_tick(App *app)
         ii_tile_prep_tick(app, 1, 1800ull);
         if (I.pages_dirty) ii_publish_pages(app);
     }
-    if (!moving && !I.grid_override && I.snap_bg_ok &&
+    if (!moving && !toast_live && !I.grid_override && I.snap_bg_ok &&
         I.cur_layout.valid && ii_tiles_page_ready(&I.cur_layout)) {
         ii_grid_override_enable(app, false);
     }
@@ -3782,6 +3903,9 @@ static void ii_handle_grid_tap(App *app, int px, int py)
         }
         I.zone = II_ZONE_GRID;
         I.selected = idx;
+        I.cur_layout.grid.sel = idx;
+        I.grid_prev_item = ii_grid_edge_target(&I.cur_layout.grid, idx, -1);
+        I.grid_next_item = ii_grid_edge_target(&I.cur_layout.grid, idx, 1);
         IiSkin k;
         ii_skin(&k, app);
         ii_set_title_content(app, &k, g, false);
@@ -3985,7 +4109,7 @@ static void ii_drag_update(App *app)
                 lv_anim_init(&a);
                 lv_anim_set_var(&a, &I);
                 lv_anim_set_values(&a, off, final_x);
-                lv_anim_set_duration(&a, 220);
+                lv_anim_set_duration(&a, theme_anim_ms(220));
                 lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
                 lv_anim_set_exec_cb(&a, ii_drag_anim_exec);
                 lv_anim_start(&a);
@@ -4127,7 +4251,7 @@ static bool ii_gpu_page_flip(App *app, int dir)
     lv_anim_init(&a);
     lv_anim_set_var(&a, &I);
     lv_anim_set_values(&a, 0, final_x);
-    lv_anim_set_duration(&a, 200);
+    lv_anim_set_duration(&a, theme_anim_ms(200));
     lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
     lv_anim_set_exec_cb(&a, ii_drag_anim_exec);
     lv_anim_start(&a);
@@ -4159,6 +4283,9 @@ static IiHomePick H_pick[II_HOME_TILES];
 static int H_pick_count;
 static int H_selected;
 static lv_obj_t *H_tiles[II_HOME_TILES];
+static lv_obj_t *H_cursor_obj;
+static int H_cursor_c = -1, H_cursor_r = -1;
+static int H_cell_x, H_cell_y, H_cell_w, H_cell_gap, H_cell_rad;
 static float H_U = 1.0f;
 static uint32_t H_rng_state;
 static bool H_initialized;
@@ -4227,7 +4354,8 @@ static void ii_home_fill_pick(IiHomePick *dest, const App *app,
     }
 }
 
-static bool ii_home_rect_free(const bool occ[24], int cols, int rows,
+static bool ii_home_rect_free(const bool occ[II_MAX_COLS * II_MAX_ROWS],
+                              int cols, int rows,
                               int c, int r, int span)
 {
     if (c < 0 || r < 0 || span < 1 || c + span > cols || r + span > rows)
@@ -4238,7 +4366,8 @@ static bool ii_home_rect_free(const bool occ[24], int cols, int rows,
     return true;
 }
 
-static void ii_home_rect_mark(bool occ[24], int cols, int rows,
+static void ii_home_rect_mark(bool occ[II_MAX_COLS * II_MAX_ROWS],
+                              int cols, int rows,
                               int c, int r, int span, bool on)
 {
     for (int rr = r; rr < r + span; rr++)
@@ -4285,18 +4414,21 @@ static void ii_home_ensure_positions(int count, int cols, int rows)
 {
     if (cols < 1) cols = 1;
     if (rows < 1) rows = 1;
-    if (cols * rows > 24) return;
+    if (cols > II_MAX_COLS) cols = II_MAX_COLS;
+    if (rows > II_MAX_ROWS) rows = II_MAX_ROWS;
     H_grid_cols = cols;
     H_grid_rows = rows;
     if (count > II_HOME_TILES) count = II_HOME_TILES;
-    bool occ[24];
+    bool occ[II_MAX_COLS * II_MAX_ROWS];
     memset(occ, 0, sizeof(occ));
+    bool changed = false;
     for (int i = 0; i < count; i++) {
         int span = (i == 0 && cols >= 2 && rows >= 2) ? 2 : 1;
         if (H_pick[i].span != span) {
             H_pick[i].span = span;
             H_pick[i].col = -1;
             H_pick[i].row = -1;
+            changed = true;
         }
     }
     for (int i = 0; i < count; i++) {
@@ -4314,7 +4446,10 @@ static void ii_home_ensure_positions(int count, int cols, int rows)
             for (int cc = 0; cc + span <= cols; cc++) {
                 if (!ii_home_rect_free(occ, cols, rows, cc, rr, span))
                     continue;
-                int sc = abs(cc - pc) + abs(rr - pr);
+                /* Strongly prefer keeping the requested row so adapting a
+                 * saved layout to fewer columns keeps the small tiles
+                 * together on their row instead of scattering one above. */
+                int sc = abs(cc - pc) + abs(rr - pr) * 4;
                 if (sc < bestscore) {
                     bestscore = sc;
                     bestc = cc;
@@ -4332,21 +4467,25 @@ static void ii_home_ensure_positions(int count, int cols, int rows)
                     }
         }
         if (bestc < 0) { bestc = 0; bestr = 0; }
+        if (H_pick[i].col != bestc || H_pick[i].row != bestr)
+            changed = true;
         H_pick[i].col = bestc;
         H_pick[i].row = bestr;
         ii_home_rect_mark(occ, cols, rows, bestc, bestr, span, true);
     }
+    if (changed) H_layout_dirty = true;
 }
 
 static void ii_home_resolve_collisions(int moved, int cols, int rows)
 {
     if (cols < 1) cols = 1;
     if (rows < 1) rows = 1;
-    if (cols * rows > 24) return;
+    if (cols > II_MAX_COLS) cols = II_MAX_COLS;
+    if (rows > II_MAX_ROWS) rows = II_MAX_ROWS;
     int count = H_pick_count;
     if (count > II_HOME_TILES) count = II_HOME_TILES;
     if (moved < 0 || moved >= count) return;
-    bool occ[24];
+    bool occ[II_MAX_COLS * II_MAX_ROWS];
     memset(occ, 0, sizeof(occ));
     int mspan = H_pick[moved].span < 1 ? 1 : H_pick[moved].span;
     int mc = H_pick[moved].col, mr = H_pick[moved].row;
@@ -4555,9 +4694,8 @@ static void ii_home_sync_apps(App *app)
         i++;
     }
     if (changed) {
-        if (H_selected >= H_pick_count)
-            H_selected = H_pick_count > 0 ? H_pick_count - 1 : 0;
-        if (H_selected < 0) H_selected = 0;
+        if (H_pick_count <= 0) H_selected = 0;
+        else if (H_selected >= H_pick_count) H_selected = H_pick_count - 1;
         H_layout_dirty = true;
     }
 }
@@ -4676,6 +4814,30 @@ static const char *ii_home_first_glyph(const char *s, char *buf, size_t n)
 
 static void ii_home_update_title(App *app, bool dock_focus);
 
+static int ii_home_tile_at(int c, int r)
+{
+    if (c < 0 || r < 0 || c >= H_grid_cols || r >= H_grid_rows) return -1;
+    for (int i = 0; i < H_pick_count && i < II_HOME_TILES; i++) {
+        if (!H_pick[i].valid) continue;
+        int span = H_pick[i].span < 1 ? 1 : H_pick[i].span;
+        if (c >= H_pick[i].col && c < H_pick[i].col + span &&
+            r >= H_pick[i].row && r < H_pick[i].row + span)
+            return i;
+    }
+    return -1;
+}
+
+static void ii_home_cursor_sync_widget(void)
+{
+    if (!H_cursor_obj || !lv_obj_is_valid(H_cursor_obj)) return;
+    if (H_cursor_c < 0 || H_cursor_r < 0) return;
+    int x = H_cell_x + H_cursor_c * (H_cell_w + H_cell_gap);
+    int y = H_cell_y + H_cursor_r * (H_cell_w + H_cell_gap);
+    lv_obj_set_pos(H_cursor_obj, x, y);
+    lv_obj_set_size(H_cursor_obj, H_cell_w, H_cell_w);
+    lv_obj_set_style_radius(H_cursor_obj, H_cell_rad, 0);
+}
+
 static void ii_home_apply_focus(App *app)
 {
     if (!app) return;
@@ -4689,15 +4851,23 @@ static void ii_home_apply_focus(App *app)
                                       i == H_selected, &k, H_U);
     }
     if (H_selected >= 0 && H_selected < H_pick_count &&
-        H_tiles[H_selected] && lv_obj_is_valid(H_tiles[H_selected]))
+        H_tiles[H_selected] && lv_obj_is_valid(H_tiles[H_selected])) {
         ui_report_focus_widget(H_tiles[H_selected]);
+    } else if (H_cursor_obj && lv_obj_is_valid(H_cursor_obj) &&
+               H_cursor_c >= 0 && H_cursor_r >= 0) {
+        ii_home_cursor_sync_widget();
+        ui_report_focus_widget(H_cursor_obj);
+    }
     ii_home_update_title(app, false);
 }
 
 static void ii_home_set_selected(App *app, int slot)
 {
     if (!app || slot < 0 || slot >= H_pick_count) return;
-    if (H_selected == slot) return;
+    if (H_cursor_c != H_pick[slot].col || H_cursor_r != H_pick[slot].row) {
+        H_cursor_c = H_pick[slot].col;
+        H_cursor_r = H_pick[slot].row;
+    }
     H_selected = slot;
     I.zone = II_ZONE_GRID;
     ii_home_apply_focus(app);
@@ -4782,7 +4952,7 @@ static void ii_home_animate_pos(lv_obj_t *o, int oldx, int oldy,
         lv_anim_set_var(&a, o);
         lv_anim_set_exec_cb(&a, ii_home_pos_x_exec);
         lv_anim_set_values(&a, dx, 0);
-        lv_anim_set_duration(&a, duration_ms);
+        lv_anim_set_duration(&a, theme_anim_ms(duration_ms));
         lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
         lv_anim_start(&a);
     }
@@ -4791,7 +4961,7 @@ static void ii_home_animate_pos(lv_obj_t *o, int oldx, int oldy,
         lv_anim_set_var(&a, o);
         lv_anim_set_exec_cb(&a, ii_home_pos_y_exec);
         lv_anim_set_values(&a, dy, 0);
-        lv_anim_set_duration(&a, duration_ms);
+        lv_anim_set_duration(&a, theme_anim_ms(duration_ms));
         lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
         lv_anim_start(&a);
     }
@@ -5325,49 +5495,65 @@ static bool ii_home_input(App *app, InputAction action)
     }
     if (action == IN_LEFT || action == IN_RIGHT ||
         action == IN_UP || action == IN_DOWN) {
-        int dirx = 0, diry = 0;
-        if (action == IN_LEFT) dirx = -1;
-        else if (action == IN_RIGHT) dirx = 1;
-        else if (action == IN_UP) diry = -1;
-        else diry = 1;
-        int best = -1;
-        double best_score = 1e18;
-        if (H_selected >= 0 && H_selected < H_pick_count) {
-            int cs = H_pick[H_selected].span < 1 ? 1 : H_pick[H_selected].span;
-            double cx = (double)H_pick[H_selected].col + (cs - 1) * 0.5;
-            double cy = (double)H_pick[H_selected].row + (cs - 1) * 0.5;
-            for (int i = 0; i < H_pick_count && i < II_HOME_TILES; i++) {
-                if (i == H_selected || !H_pick[i].valid) continue;
-                int is = H_pick[i].span < 1 ? 1 : H_pick[i].span;
-                double ix = (double)H_pick[i].col + (is - 1) * 0.5;
-                double iy = (double)H_pick[i].row + (is - 1) * 0.5;
-                double ddx = ix - cx, ddy = iy - cy;
-                if (dirx && ddx * dirx <= 0.01) continue;
-                if (diry && ddy * diry <= 0.01) continue;
-                double primary = dirx ? fabs(ddx) : fabs(ddy);
-                double secondary = dirx ? fabs(ddy) : fabs(ddx);
-                double score = primary + secondary * 2.0;
-                if (score < best_score) {
-                    best_score = score;
-                    best = i;
+        int cols = H_grid_cols > 0 ? H_grid_cols : 8;
+        int rows = H_grid_rows > 0 ? H_grid_rows : 3;
+        if (H_cursor_c < 0 || H_cursor_c >= cols ||
+            H_cursor_r < 0 || H_cursor_r >= rows) {
+            H_cursor_c = 0;
+            H_cursor_r = 0;
+            if (H_selected >= 0 && H_selected < H_pick_count) {
+                H_cursor_c = H_pick[H_selected].col;
+                H_cursor_r = H_pick[H_selected].row;
+            }
+        }
+        int c = H_cursor_c, r = H_cursor_r;
+        int slot = ii_home_tile_at(c, r);
+        int nc = c, nr = r;
+        if (action == IN_LEFT || action == IN_RIGHT) {
+            if (slot >= 0) {
+                int span = H_pick[slot].span < 1 ? 1 : H_pick[slot].span;
+                nc = action == IN_RIGHT ? H_pick[slot].col + span
+                                        : H_pick[slot].col - 1;
+            } else {
+                nc = c + (action == IN_RIGHT ? 1 : -1);
+            }
+        } else {
+            if (slot >= 0) {
+                int span = H_pick[slot].span < 1 ? 1 : H_pick[slot].span;
+                nr = action == IN_DOWN ? H_pick[slot].row + span
+                                       : H_pick[slot].row - 1;
+            } else {
+                nr = r + (action == IN_DOWN ? 1 : -1);
+            }
+        }
+        if (nc < 0) nc = 0;
+        if (nc >= cols) nc = cols - 1;
+        if (nr < 0) nr = 0;
+        if (nr >= rows) {
+            if (action == IN_DOWN) {
+                I.zone = II_ZONE_DOCK;
+                audio_play(SND_NAV);
+                if (I.dock_index >= 0 && I.dock_index < II_DOCK_COUNT &&
+                    I.dock_objs[I.dock_index] &&
+                    lv_obj_is_valid(I.dock_objs[I.dock_index])) {
+                    ui_report_focus_widget(I.dock_objs[I.dock_index]);
+                    ii_home_update_title(app, true);
                 }
             }
-        }
-        if (best >= 0) {
-            audio_play(SND_NAV);
-            ii_home_set_selected(app, best);
             return true;
         }
-        if (action == IN_DOWN) {
-            I.zone = II_ZONE_DOCK;
-            audio_play(SND_NAV);
-            if (I.dock_index >= 0 && I.dock_index < II_DOCK_COUNT &&
-                I.dock_objs[I.dock_index] &&
-                lv_obj_is_valid(I.dock_objs[I.dock_index])) {
-                ui_report_focus_widget(I.dock_objs[I.dock_index]);
-                ii_home_update_title(app, true);
-            }
+        if (nc == c && nr == r) return true;
+        int landed = ii_home_tile_at(nc, nr);
+        if (landed >= 0) {
+            nc = H_pick[landed].col;
+            nr = H_pick[landed].row;
         }
+        H_cursor_c = nc;
+        H_cursor_r = nr;
+        H_selected = landed;
+        I.zone = II_ZONE_GRID;
+        audio_play(SND_NAV);
+        ii_home_apply_focus(app);
         return true;
     }
     if (action == IN_CONFIRM || action == IN_A) {
@@ -5417,6 +5603,160 @@ static bool ii_home_input(App *app, InputAction action)
     return true;
 }
 
+/* Shared responsive square grid for the iiSU Home / Apps / Library pages.
+ * Rows stay capped at three on every aspect ratio.  On 16:9 the width-fitted
+ * grid already fills the panel well, so the theme column count is kept.  On
+ * 3:2 / 4:3 panels the same width-fitted squares leave large vertical gaps;
+ * the grid then grows its cells to the three-row height limit and picks the
+ * column count that best fills the content panel. */
+static void ii_grid_fit_square(int inner_x, int inner_y, int inner_w,
+                               int inner_h, int gap, float U,
+                               int *out_cols, int *out_rows, int *out_tile,
+                               int *out_x0, int *out_y0)
+{
+    if (inner_w < 1) inner_w = 1;
+    if (inner_h < 1) inner_h = 1;
+    int base_cols = theme_style()->layout_ui.home_cols;
+    if (base_cols < 4 || base_cols > II_MAX_COLS) base_cols = 8;
+    int min_tw = lh_px(110 * U);
+    if (min_tw < 44) min_tw = 44;
+    int fit_cols = inner_w / min_tw;
+    if (fit_cols < base_cols) base_cols = fit_cols;
+    if (base_cols < 3) base_cols = 3;
+    if (base_cols > II_MAX_COLS) base_cols = II_MAX_COLS;
+
+    int cols = base_cols;
+    int tile = (inner_w - gap * (cols - 1)) / cols;
+    if (tile < 20) tile = 20;
+    int rows = (inner_h + gap) / (tile + gap);
+    if (rows < 1) rows = 1;
+    if (rows > 3) rows = 3;
+
+    int tile_h3 = (inner_h - gap * 2) / 3;
+    if (rows == 3 && tile_h3 > 20 &&
+        (long)tile_h3 * 100 > (long)tile * 115) {
+        float best_score = -1.0f;
+        int best_cols = cols, best_tile = tile;
+        for (int c = 3; c <= base_cols; c++) {
+            int tw = (inner_w - gap * (c - 1)) / c;
+            if (tw < 20) continue;
+            int t = tw < tile_h3 ? tw : tile_h3;
+            if (t < 20) continue;
+            int gw = c * t + (c - 1) * gap;
+            int gh = 3 * t + 2 * gap;
+            if (gw > inner_w || gh > inner_h) continue;
+            float fw = (float)gw / (float)inner_w;
+            float fh = (float)gh / (float)inner_h;
+            float fill = fw < fh ? fw : fh;
+            float score = fill * 100000.0f +
+                          (float)c * (float)t * (float)t;
+            if (score > best_score) {
+                best_score = score;
+                best_cols = c;
+                best_tile = t;
+            }
+        }
+        cols = best_cols;
+        tile = best_tile;
+        rows = 3;
+    }
+
+    int gw = cols * tile + (cols - 1) * gap;
+    int gh = rows * tile + (rows - 1) * gap;
+    int gx0 = inner_x + (inner_w - gw) / 2;
+    int gy0 = inner_y + (inner_h - gh) / 2;
+    if (gx0 < inner_x) gx0 = inner_x;
+    if (gy0 < inner_y) gy0 = inner_y;
+    if (out_cols) *out_cols = cols;
+    if (out_rows) *out_rows = rows;
+    if (out_tile) *out_tile = tile;
+    if (out_x0) *out_x0 = gx0;
+    if (out_y0) *out_y0 = gy0;
+}
+
+/* Responsive 16:9 thumbnail grid for the iiSU screenshot gallery. */
+static void ii_grid_fit_gallery(int inner_x, int inner_y, int inner_w,
+                                int inner_h, int gap, float U,
+                                int *out_cols, int *out_rows,
+                                int *out_tw, int *out_th,
+                                int *out_x0, int *out_y0)
+{
+    if (inner_w < 1) inner_w = 1;
+    if (inner_h < 1) inner_h = 1;
+    int base_cols = 5;
+    if (inner_w < lh_px(760 * U)) base_cols = 4;
+    if (inner_w < lh_px(540 * U)) base_cols = 3;
+    if (base_cols < 2) base_cols = 2;
+
+    int cols = base_cols;
+    int tile_w = (inner_w - gap * (cols - 1)) / cols;
+    if (tile_w < 20) tile_w = 20;
+    int tile_h = tile_w * 9 / 16;
+    if (tile_h < 20) tile_h = 20;
+    int rows = (inner_h + gap) / (tile_h + gap);
+    if (rows < 1) rows = 1;
+    if (rows > 3) rows = 3;
+    for (int tries = 0; tries < 4 && rows < 2 && cols > 2; tries++) {
+        cols--;
+        tile_w = (inner_w - gap * (cols - 1)) / cols;
+        if (tile_w < 20) tile_w = 20;
+        tile_h = tile_w * 9 / 16;
+        if (tile_h < 20) tile_h = 20;
+        rows = (inner_h + gap) / (tile_h + gap);
+        if (rows < 1) rows = 1;
+        if (rows > 3) rows = 3;
+    }
+
+    int tile_h3 = (inner_h - gap * 2) / 3;
+    if (rows == 3 && tile_h3 > 20 &&
+        (long)tile_h3 * 100 > (long)tile_h * 115) {
+        float best_score = -1.0f;
+        int best_cols = cols, best_tw = tile_w, best_th = tile_h;
+        for (int c = 2; c <= base_cols; c++) {
+            int tw = (inner_w - gap * (c - 1)) / c;
+            if (tw < 20) continue;
+            int th = tw * 9 / 16;
+            if (th < 20) th = 20;
+            if (th > tile_h3) {
+                th = tile_h3;
+                tw = th * 16 / 9;
+            }
+            if (tw < 20) continue;
+            int gw = c * tw + (c - 1) * gap;
+            int gh = 3 * th + 2 * gap;
+            if (gw > inner_w || gh > inner_h) continue;
+            float fw = (float)gw / (float)inner_w;
+            float fh = (float)gh / (float)inner_h;
+            float fill = fw < fh ? fw : fh;
+            float score = fill * 100000.0f +
+                          (float)c * (float)tw * (float)th;
+            if (score > best_score) {
+                best_score = score;
+                best_cols = c;
+                best_tw = tw;
+                best_th = th;
+            }
+        }
+        cols = best_cols;
+        tile_w = best_tw;
+        tile_h = best_th;
+        rows = 3;
+    }
+
+    int gw = cols * tile_w + (cols - 1) * gap;
+    int gh = rows * tile_h + (rows - 1) * gap;
+    int gx0 = inner_x + (inner_w - gw) / 2;
+    int gy0 = inner_y + (inner_h - gh) / 2;
+    if (gx0 < inner_x) gx0 = inner_x;
+    if (gy0 < inner_y) gy0 = inner_y;
+    if (out_cols) *out_cols = cols;
+    if (out_rows) *out_rows = rows;
+    if (out_tw) *out_tw = tile_w;
+    if (out_th) *out_th = tile_h;
+    if (out_x0) *out_x0 = gx0;
+    if (out_y0) *out_y0 = gy0;
+}
+
 static void ii_build_home(App *app, lv_obj_t *root_unused)
 {
     (void)root_unused;
@@ -5442,6 +5782,7 @@ static void ii_build_home(App *app, lv_obj_t *root_unused)
     H_xmenu_open = false;
     H_screen_w = W;
     H_screen_h = H;
+    H_cursor_obj = NULL;
     ii_collect_invalidate();
     if (present_page_slide_supported()) {
         present_page_slide_clear();
@@ -5518,7 +5859,8 @@ static void ii_build_home(App *app, lv_obj_t *root_unused)
         }
     }
     if (H_initialized) ii_home_sync_apps(app);
-    if (H_selected < 0 || H_selected >= H_pick_count) H_selected = 0;
+    if (H_pick_count <= 0) H_selected = 0;
+    else if (H_selected >= H_pick_count) H_selected = H_pick_count - 1;
     ii_draw_backdrop(root, W, H, U, app, NULL, &k);
 
     int pad = lh_px(40 * U);
@@ -5684,37 +6026,25 @@ static void ii_build_home(App *app, lv_obj_t *root_unused)
     int inner_y = panel_y + gp;
     int inner_w = panel_w - gp * 2;
     int inner_h = panel_h - gp * 2;
-    /* Same grid dimensions as the Game Library page (8 columns x 3 rows on
-     * the standard panel). */
-    int cols = theme_style()->layout_ui.home_cols;
-    if (cols < 4 || cols > II_MAX_COLS) cols = 8;
-    int min_tw = lh_px(110 * U);
-    if (min_tw < 44) min_tw = 44;
-    int fit_cols = inner_w / min_tw;
-    if (fit_cols < cols) cols = fit_cols;
-    if (cols < 3) cols = 3;
-    if (cols > II_MAX_COLS) cols = II_MAX_COLS;
+    /* Same responsive grid dimensions as the Game Library page (three rows
+     * on every aspect ratio, with columns adapted for 16:9 / 3:2 / 4:3). */
     int tgap = lh_px(18 * U);
     if (tgap < 4) tgap = 4;
-    int tile_w = (inner_w - tgap * (cols - 1)) / cols;
-    if (tile_w < 20) tile_w = 20;
-    int rows = (inner_h + tgap) / (tile_w + tgap);
-    if (rows < 1) rows = 1;
-    if (rows > II_MAX_ROWS) rows = II_MAX_ROWS;
+    int cols = 8, rows = 3, tile_w = 0, grid_x0 = inner_x, gy0 = inner_y;
+    ii_grid_fit_square(inner_x, inner_y, inner_w, inner_h, tgap, U,
+                       &cols, &rows, &tile_w, &grid_x0, &gy0);
     int gh = rows * tile_w + (rows - 1) * tgap;
     int grid_w = cols * tile_w + (cols - 1) * tgap;
-    int gy0 = inner_y + (inner_h - gh) / 2;
-    if (gy0 < inner_y) gy0 = inner_y;
     /* Light guide dividers for every cell of the shared grid. */
     uint32_t div_col = k.light ? 0xFF8FA8CC : 0xFF9FB4D6;
     lv_opa_t div_opa = k.light ? 85 : 70;
     for (int c = 1; c < cols; c++) {
-        int x = inner_x + c * (tile_w + tgap) - tgap / 2;
+        int x = grid_x0 + c * (tile_w + tgap) - tgap / 2;
         lh_box(root, x, gy0, 1, gh, 0, div_col, div_opa);
     }
     for (int r = 1; r < rows; r++) {
         int y = gy0 + r * (tile_w + tgap) - tgap / 2;
-        lh_box(root, inner_x, y, grid_w, 1, 0, div_col, div_opa);
+        lh_box(root, grid_x0, y, grid_w, 1, 0, div_col, div_opa);
     }
     int big_rows = rows < 2 ? rows : 2;
     int big_w = 2 * tile_w + tgap;
@@ -5741,7 +6071,7 @@ static void ii_build_home(App *app, lv_obj_t *root_unused)
             bool big = (span == 2);
             int tw = big ? big_w : tile_w;
             int th = big ? big_h : tile_w;
-            int x = inner_x + H_pick[slot].col * (tile_w + tgap);
+            int x = grid_x0 + H_pick[slot].col * (tile_w + tgap);
             int y = gy0 + H_pick[slot].row * (tile_w + tgap);
             lv_obj_t *tile = ii_home_make_tile(app, root, slot, x, y,
                                                tw, th,
@@ -5770,6 +6100,44 @@ static void ii_build_home(App *app, lv_obj_t *root_unused)
         }
         for (int slot = H_pick_count; slot < II_HOME_TILES; slot++)
             H_drawn_valid[slot] = false;
+    }
+
+    H_cell_x = grid_x0;
+    H_cell_y = gy0;
+    H_cell_w = tile_w;
+    H_cell_gap = tgap;
+    H_cell_rad = small_rad;
+    if (H_cursor_c < 0 || H_cursor_c >= cols ||
+        H_cursor_r < 0 || H_cursor_r >= rows) {
+        H_cursor_c = 0;
+        H_cursor_r = 0;
+        if (H_selected >= 0 && H_selected < H_pick_count) {
+            H_cursor_c = H_pick[H_selected].col;
+            H_cursor_r = H_pick[H_selected].row;
+        }
+    }
+    if (H_selected < 0) {
+        int cs = ii_home_tile_at(H_cursor_c, H_cursor_r);
+        if (cs >= 0) H_selected = cs;
+    }
+    if (H_selected >= 0 && H_selected < H_pick_count) {
+        int in = ii_home_tile_at(H_cursor_c, H_cursor_r);
+        if (in != H_selected) {
+            H_cursor_c = H_pick[H_selected].col;
+            H_cursor_r = H_pick[H_selected].row;
+        }
+    }
+    {
+        lv_obj_t *cur = lv_obj_create(root);
+        lv_obj_remove_style_all(cur);
+        lv_obj_set_style_bg_opa(cur, LV_OPA_TRANSP, 0);
+        lv_obj_remove_flag(cur, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(cur, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_pos(cur, grid_x0, gy0);
+        lv_obj_set_size(cur, tile_w, tile_w);
+        lv_obj_set_style_radius(cur, small_rad, 0);
+        H_cursor_obj = cur;
+        ii_home_cursor_sync_widget();
     }
 
     /* Corner hint pills. */
@@ -5873,6 +6241,9 @@ static void ii_build_home(App *app, lv_obj_t *root_unused)
     } else if (H_selected >= 0 && H_selected < H_pick_count &&
                H_tiles[H_selected] && lv_obj_is_valid(H_tiles[H_selected])) {
         ui_report_focus_widget(H_tiles[H_selected]);
+    } else if (H_cursor_obj && lv_obj_is_valid(H_cursor_obj)) {
+        ii_home_cursor_sync_widget();
+        ui_report_focus_widget(H_cursor_obj);
     }
     ii_home_update_title(app, I.zone == II_ZONE_DOCK);
     ii_update_status(app);
@@ -5883,11 +6254,543 @@ static void ii_build_home(App *app, lv_obj_t *root_unused)
 #define II_APPS_MAX_TILES (II_MAX_COLS * II_MAX_ROWS)
 static lv_obj_t *A_tiles[II_APPS_MAX_TILES];
 static int A_count;
-static int A_start;
-static int A_per;
+static int A_fps[II_APPS_MAX_TILES];
 static int A_cols;
 static int A_rows;
 static float A_U = 1.0f;
+
+/* Same layout rule as the Game Library: filter_pos 0 defaults to a 2x2
+ * feature tile, everything else defaults to 1x1, and any app's icon size can
+ * be overridden by the user (1x1 / 2x2 / 3x3, like Game.icon_size).  The
+ * packer mirrors the game grid so large tiles never strand a page. */
+typedef struct {
+    int total;
+    int cols, rows;
+    int page, pages;
+    int count;
+    int fp[II_APPS_MAX_TILES];
+    int r[II_APPS_MAX_TILES];
+    int c[II_APPS_MAX_TILES];
+    int sc[II_APPS_MAX_TILES];
+    int sr[II_APPS_MAX_TILES];
+    int cell[II_APPS_MAX_TILES];
+} IiAppGrid;
+
+static int ii_apps_entry_icon_size(const App *app, int fp)
+{
+    if (!app || fp < 0 || fp >= app->app_filter_count) return 0;
+    int idx = app->app_filter[fp];
+    if (idx < 0 || idx >= app->apps.count) return 0;
+    return app->apps.apps[idx].icon_size;
+}
+
+static void ii_apps_span_for(const App *app, int fp, int cols, int rows,
+                             int *out_sc, int *out_sr)
+{
+    int sc = 1, sr = 1;
+    int isz = ii_apps_entry_icon_size(app, fp);
+    if (isz >= 1 && isz <= 3) {
+        sc = isz;
+        sr = isz;
+    } else if (fp == 0) {
+        sc = 2;
+        sr = 2;
+    }
+    if (sc > cols) sc = cols;
+    if (sr > rows) sr = rows;
+    if (sc < 1) sc = 1;
+    if (sr < 1) sr = 1;
+    if (out_sc) *out_sc = sc;
+    if (out_sr) *out_sr = sr;
+}
+
+static int ii_apps_span_priority(const App *app, int fp, int cols, int rows)
+{
+    int sc = 1, sr = 1;
+    ii_apps_span_for(app, fp, cols, rows, &sc, &sr);
+    int area = sc * sr;
+    int isz = ii_apps_entry_icon_size(app, fp);
+    if (fp == 0 && !(isz >= 1 && isz <= 3)) return 1000 + area;
+    return area;
+}
+
+static bool ii_apps_pack_try(IiAppGrid *out, App *app, const int *ids,
+                             int count, int cols, int rows)
+{
+    for (int i = 0; i < II_APPS_MAX_TILES; i++) {
+        out->cell[i] = -1;
+        out->fp[i] = -1;
+        out->r[i] = out->c[i] = out->sc[i] = out->sr[i] = 0;
+    }
+    out->cols = cols;
+    out->rows = rows;
+    out->total = app ? app->app_filter_count : 0;
+    out->count = 0;
+    if (count < 0 || count > II_APPS_MAX_TILES) return false;
+    int order[II_APPS_MAX_TILES];
+    int prio[II_APPS_MAX_TILES];
+    for (int local = 0; local < count; local++) {
+        order[local] = local;
+        prio[local] = ii_apps_span_priority(app, ids[local], cols, rows);
+    }
+    for (int i = 1; i < count; i++) {
+        int key = order[i];
+        int key_prio = prio[key];
+        int j = i - 1;
+        while (j >= 0 && prio[order[j]] < key_prio) {
+            order[j + 1] = order[j];
+            j--;
+        }
+        order[j + 1] = key;
+    }
+    for (int k = 0; k < count; k++) {
+        int local = order[k];
+        int fp = ids[local];
+        int sc = 1, sr = 1;
+        ii_apps_span_for(app, fp, cols, rows, &sc, &sr);
+        int ar = -1, ac = -1;
+        for (int r = 0; r + sr <= rows && ar < 0; r++) {
+            for (int c = 0; c + sc <= cols; c++) {
+                bool free = true;
+                for (int rr = 0; rr < sr && free; rr++) {
+                    for (int cc = 0; cc < sc; cc++) {
+                        if (out->cell[(r + rr) * cols + c + cc] >= 0) {
+                            free = false;
+                            break;
+                        }
+                    }
+                }
+                if (free) {
+                    ar = r;
+                    ac = c;
+                    break;
+                }
+            }
+        }
+        if (ar < 0) return false;
+        out->fp[local] = fp;
+        out->r[local] = ar;
+        out->c[local] = ac;
+        out->sc[local] = sc;
+        out->sr[local] = sr;
+        for (int rr = 0; rr < sr; rr++)
+            for (int cc = 0; cc < sc; cc++)
+                out->cell[(ar + rr) * cols + ac + cc] = local;
+    }
+    out->count = count;
+    return true;
+}
+
+static int ii_apps_build_page(App *app, IiAppGrid *out, int total,
+                              bool *placed, int cols, int rows)
+{
+    int accepted[II_APPS_MAX_TILES];
+    int n = 0;
+    int max_slots = cols * rows;
+    if (max_slots > II_APPS_MAX_TILES) max_slots = II_APPS_MAX_TILES;
+    IiAppGrid work;
+    memset(&work, 0, sizeof(work));
+    work.cols = cols;
+    work.rows = rows;
+    work.total = total;
+    for (int i = 0; i < II_APPS_MAX_TILES; i++) {
+        work.cell[i] = -1;
+        work.fp[i] = -1;
+    }
+    for (int i = 0; i < total; i++) {
+        if (placed[i]) continue;
+        if (n >= max_slots) break;
+        int sc = 1, sr = 1;
+        ii_apps_span_for(app, i, cols, rows, &sc, &sr);
+        if (sc == 1 && sr == 1) {
+            int ar = -1, ac = -1;
+            for (int r = 0; r < rows && ar < 0; r++) {
+                for (int c = 0; c < cols; c++) {
+                    if (work.cell[r * cols + c] < 0) {
+                        ar = r;
+                        ac = c;
+                        break;
+                    }
+                }
+            }
+            if (ar < 0) break;
+            int li = n++;
+            accepted[li] = i;
+            work.fp[li] = i;
+            work.r[li] = ar;
+            work.c[li] = ac;
+            work.sc[li] = 1;
+            work.sr[li] = 1;
+            work.cell[ar * cols + ac] = li;
+            work.count = n;
+            placed[i] = true;
+            continue;
+        }
+
+        int work_ids[II_APPS_MAX_TILES];
+        for (int j = 0; j < n; j++) work_ids[j] = accepted[j];
+        work_ids[n] = i;
+        IiAppGrid scratch;
+        memset(&scratch, 0, sizeof(scratch));
+        if (ii_apps_pack_try(&scratch, app, work_ids, n + 1, cols, rows)) {
+            accepted[n++] = i;
+            placed[i] = true;
+            work = scratch;
+            work.cols = cols;
+            work.rows = rows;
+            work.total = total;
+            work.count = n;
+            continue;
+        }
+
+        int temp[II_APPS_MAX_TILES];
+        for (int j = 0; j < n; j++) temp[j] = accepted[j];
+        int keep = n;
+        int removed[II_APPS_MAX_TILES];
+        int removed_n = 0;
+        bool fit = false;
+        while (keep > 0) {
+            int pos = -1;
+            for (int j = keep - 1; j >= 0; j--) {
+                int gi = temp[j];
+                int isc = 1, isr = 1;
+                ii_apps_span_for(app, gi, cols, rows, &isc, &isr);
+                if (isc == 1 && isr == 1) {
+                    pos = j;
+                    break;
+                }
+            }
+            if (pos < 0) break;
+            removed[removed_n++] = temp[pos];
+            for (int j = pos; j < keep - 1; j++) temp[j] = temp[j + 1];
+            keep--;
+            int test[II_APPS_MAX_TILES];
+            for (int j = 0; j < keep; j++) test[j] = temp[j];
+            test[keep] = i;
+            memset(&scratch, 0, sizeof(scratch));
+            if (ii_apps_pack_try(&scratch, app, test, keep + 1, cols, rows)) {
+                for (int r = 0; r < removed_n; r++)
+                    placed[removed[r]] = false;
+                for (int j = 0; j < keep; j++) accepted[j] = temp[j];
+                accepted[keep] = i;
+                n = keep + 1;
+                placed[i] = true;
+                work = scratch;
+                work.cols = cols;
+                work.rows = rows;
+                work.total = total;
+                work.count = n;
+                fit = true;
+                break;
+            }
+        }
+        if (!fit) break;
+    }
+
+    if (n == 0) {
+        for (int i = 0; i < total; i++) {
+            if (!placed[i]) {
+                accepted[0] = i;
+                n = 1;
+                placed[i] = true;
+                break;
+            }
+        }
+    }
+    memset(out, 0, sizeof(*out));
+    out->cols = cols;
+    out->rows = rows;
+    out->total = total;
+    if (n == 0) {
+        out->count = 0;
+        return 0;
+    }
+    if (work.count != n) {
+        memset(out, 0, sizeof(*out));
+        out->cols = cols;
+        out->rows = rows;
+        out->total = total;
+        if (!ii_apps_pack_try(out, app, accepted, n, cols, rows)) {
+            for (int i = 0; i < n; i++) placed[accepted[i]] = false;
+            int first = accepted[0];
+            placed[first] = true;
+            accepted[0] = first;
+            n = 1;
+            memset(out, 0, sizeof(*out));
+            out->cols = cols;
+            out->rows = rows;
+            out->total = total;
+            ii_apps_pack_try(out, app, accepted, 1, cols, rows);
+        }
+        out->count = n;
+        return n;
+    }
+    *out = work;
+    out->cols = cols;
+    out->rows = rows;
+    out->total = total;
+    out->count = n;
+    return n;
+}
+
+#define II_APPS_MAX_PAGES 64
+static IiAppGrid g_app_pages[II_APPS_MAX_PAGES];
+static int g_app_pages_n;
+static int g_app_pages_total;
+static int g_app_pages_cols;
+static int g_app_pages_rows;
+static unsigned g_app_pages_hash;
+static bool g_app_pages_valid;
+
+static unsigned ii_apps_layout_hash(const App *app, int total)
+{
+    unsigned h = 2166136261u;
+    for (int i = 0; i < total; i++) {
+        int idx = (app && i < app->app_filter_count) ? app->app_filter[i] : -1;
+        unsigned v = (unsigned)(idx + 2);
+        v = v * 31u + (unsigned)ii_apps_entry_icon_size(app, i);
+        h = (h ^ v) * 16777619u;
+    }
+    h = (h ^ (unsigned)total) * 16777619u;
+    return h;
+}
+
+static bool ii_apps_layout_ensure(const App *app, int total, int cols, int rows)
+{
+    if (total <= 0 || !app) {
+        g_app_pages_valid = true;
+        g_app_pages_n = 0;
+        g_app_pages_total = total;
+        g_app_pages_cols = cols;
+        g_app_pages_rows = rows;
+        g_app_pages_hash = ii_apps_layout_hash(app, total);
+        return false;
+    }
+    if (total > 64) total = 64;
+    unsigned h = ii_apps_layout_hash(app, total);
+    if (g_app_pages_valid && g_app_pages_total == total &&
+        g_app_pages_cols == cols && g_app_pages_rows == rows &&
+        g_app_pages_hash == h)
+        return true;
+    bool placed[64];
+    memset(placed, 0, sizeof(placed));
+    int placed_count = 0;
+    int page_count = 0;
+    while (placed_count < total && page_count < II_APPS_MAX_PAGES) {
+        IiAppGrid tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        int n = ii_apps_build_page((App *)app, &tmp, total, placed,
+                                   cols, rows);
+        if (n <= 0) break;
+        tmp.page = page_count;
+        g_app_pages[page_count++] = tmp;
+        placed_count += n;
+    }
+    if (placed_count < total || page_count <= 0) {
+        g_app_pages_valid = false;
+        g_app_pages_n = 0;
+        return false;
+    }
+    for (int p = 0; p < page_count; p++) g_app_pages[p].pages = page_count;
+    g_app_pages_n = page_count;
+    g_app_pages_total = total;
+    g_app_pages_cols = cols;
+    g_app_pages_rows = rows;
+    g_app_pages_hash = h;
+    g_app_pages_valid = true;
+    return true;
+}
+
+static int ii_apps_page_for_focus(const App *app, int total, int cols,
+                                  int rows, int fp, int *out_pages)
+{
+    if (total <= 0) {
+        if (out_pages) *out_pages = 1;
+        return 0;
+    }
+    if (!ii_apps_layout_ensure(app, total, cols, rows)) {
+        if (out_pages) *out_pages = 1;
+        return 0;
+    }
+    if (out_pages) *out_pages = g_app_pages_n;
+    for (int p = 0; p < g_app_pages_n; p++) {
+        for (int li = 0; li < g_app_pages[p].count; li++) {
+            if (g_app_pages[p].fp[li] == fp) return p;
+        }
+    }
+    return 0;
+}
+
+static bool ii_apps_page_layout(const App *app, int total, int cols, int rows,
+                                int page, IiAppGrid *out, int *out_pages)
+{
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    out->cols = cols;
+    out->rows = rows;
+    out->total = total;
+    out->pages = 1;
+    if (out_pages) *out_pages = 1;
+    if (total <= 0) return false;
+    if (!ii_apps_layout_ensure(app, total, cols, rows)) return false;
+    if (g_app_pages_n <= 0) return false;
+    if (page < 0) page = 0;
+    if (page >= g_app_pages_n) page = g_app_pages_n - 1;
+    *out = g_app_pages[page];
+    out->page = page;
+    out->pages = g_app_pages_n;
+    if (out_pages) *out_pages = g_app_pages_n;
+    return out->count > 0;
+}
+
+static int ii_apps_grid_local(const IiAppGrid *g, int fp)
+{
+    if (!g) return -1;
+    for (int i = 0; i < g->count; i++)
+        if (g->fp[i] == fp) return i;
+    return -1;
+}
+
+static int ii_apps_edge_target(const IiAppGrid *g, int cur_local, int dir)
+{
+    if (!g || cur_local < 0 || cur_local >= g->count || dir == 0)
+        return g && cur_local >= 0 && cur_local < g->count ? g->fp[cur_local] : -1;
+    int target_page = g->page + dir;
+    if (!g_app_pages_valid || target_page < 0 || target_page >= g_app_pages_n)
+        return g->fp[cur_local];
+    const IiAppGrid *tp = &g_app_pages[target_page];
+    if (tp->count <= 0) return g->fp[cur_local];
+    int cr0 = g->r[cur_local];
+    int cr1 = cr0 + (g->sr[cur_local] > 0 ? g->sr[cur_local] : 1) - 1;
+    int best = -1, best_row = 9999, best_edge = 9999, best_c = 9999;
+    for (int i = 0; i < tp->count; i++) {
+        int r0 = tp->r[i];
+        int r1 = r0 + (tp->sr[i] > 0 ? tp->sr[i] : 1) - 1;
+        int rdiff;
+        if (cr0 >= r0 && cr0 <= r1) rdiff = 0;
+        else if (r1 < cr0) rdiff = cr0 - r1;
+        else rdiff = r0 - cr0;
+        int c0 = tp->c[i];
+        int c1 = c0 + (tp->sc[i] > 0 ? tp->sc[i] : 1) - 1;
+        int edge = dir > 0 ? c0 : -c1;
+        if (best < 0 || rdiff < best_row ||
+            (rdiff == best_row && edge < best_edge) ||
+            (rdiff == best_row && edge == best_edge && c0 < best_c)) {
+            best = i;
+            best_row = rdiff;
+            best_edge = edge;
+            best_c = c0;
+        }
+    }
+    return best >= 0 ? tp->fp[best] : g->fp[cur_local];
+}
+
+static bool ii_apps_grid_move(const IiAppGrid *g, int cur_focus,
+                              InputAction action, int *out_next,
+                              bool *to_dock)
+{
+    if (to_dock) *to_dock = false;
+    if (!g || !out_next || g->count <= 0) return false;
+    int cur = ii_apps_grid_local(g, cur_focus);
+    if (cur < 0) return false;
+    int cr0 = g->r[cur], cc0 = g->c[cur];
+    int cr1 = cr0 + (g->sr[cur] > 0 ? g->sr[cur] : 1) - 1;
+    int cc1 = cc0 + (g->sc[cur] > 0 ? g->sc[cur] : 1) - 1;
+
+    if (action == IN_LEFT || action == IN_RIGHT) {
+        bool left = action == IN_LEFT;
+        int best = -1, b1 = 9999, b2 = 9999;
+        for (int i = 0; i < g->count; i++) {
+            if (i == cur) continue;
+            int r0 = g->r[i], c0 = g->c[i];
+            int r1 = r0 + g->sr[i] - 1;
+            int c1 = c0 + g->sc[i] - 1;
+            if (r1 < cr0 || r0 > cr1) continue;
+            if (left) {
+                if (c1 >= cc0) continue;
+                int d = cc0 - c1;
+                int dy = ii_iabs((r0 + r1) - (cr0 + cr1));
+                if (d < b1 || (d == b1 && dy < b2)) {
+                    b1 = d;
+                    b2 = dy;
+                    best = i;
+                }
+            } else {
+                if (c0 <= cc1) continue;
+                int d = c0 - cc1;
+                int dy = ii_iabs((r0 + r1) - (cr0 + cr1));
+                if (d < b1 || (d == b1 && dy < b2)) {
+                    b1 = d;
+                    b2 = dy;
+                    best = i;
+                }
+            }
+        }
+        if (best >= 0) {
+            *out_next = g->fp[best];
+            return true;
+        }
+        int tgt = ii_apps_edge_target(g, cur, left ? -1 : 1);
+        if (tgt >= 0) *out_next = tgt;
+        return tgt >= 0;
+    }
+
+    if (action == IN_UP || action == IN_DOWN) {
+        bool up = action == IN_UP;
+        int ccenter = cc0 + cc1;
+        int best = -1, b1 = up ? -1 : 9999, b2 = 9999;
+        for (int i = 0; i < g->count; i++) {
+            if (i == cur) continue;
+            int r0 = g->r[i], c0 = g->c[i];
+            int r1 = r0 + g->sr[i] - 1;
+            int c1 = c0 + g->sc[i] - 1;
+            if (up) {
+                if (r1 >= cr0) continue;
+            } else {
+                if (r0 <= cr1) continue;
+            }
+            if (c1 < cc0 || c0 > cc1) continue;
+            int dx = ii_iabs((c0 + c1) - ccenter);
+            int row_key = up ? r1 : r0;
+            bool better = up ? (row_key > b1 || (row_key == b1 && dx < b2))
+                             : (row_key < b1 || (row_key == b1 && dx < b2));
+            if (better) {
+                b1 = row_key;
+                b2 = dx;
+                best = i;
+            }
+        }
+        if (best < 0) {
+            for (int i = 0; i < g->count; i++) {
+                if (i == cur) continue;
+                int r0 = g->r[i], c0 = g->c[i];
+                int r1 = r0 + g->sr[i] - 1;
+                int c1 = c0 + g->sc[i] - 1;
+                if (up) {
+                    if (r1 >= cr0) continue;
+                } else {
+                    if (r0 <= cr1) continue;
+                }
+                int dx = ii_iabs((c0 + c1) - ccenter);
+                int row_key = up ? r1 : r0;
+                bool better = up ? (row_key > b1 || (row_key == b1 && dx < b2))
+                                 : (row_key < b1 || (row_key == b1 && dx < b2));
+                if (better) {
+                    b1 = row_key;
+                    b2 = dx;
+                    best = i;
+                }
+            }
+        }
+        if (best >= 0) {
+            *out_next = g->fp[best];
+            return true;
+        }
+        if (!up && cr1 >= g->rows - 1 && to_dock) *to_dock = true;
+        return false;
+    }
+    return false;
+}
 
 static void ii_apps_update_title(App *app);
 static void ii_apps_apply_focus(App *app, int filter_pos);
@@ -5965,16 +6868,17 @@ static void ii_apps_apply_focus(App *app, int filter_pos)
     ii_skin(&k, app);
     int bs = app->config.icon_border;
     if (bs < 0 || bs > 2) bs = 0;
+    int focus_li = -1;
     for (int li = 0; li < A_count; li++) {
+        int fp = A_fps[li];
+        if (fp == filter_pos) focus_li = li;
         lv_obj_t *tile = A_tiles[li];
         if (!tile || !lv_obj_is_valid(tile)) continue;
-        int fp = A_start + li;
         ii_apply_tile_focus_style(tile, bs, fp == filter_pos, &k, A_U);
     }
-    int li = filter_pos - A_start;
-    if (li >= 0 && li < A_count && A_tiles[li] &&
-        lv_obj_is_valid(A_tiles[li]))
-        ui_report_focus_widget(A_tiles[li]);
+    if (focus_li >= 0 && focus_li < A_count && A_tiles[focus_li] &&
+        lv_obj_is_valid(A_tiles[focus_li]))
+        ui_report_focus_widget(A_tiles[focus_li]);
     ii_apps_update_title(app);
 }
 
@@ -5992,8 +6896,12 @@ static void ii_apps_tile_clicked(lv_event_t *e)
         }
         return;
     }
-    int old_page = app->app_focus / (A_per > 0 ? A_per : 1);
-    int new_page = fp / (A_per > 0 ? A_per : 1);
+    int total = app->app_filter_count;
+    int cols = A_cols > 0 ? A_cols : 8;
+    int rows = A_rows > 0 ? A_rows : 3;
+    int old_page = ii_apps_page_for_focus(app, total, cols, rows,
+                                          app->app_focus, NULL);
+    int new_page = ii_apps_page_for_focus(app, total, cols, rows, fp, NULL);
     app->app_focus = fp;
     app->app_page = new_page;
     audio_play(SND_NAV);
@@ -6013,7 +6921,7 @@ static void ii_apps_dock_clicked(lv_event_t *e)
 static lv_obj_t *ii_apps_make_tile(App *app, lv_obj_t *parent,
                                    int filter_pos, int x, int y, int w, int h,
                                    int radius, const IiSkin *k, float U,
-                                   bool selected)
+                                   bool selected, bool big)
 {
     if (filter_pos < 0 || filter_pos >= app->app_filter_count) return NULL;
     int idx = app->app_filter[filter_pos];
@@ -6037,24 +6945,27 @@ static lv_obj_t *ii_apps_make_tile(App *app, lv_obj_t *parent,
     lv_obj_set_style_border_width(tile, 1, 0);
     lv_obj_set_style_border_color(tile, lv_color_hex(k->border), 0);
     lv_obj_set_style_border_opa(tile, k->border_opa, 0);
-    int isz = (int)((float)(w < h ? w : h) * 0.52f);
-    if (isz < 18) isz = 18;
-    int ix = (w - isz) / 2;
-    int iy = (h - isz) / 2 - lh_px(8 * U);
+    int minwh = w < h ? w : h;
     if (ae->icon[0] && file_exists(ae->icon)) {
+        /* Fill the whole tile cell like a game cover; the round-corner clip
+         * on the tile keeps the artwork inside the grid shape. */
         char *src = ui_img_src(ae->icon);
         if (src) {
             lv_obj_t *img = lv_image_create(tile);
             lv_obj_remove_style_all(img);
             lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE |
                                     LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_set_pos(img, ix, iy);
-            lv_obj_set_size(img, isz, isz);
+            lv_obj_set_pos(img, 0, 0);
+            lv_obj_set_size(img, w, h);
             lv_image_set_src(img, src);
-            lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CONTAIN);
+            lv_image_set_inner_align(img, LV_IMAGE_ALIGN_COVER);
             free(src);
         }
     } else {
+        int isz = (int)((float)minwh * 0.68f);
+        if (isz < 18) isz = 18;
+        int ix = (w - isz) / 2;
+        int iy = (h - isz) / 2 - lh_px((big ? 12 : 8) * U);
         lv_obj_t *d = lh_box(tile, ix, iy, isz, isz, isz / 2, k->accent,
                              LV_OPA_COVER);
         lv_obj_set_style_bg_grad_color(d, lv_color_hex(k->accent2), 0);
@@ -6065,16 +6976,17 @@ static lv_obj_t *ii_apps_make_tile(App *app, lv_obj_t *parent,
         lh_label(d, ii_home_first_glyph(nm, init, sizeof(init)), FONT_XL,
                  0xFFFFFFFF, 255, 0, 0, isz, isz, LV_TEXT_ALIGN_CENTER);
     }
-    int pad_txt = lh_px(8 * U);
+    int pad_txt = lh_px((big ? 20 : 8) * U);
     if (pad_txt < 4) pad_txt = 4;
-    int font_h = lv_font_get_line_height(FONT_XS);
-    int lab_h = font_h + lh_px(12 * U);
+    const lv_font_t *lab_font = big ? FONT_LG : FONT_XS;
+    int font_h = lv_font_get_line_height(lab_font);
+    int lab_h = font_h + lh_px((big ? 24 : 12) * U);
     lv_opa_t scrim_opa = k->light ? 135 : 150;
     lv_obj_t *scrim = lh_box(tile, 0, h - lab_h, w, lab_h, 0, 0x000000,
                              scrim_opa);
     lv_obj_remove_flag(scrim, LV_OBJ_FLAG_CLICKABLE);
     const char *nm = ae->name[0] ? ae->name : ae->id;
-    lv_obj_t *name = lh_label(tile, nm, FONT_XS, 0xFFFFFFFF, 255, pad_txt,
+    lv_obj_t *name = lh_label(tile, nm, lab_font, 0xFFFFFFFF, 235, pad_txt,
                               h - lab_h, w - pad_txt * 2, lab_h,
                               LV_TEXT_ALIGN_CENTER);
     lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
@@ -6299,53 +7211,47 @@ static void ii_build_apps(App *app)
     int inner_y = panel_y + gp;
     int inner_w = panel_w - gp * 2;
     int inner_h = panel_h - gp * 2;
-    int cols = theme_style()->layout_ui.home_cols;
-    if (cols < 4 || cols > II_MAX_COLS) cols = 8;
-    int min_tw = lh_px(110 * U);
-    if (min_tw < 44) min_tw = 44;
-    int fit_cols = inner_w / min_tw;
-    if (fit_cols < cols) cols = fit_cols;
-    if (cols < 3) cols = 3;
-    if (cols > II_MAX_COLS) cols = II_MAX_COLS;
     int tgap = lh_px(18 * U);
     if (tgap < 4) tgap = 4;
-    int tile_w = (inner_w - tgap * (cols - 1)) / cols;
-    if (tile_w < 20) tile_w = 20;
-    int rows = (inner_h + tgap) / (tile_w + tgap);
-    if (rows < 1) rows = 1;
-    if (rows > II_MAX_ROWS) rows = II_MAX_ROWS;
-    int per = cols * rows;
-    if (per < 1) per = 1;
+    int cols = 8, rows = 3, tile_w = 0, grid_x0 = inner_x, gy0 = inner_y;
+    ii_grid_fit_square(inner_x, inner_y, inner_w, inner_h, tgap, U,
+                       &cols, &rows, &tile_w, &grid_x0, &gy0);
     A_cols = cols;
     A_rows = rows;
-    A_per = per;
-    int gh = rows * tile_w + (rows - 1) * tgap;
-    int gy0 = inner_y + (inner_h - gh) / 2;
-    if (gy0 < inner_y) gy0 = inner_y;
-    int radius = (int)((float)tile_w * 0.14f);
-    if (radius < 6) radius = 6;
+    int radius_cap = (int)((float)tile_w * 0.30f);
+    int base_radius = (int)((float)tile_w * 0.14f);
+    if (base_radius < 6) base_radius = 6;
+    if (radius_cap < base_radius) radius_cap = base_radius;
 
-    int pages = total_apps > 0 ? (total_apps + per - 1) / per : 1;
-    int page = app->app_focus / per;
-    if (page < 0) page = 0;
-    if (page >= pages) page = pages - 1;
+    int pages = 1;
+    int page = ii_apps_page_for_focus(app, total_apps, cols, rows,
+                                      app->app_focus, &pages);
+    IiAppGrid ag;
+    ii_apps_page_layout(app, total_apps, cols, rows, page, &ag, &pages);
+    page = ag.page;
     app->app_page = page;
-    A_start = page * per;
-    A_count = total_apps - A_start;
-    if (A_count > per) A_count = per;
+    A_count = ag.count;
+    for (int li = 0; li < A_count && li < II_APPS_MAX_TILES; li++)
+        A_fps[li] = ag.fp[li];
 
     if (total_apps <= 0) {
         lh_label(root, tr("还没有应用"), FONT_XL, k.muted, 230,
                  panel_x, panel_y, panel_w, panel_h, LV_TEXT_ALIGN_CENTER);
     } else {
         for (int li = 0; li < A_count; li++) {
-            int fp = A_start + li;
-            int r = li / cols, c = li % cols;
-            int x = inner_x + c * (tile_w + tgap);
-            int y = gy0 + r * (tile_w + tgap);
-            A_tiles[li] = ii_apps_make_tile(app, root, fp, x, y, tile_w,
-                                            tile_w, radius, &k, U,
-                                            fp == app->app_focus);
+            int fp = ag.fp[li];
+            int x = grid_x0 + ag.c[li] * (tile_w + tgap);
+            int y = gy0 + ag.r[li] * (tile_w + tgap);
+            int w = ag.sc[li] * tile_w + (ag.sc[li] - 1) * tgap;
+            int h = ag.sr[li] * tile_w + (ag.sr[li] - 1) * tgap;
+            int minwh = w < h ? w : h;
+            int radius = (int)((float)minwh * 0.14f);
+            if (radius < 6) radius = 6;
+            if (radius > radius_cap) radius = radius_cap;
+            bool big = ag.sc[li] > 1 || ag.sr[li] > 1;
+            A_tiles[li] = ii_apps_make_tile(app, root, fp, x, y, w, h,
+                                            radius, &k, U,
+                                            fp == app->app_focus, big);
         }
     }
 
@@ -6448,13 +7354,77 @@ static void ii_build_apps(App *app)
         lv_obj_is_valid(I.dock_objs[I.dock_index])) {
         ui_report_focus_widget(I.dock_objs[I.dock_index]);
     } else if (A_count > 0) {
-        int li = app->app_focus - A_start;
-        if (li >= 0 && li < A_count && A_tiles[li] &&
-            lv_obj_is_valid(A_tiles[li]))
-            ui_report_focus_widget(A_tiles[li]);
+        for (int li = 0; li < A_count; li++) {
+            if (A_fps[li] == app->app_focus && A_tiles[li] &&
+                lv_obj_is_valid(A_tiles[li])) {
+                ui_report_focus_widget(A_tiles[li]);
+                break;
+            }
+        }
     }
     ii_apps_update_title(app);
     ii_update_status(app);
+}
+
+/* Shared directional navigation for the iiSU content library grids.
+ * Left/right walk within a row and flip pages at the row edge, keeping the
+ * focus on the same row number in the destination page (entering at the left
+ * edge for the next page, or at the right edge for the previous page), while
+ * up/down stay on the current page and drop to the dock from the bottom row.
+ * Never page vertically. */
+static int ii_paged_grid_step(int f, int start, int count, int cols,
+                              int total, int per, InputAction action,
+                              bool *to_dock)
+{
+    if (to_dock) *to_dock = false;
+    if (f < start || f >= start + count || cols < 1 || per < 1) return f;
+    int local = f - start;
+    int row = local / cols;
+    int col = local % cols;
+    int rows = (count + cols - 1) / cols;
+    int next = f;
+    if (action == IN_LEFT) {
+        if (col > 0) next = f - 1;
+        else {
+            int ts = start - per;
+            if (ts >= 0) {
+                int tc = total - ts;
+                if (tc > per) tc = per;
+                int trows = (tc + cols - 1) / cols;
+                int tr = row < trows ? row : trows - 1;
+                int rlocal = tr * cols;
+                int rlen = tc - rlocal;
+                if (rlen > cols) rlen = cols;
+                if (rlen > 0) next = ts + rlocal + rlen - 1;
+            }
+        }
+    } else if (action == IN_RIGHT) {
+        if (col < cols - 1 && local + 1 < count) next = f + 1;
+        else {
+            int ts = start + per;
+            if (ts < total) {
+                int tc = total - ts;
+                if (tc > per) tc = per;
+                int trows = (tc + cols - 1) / cols;
+                int tr = row < trows ? row : trows - 1;
+                int rlocal = tr * cols;
+                int rlen = tc - rlocal;
+                if (rlen > cols) rlen = cols;
+                if (rlen > 0) next = ts + rlocal;
+            }
+        }
+    } else if (action == IN_UP) {
+        if (row > 0) next = f - cols;
+    } else if (action == IN_DOWN) {
+        if (row + 1 < rows) {
+            int nl = local + cols;
+            if (nl >= count) nl = count - 1;
+            next = start + nl;
+        } else if (to_dock) {
+            *to_dock = true;
+        }
+    }
+    return next;
 }
 
 static bool ii_apps_input(App *app, InputAction action)
@@ -6509,28 +7479,26 @@ static bool ii_apps_input(App *app, InputAction action)
             return true;
         }
         int cols = A_cols > 0 ? A_cols : 8;
-        int per = A_per > 0 ? A_per : 24;
+        int rows = A_rows > 0 ? A_rows : 3;
+        int pages = 1;
+        int old_page = ii_apps_page_for_focus(app, count, cols, rows, f,
+                                              &pages);
+        IiAppGrid ag;
+        ii_apps_page_layout(app, count, cols, rows, old_page, &ag, &pages);
+        bool to_dock = false;
         int next = f;
-        if (action == IN_LEFT) {
-            if (f % cols > 0) next = f - 1;
-        } else if (action == IN_RIGHT) {
-            if (f % cols < cols - 1 && f + 1 < count) next = f + 1;
-        } else if (action == IN_UP) {
-            if (f - cols >= 0) next = f - cols;
-        } else if (action == IN_DOWN) {
-            if (f + cols < count) next = f + cols;
-            else {
-                I.zone = II_ZONE_DOCK;
-                audio_play(SND_NAV);
-                if (I.dock_objs[I.dock_index] &&
-                    lv_obj_is_valid(I.dock_objs[I.dock_index]))
-                    ui_report_focus_widget(I.dock_objs[I.dock_index]);
-                return true;
-            }
+        ii_apps_grid_move(&ag, f, action, &next, &to_dock);
+        if (to_dock) {
+            I.zone = II_ZONE_DOCK;
+            audio_play(SND_NAV);
+            if (I.dock_objs[I.dock_index] &&
+                lv_obj_is_valid(I.dock_objs[I.dock_index]))
+                ui_report_focus_widget(I.dock_objs[I.dock_index]);
+            return true;
         }
         if (next != f && next >= 0 && next < count) {
-            int old_page = f / per;
-            int new_page = next / per;
+            int new_page = ii_apps_page_for_focus(app, count, cols, rows,
+                                                  next, NULL);
             app->app_focus = next;
             app->app_page = new_page;
             audio_play(SND_NAV);
@@ -7001,32 +7969,17 @@ static void ii_build_gallery(App *app)
     int inner_y = panel_y + gp;
     int inner_w = panel_w - gp * 2;
     int inner_h = panel_h - gp * 2;
-    int cols = 5;
-    if (inner_w < lh_px(760 * U)) cols = 4;
-    if (inner_w < lh_px(540 * U)) cols = 3;
-    if (cols < 2) cols = 2;
     int tgap = lh_px(18 * U);
     if (tgap < 4) tgap = 4;
-    int tile_w = 0, tile_h = 0, rows = 1;
-    for (int tries = 0; tries < 4; tries++) {
-        tile_w = (inner_w - tgap * (cols - 1)) / cols;
-        if (tile_w < 20) tile_w = 20;
-        tile_h = tile_w * 9 / 16;
-        if (tile_h < 20) tile_h = 20;
-        rows = (inner_h + tgap) / (tile_h + tgap);
-        if (rows < 1) rows = 1;
-        if (rows > 3) rows = 3;
-        if (rows >= 2 || cols <= 2) break;
-        cols--;
-    }
+    int cols = 5, rows = 3, tile_w = 0, tile_h = 0;
+    int grid_x0 = inner_x, gy0 = inner_y;
+    ii_grid_fit_gallery(inner_x, inner_y, inner_w, inner_h, tgap, U,
+                        &cols, &rows, &tile_w, &tile_h, &grid_x0, &gy0);
     int per = cols * rows;
     if (per < 1) per = 1;
     G_cols = cols;
     G_rows = rows;
     G_per = per;
-    int gh = rows * tile_h + (rows - 1) * tgap;
-    int gy0 = inner_y + (inner_h - gh) / 2;
-    if (gy0 < inner_y) gy0 = inner_y;
     int radius = (int)((float)tile_w * 0.12f);
     if (radius < 6) radius = 6;
 
@@ -7054,7 +8007,7 @@ static void ii_build_gallery(App *app)
         for (int li = 0; li < G_count; li++) {
             int idx = G_start + li;
             int r = li / cols, c = li % cols;
-            int x = inner_x + c * (tile_w + tgap);
+            int x = grid_x0 + c * (tile_w + tgap);
             int y = gy0 + r * (tile_h + tgap);
             G_tiles[li] = ii_gallery_make_tile(app, root, idx, x, y,
                                                tile_w, tile_h, radius, &k,
@@ -7242,23 +8195,19 @@ static bool ii_gallery_input(App *app, InputAction action)
         action == IN_DOWN) {
         int cols = G_cols > 0 ? G_cols : 5;
         int per = G_per > 0 ? G_per : 15;
-        int next = f;
-        if (action == IN_LEFT) {
-            if (f % cols > 0) next = f - 1;
-        } else if (action == IN_RIGHT) {
-            if (f % cols < cols - 1 && f + 1 < total) next = f + 1;
-        } else if (action == IN_UP) {
-            if (f - cols >= 0) next = f - cols;
-        } else if (action == IN_DOWN) {
-            if (f + cols < total) next = f + cols;
-            else {
-                I.zone = II_ZONE_DOCK;
-                audio_play(SND_NAV);
-                if (I.dock_objs[I.dock_index] &&
-                    lv_obj_is_valid(I.dock_objs[I.dock_index]))
-                    ui_report_focus_widget(I.dock_objs[I.dock_index]);
-                return true;
-            }
+        int start = (f / per) * per;
+        int page_count = total - start;
+        if (page_count > per) page_count = per;
+        bool to_dock = false;
+        int next = ii_paged_grid_step(f, start, page_count, cols, total,
+                                      per, action, &to_dock);
+        if (to_dock) {
+            I.zone = II_ZONE_DOCK;
+            audio_play(SND_NAV);
+            if (I.dock_objs[I.dock_index] &&
+                lv_obj_is_valid(I.dock_objs[I.dock_index]))
+                ui_report_focus_widget(I.dock_objs[I.dock_index]);
+            return true;
         }
         if (next != f && next >= 0 && next < total) {
             int old_page = f / per;
@@ -7388,7 +8337,7 @@ static void ii_build(App *app, lv_obj_t *root_unused)
 
     GameList list;
     ii_collect(app, &list);
-    Game *hero = ii_recent_game(&list);
+    Game *hero = ii_grid_hero(&list);
     if (!hero && list.count > 0) hero = list.items[0];
     int total = list.count;
     if (I.selected < 0) I.selected = 0;
@@ -7642,29 +8591,16 @@ static void ii_build(App *app, lv_obj_t *root_unused)
     int inner_y = panel_y + gp;
     int inner_w = panel_w - gp * 2;
     int inner_h = panel_h - gp * 2;
-    int cols = theme_style()->layout_ui.home_cols;
-    if (cols < 4 || cols > II_MAX_COLS) cols = 8;
-    int min_tw = lh_px(110 * U);
-    if (min_tw < 44) min_tw = 44;
-    int fit_cols = inner_w / min_tw;
-    if (fit_cols < cols) cols = fit_cols;
-    if (cols < 3) cols = 3;
-    if (cols > II_MAX_COLS) cols = II_MAX_COLS;
     int tgap = lh_px(18 * U);
     if (tgap < 4) tgap = 4;
-    int tile_w = (inner_w - tgap * (cols - 1)) / cols;
-    if (tile_w < 20) tile_w = 20;
-    int rows = (inner_h + tgap) / (tile_w + tgap);
-    if (rows < 1) rows = 1;
-    if (rows > II_MAX_ROWS) rows = II_MAX_ROWS;
+    int cols = 8, rows = 3, tile_w = 0, grid_x0 = inner_x, gy0 = inner_y;
+    ii_grid_fit_square(inner_x, inner_y, inner_w, inner_h, tgap, U,
+                       &cols, &rows, &tile_w, &grid_x0, &gy0);
     I.cols = cols;
     I.rows = rows;
 
     IiGrid grid;
     ii_grid_init(&grid, &list, hero, I.selected, cols, rows);
-    int gh = rows * tile_w + (rows - 1) * tgap;
-    int gy0 = inner_y + (inner_h - gh) / 2;
-    if (gy0 < inner_y) gy0 = inner_y;
     int base_radius = (int)((float)tile_w * 0.14f);
     if (base_radius < 6) base_radius = 6;
     int radius_cap = (int)((float)tile_w * 0.30f);
@@ -7673,14 +8609,14 @@ static void ii_build(App *app, lv_obj_t *root_unused)
     I.grid_panel_y = panel_y;
     I.grid_panel_w = panel_w;
     I.grid_panel_h = panel_h;
-    I.grid_inner_x = inner_x;
+    I.grid_inner_x = grid_x0;
     I.grid_inner_y = inner_y;
     I.grid_tile_w = tile_w;
     I.grid_tgap = tgap;
     I.grid_gy0 = gy0;
     I.grid_radius_cap = radius_cap;
-    I.grid_prev_item = grid.prev_item;
-    I.grid_next_item = grid.next_item;
+    I.grid_prev_item = ii_grid_edge_target(&grid, I.selected, -1);
+    I.grid_next_item = ii_grid_edge_target(&grid, I.selected, 1);
     I.page_index = grid.page;
     I.page_total = grid.pages;
     I.tile_U = U;
@@ -7824,7 +8760,7 @@ static void ii_build(App *app, lv_obj_t *root_unused)
             lv_anim_init(&a);
             lv_anim_set_var(&a, I.grid_layer);
             lv_anim_set_values(&a, from, 0);
-            lv_anim_set_duration(&a, 240);
+            lv_anim_set_duration(&a, theme_anim_ms(240));
             lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
             lv_anim_set_exec_cb(&a, ii_page_slide_exec);
             lv_anim_start(&a);
@@ -7854,6 +8790,9 @@ static bool ii_focus_grid_inplace(App *app, GameList *list, Game *hero,
             IiSkin k;
             ii_skin(&k, app);
             I.selected = next;
+            I.cur_layout.grid.sel = next;
+            I.grid_prev_item = ii_grid_edge_target(grid, next, -1);
+            I.grid_next_item = ii_grid_edge_target(grid, next, 1);
             I.zone = II_ZONE_GRID;
             Game *ng = ii_item_game(list, hero, next);
             ii_set_title_content(app, &k, ng, false);
@@ -7885,6 +8824,8 @@ static bool ii_focus_grid_inplace(App *app, GameList *list, Game *hero,
                                   I.tile_U);
     }
     I.selected = next;
+    I.grid_prev_item = ii_grid_edge_target(grid, next, -1);
+    I.grid_next_item = ii_grid_edge_target(grid, next, 1);
     Game *ng = ii_item_game(list, hero, next);
     ii_set_title_content(app, &k, ng, false);
     ui_report_focus_widget(I.tile_objs[new_local]);
@@ -7951,7 +8892,7 @@ static bool ii_input(App *app, InputAction action)
     if (action == IN_PAGE_PREV || action == IN_PAGE_NEXT) {
         GameList list;
         ii_collect(app, &list);
-        Game *hero = ii_recent_game(&list);
+        Game *hero = ii_grid_hero(&list);
         if (!hero && list.count > 0) hero = list.items[0];
         int total = list.count;
         if (total <= 0) {
@@ -7963,11 +8904,13 @@ static bool ii_input(App *app, InputAction action)
         IiGrid grid;
         ii_grid_init(&grid, &list, hero, I.selected, I.cols, I.rows);
         int dir = action == IN_PAGE_NEXT ? 1 : -1;
-        int next = dir > 0 ? grid.next_item : grid.prev_item;
+        int next = ii_grid_edge_target(&grid, I.selected, dir);
         if (next >= 0 && next < total && next != I.selected) {
             I.zone = II_ZONE_GRID;
-            I.grid_prev_item = grid.prev_item;
-            I.grid_next_item = grid.next_item;
+            I.grid_prev_item = ii_grid_edge_target(&grid, I.selected, -1);
+            I.grid_next_item = ii_grid_edge_target(&grid, I.selected, 1);
+            if (dir > 0) I.grid_next_item = next;
+            else I.grid_prev_item = next;
             audio_play(SND_NAV);
             if (ii_gpu_page_flip(app, dir)) {
                 game_list_free(&list);
@@ -8035,7 +8978,7 @@ static bool ii_input(App *app, InputAction action)
 
     GameList list;
     ii_collect(app, &list);
-    Game *hero = ii_recent_game(&list);
+    Game *hero = ii_grid_hero(&list);
     if (!hero && list.count > 0) hero = list.items[0];
     int total = list.count;
     if (total <= 0) {
@@ -8102,9 +9045,10 @@ static bool ii_input(App *app, InputAction action)
             }
             int dir = action == IN_RIGHT ? 1 : (action == IN_LEFT ? -1 : 0);
             if (dir != 0) {
-                I.grid_prev_item = grid.prev_item;
-                I.grid_next_item = grid.next_item;
-                if (ii_gpu_page_flip(app, dir)) {
+                I.grid_prev_item = ii_grid_edge_target(&grid, I.selected, -1);
+                I.grid_next_item = ii_grid_edge_target(&grid, I.selected, 1);
+                int edge = dir > 0 ? I.grid_next_item : I.grid_prev_item;
+                if (next == edge && ii_gpu_page_flip(app, dir)) {
                     audio_play(SND_NAV);
                     game_list_free(&list);
                     return true;
@@ -8171,10 +9115,7 @@ static void ii_clamp(App *app)
     if (I.dock_index >= II_DOCK_COUNT) I.dock_index = II_DOCK_COUNT - 1;
     if (app->screen == SCREEN_HOME) {
         if (H_pick_count <= 0) H_selected = 0;
-        else {
-            if (H_selected < 0) H_selected = 0;
-            if (H_selected >= H_pick_count) H_selected = H_pick_count - 1;
-        }
+        else if (H_selected >= H_pick_count) H_selected = H_pick_count - 1;
         return;
     }
     if (app->screen == SCREEN_APPS) {
@@ -8234,7 +9175,7 @@ static Game *ii_focused(App *app)
     }
     GameList list;
     ii_collect(app, &list);
-    Game *hero = ii_recent_game(&list);
+    Game *hero = ii_grid_hero(&list);
     if (!hero && list.count > 0) hero = list.items[0];
     Game *g = ii_item_game(&list, hero, I.selected);
     game_list_free(&list);
@@ -8246,6 +9187,10 @@ static void ii_resume(App *app)
 {
     ii_collect_invalidate();
     ii_update_status(app);
+    if (ii_toast_visible(app)) {
+        if (I.grid_override) ii_grid_override_disable(app);
+        return;
+    }
     if (app && (app->screen == SCREEN_GAMES ||
                 app->screen == SCREEN_FAVORITES) && I.grid_override) {
         if (!I.snap_bg_ok || !I.cur_layout.valid) {

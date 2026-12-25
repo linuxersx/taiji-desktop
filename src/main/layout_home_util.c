@@ -407,6 +407,11 @@ static uint32_t *lh_cover_decode_lvgl(const char *path, int w, int h)
     memset(&dsc, 0, sizeof(dsc));
     lv_image_decoder_args_t args;
     memset(&args, 0, sizeof(args));
+    /* Callers decode files by path to snapshot their pixels (avatar
+     * normalization/caching).  Bypass LVGL's path-keyed image cache so a
+     * replaced file at the same path (e.g. AccountsService icon) is never
+     * decoded from stale cached pixels. */
+    args.no_cache = true;
     uint32_t *px = NULL;
     if (lv_image_decoder_open(&dsc, (const void *)src, &args) == LV_RESULT_OK &&
         dsc.decoded) {
@@ -722,7 +727,8 @@ void lh_avatar_badge(App *app, lv_obj_t *parent, int x, int y, int d,
     lv_obj_remove_flag(torso, LV_OBJ_FLAG_CLICKABLE);
 }
 
-static bool lh_draw_wallpaper_path(const char *custom, lv_obj_t *parent,
+static bool lh_draw_wallpaper_path(const char *custom,
+                                   const char *theme_image, lv_obj_t *parent,
                                    int w, int h, int dim_percent,
                                    bool allow_theme_default)
 {
@@ -731,6 +737,8 @@ static bool lh_draw_wallpaper_path(const char *custom, lv_obj_t *parent,
     path[0] = '\0';
     if (custom && *custom && file_exists(custom)) {
         snprintf(path, sizeof(path), "%s", custom);
+    } else if (theme_image && *theme_image && file_exists(theme_image)) {
+        snprintf(path, sizeof(path), "%s", theme_image);
     } else if (allow_theme_default) {
         const char *root = taiji_asset_root();
         if (root && *root) {
@@ -770,8 +778,10 @@ bool lh_draw_wallpaper(App *app, lv_obj_t *parent, int w, int h,
 {
     const char *custom = app && app->config.wallpaper_path
                              ? app->config.wallpaper_path : NULL;
-    return lh_draw_wallpaper_path(custom, parent, w, h, dim_percent,
-                                  allow_theme_default);
+    const ThemeStyle *ts = theme_style();
+    const char *theme_image = ts && ts->wallpaper[0] ? ts->wallpaper : NULL;
+    return lh_draw_wallpaper_path(custom, theme_image, parent, w, h,
+                                  dim_percent, allow_theme_default);
 }
 
 bool lh_draw_lock_wallpaper(App *app, lv_obj_t *parent, int w, int h,
@@ -779,8 +789,13 @@ bool lh_draw_lock_wallpaper(App *app, lv_obj_t *parent, int w, int h,
 {
     const char *custom = app && app->config.lock_wallpaper_path
                              ? app->config.lock_wallpaper_path : NULL;
-    return lh_draw_wallpaper_path(custom, parent, w, h, dim_percent,
-                                  allow_theme_default);
+    const ThemeStyle *ts = theme_style();
+    const char *theme_image = ts
+        ? (ts->lock_wallpaper[0] ? ts->lock_wallpaper
+                                 : (ts->wallpaper[0] ? ts->wallpaper : NULL))
+        : NULL;
+    return lh_draw_wallpaper_path(custom, theme_image, parent, w, h,
+                                  dim_percent, allow_theme_default);
 }
 
 void lh_home_prepare(App *app, lv_obj_t **root_out, int *w_out, int *h_out)

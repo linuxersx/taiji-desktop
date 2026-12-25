@@ -16,6 +16,7 @@ enum {
 
 /* Builds the soft icy-sky wallpaper and its blurred copy at this size. */
 void backdrop_build(int w, int h);
+bool backdrop_is_ready(void);
 void backdrop_destroy(void);
 
 /* Dynamic wallpaper pipeline. Re-generates the base + blur and re-bakes every

@@ -137,7 +137,7 @@ typedef struct {
     int control_alpha;        /* flat control-centre panel opacity */
     char home_engine[24];     /* declarative home profile: switch | iisu | desktop */
     int theme_count;          /* allowed colour themes for this layout (0 = legacy all) */
-    char themes[8][16];       /* tokens: dark, light, sunset, forest */
+    char themes[8][128];      /* tokens or full colour theme names */
 } LayoutUiStyle;
 
 /* Named layout slots: fractions of the window with optional px clamps. */
@@ -172,8 +172,14 @@ typedef struct {
     int slot_count;
     ThemeSlot slots_compact[THEME_MAX_SLOTS];
     int slot_compact_count;
+    char wallpaper[1024];      /* optional theme background image */
+    char lock_wallpaper[1024]; /* optional lock-screen background image */
     char path[1024];    /* .ini path, empty for compiled-in presets */
     bool builtin;
+    /* Presence bits so a layout preset only overlays fields it really sets. */
+    uint32_t comp_mask;
+    bool has_shape;
+    bool has_responsive;
 } ThemeStyle;
 
 extern Palette PAL;
@@ -189,6 +195,10 @@ extern lv_font_t *FONT_CLOCK;
 
 void theme_init(void);
 void theme_set_scale(float scale);
+float theme_current_scale(void);
+/* Scale a transition duration by the active theme's [effects] anim_ms
+ * (180 ms = neutral/default). */
+int theme_anim_ms(int base_ms);
 void theme_set_preset(int preset);
 int theme_current_preset(void);
 const char *theme_preset_name(int preset);

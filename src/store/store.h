@@ -63,6 +63,13 @@ bool store_list_push(StorePackageList *list, const StorePackage *pkg);
 void store_list_free(StorePackageList *list);
 StorePackage *store_list_find(StorePackageList *list, const char *source,
                               const char *id);
+/* Classify a package into a store category from its backend group metadata
+ * and/or id/name/description text.  Used by the pacman backend, cache loader
+ * and flatpak backend so categories are not limited to packages whose repo
+ * happens to ship a Groups field. */
+const char *store_category_from_text(const char *id, const char *name,
+                                     const char *description,
+                                     const char *groups);
 
 int store_backend_count(void);
 StoreBackend *store_backend_at(int index);

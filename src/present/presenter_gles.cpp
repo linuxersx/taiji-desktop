@@ -1476,14 +1476,25 @@ public:
             glUniform1f(glGetUniformLocation(prog_, "u_slide_px"), slide_px_);
             glUniform2f(glGetUniformLocation(prog_, "u_slide_band"),
                         slide_top_, slide_bottom_);
+            /* Focus rects come from the LVGL framebuffer pixel space, while
+             * the shader compares them against the drawable pixel space
+             * (u_size = dw,dh).  At non-1.0 compositor output scales (e.g.
+             * 1.5 while an app is foreground) those differ: without this
+             * conversion the ring is drawn at framebuffer pixels on the
+             * larger drawable, shrinking and drifting toward the top-left. */
+            float fsx = (tex_w_ > 0) ? (float)dw / (float)tex_w_ : 1.0f;
+            float fsy = (tex_h_ > 0) ? (float)dh / (float)tex_h_ : 1.0f;
+            float frs = fsx < fsy ? fsx : fsy;
             glUniform4f(glGetUniformLocation(prog_, "u_focus"),
-                        focus_[0], focus_[1], focus_[2], focus_[3]);
+                        focus_[0] * fsx, focus_[1] * fsy,
+                        focus_[2] * fsx, focus_[3] * fsy);
             bool page_sliding = grid_mask &&
                 (grid_off_ > 0.5f || grid_off_ < -0.5f);
             glUniform1f(glGetUniformLocation(prog_, "u_focus_on"),
                         (!page_pass_ && focus_on_ && !slide_draw &&
                          !page_sliding) ? 1.0f : 0.0f);
-            glUniform1f(glGetUniformLocation(prog_, "u_focus_r"), focus_r_);
+            glUniform1f(glGetUniformLocation(prog_, "u_focus_r"),
+                        focus_r_ * frs);
             double now = (double)SDL_GetTicks() / 1000.0;
             glUniform1f(glGetUniformLocation(prog_, "u_phase"),
                         reduce_motion_ ? 0.0f

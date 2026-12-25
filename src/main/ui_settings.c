@@ -55,6 +55,7 @@ static void rail_clicked(lv_event_t *e)
     app->settings_row = 0;
     app->settings_page = 0;
     app->settings_on_rail = false;
+    app_settings_category_entered(app, app->settings_cat);
     app_rebuild(app);
     audio_play(SND_NAV);
 }
@@ -64,6 +65,15 @@ static void row_clicked(lv_event_t *e)
     SetClickCtx *ctx = lv_event_get_user_data(e);
     if (!ctx) return;
     App *app = ctx->app;
+    if (app->settings_submenu >= 0) {
+        app->settings_submenu_focus = ctx->index;
+        ui_update_settings(app);
+        if (ctx->index >= 0 && ctx->index < app->ui.settings_row_count &&
+            app->ui.settings_rows[ctx->index])
+            ui_focus_rainbow_animate(app->ui.settings_rows[ctx->index]);
+        app_settings_submenu_click(app, ctx->index);
+        return;
+    }
     app->settings_on_rail = false;
     app->settings_row = ctx->index;
     ui_update_settings(app);
@@ -87,6 +97,10 @@ static void row_clicked(lv_event_t *e)
 static void back_clicked(lv_event_t *e)
 {
     App *app = lv_event_get_user_data(e);
+    if (app && app->settings_submenu >= 0) {
+        app_settings_submenu_back(app);
+        return;
+    }
     app_goto_screen(app, SCREEN_HOME);
     audio_play(SND_BACK);
 }
@@ -418,9 +432,14 @@ void ui_build_settings(App *app)
     const char *subtitle = NULL;
     const char *cat_name = app->settings_license ? "开源许可" :
                            (app->settings_about ? "关于本机" :
-                            app_settings_category_name(app->settings_cat, &subtitle));
+                            (app->settings_submenu >= 0
+                                 ? app->settings_submenu_title
+                                 : app_settings_category_name(app->settings_cat,
+                                                              &subtitle)));
     if (app->settings_license) subtitle = "GPL-3.0-or-later 与第三方组件";
     else if (app->settings_about) subtitle = "版本与系统信息";
+    else if (app->settings_submenu >= 0)
+        app_settings_category_name(app->settings_cat, &subtitle);
     int inner = ui_clamp(L->settings_panel_w * 3 / 100, 14, 28);
     int panel_gutter = ui_clamp((int)((float)L->settings_panel_w * 0.018f), 14, 28);
     lv_font_t *title_font = L->w < 600 ? FONT_LG : FONT_XL;
@@ -544,10 +563,25 @@ void ui_build_settings(App *app)
         int list_w_full = L->settings_panel_w - inner * 2;
         int rw = list_w_full - panel_gutter;
         if (rw < 120) rw = list_w_full;
-        for (int row = 0; row < total; row++) {
+        bool submenu = app->settings_submenu >= 0;
+        int sub_n = submenu ? app_settings_submenu_count(app) : 0;
+        if (sub_n < 0) sub_n = 0;
+        int max_rows = (int)(sizeof(app->ui.settings_rows) /
+                             sizeof(app->ui.settings_rows[0]));
+        if (sub_n > max_rows) sub_n = max_rows;
+        int rows_n = submenu ? sub_n : total;
+        if (rows_n > max_rows) rows_n = max_rows;
+        for (int row = 0; row < rows_n; row++) {
             char title[256] = {0}, value[512] = {0};
             int kind = 0;
-            app_settings_row_info(app, row, title, sizeof(title), value, sizeof(value), &kind);
+            if (submenu) {
+                snprintf(title, sizeof(title), "%s",
+                         app_settings_submenu_option_label(app, row));
+                const char *note = app_settings_submenu_note(app, row);
+                snprintf(value, sizeof(value), "%s", note ? note : "");
+            } else {
+                app_settings_row_info(app, row, title, sizeof(title), value, sizeof(value), &kind);
+            }
             int ry = row * rh;
             /* Rows are rounded rectangles, not pills: the focus ring must
              * follow the element shape instead of its height. */
@@ -561,26 +595,32 @@ void ui_build_settings(App *app)
             else snprintf(right, sizeof(right), "%s", tail);
             lv_obj_t *r = ui_comp_setting_row(list, 0, ry, rw, rh,
                                               title, title_font, right, FONT_SM,
-                                              kind == 3);
+                                              kind == 3 || kind == 4);
             SetClickCtx *ctx = xmalloc(sizeof(*ctx));
             ctx->app = app;
             ctx->index = row;
             lv_obj_add_event_cb(r, row_clicked, LV_EVENT_CLICKED, ctx);
             lv_obj_add_event_cb(r, free_ctx, LV_EVENT_DELETE, ctx);
-            app->ui.settings_rows[app->ui.settings_row_count++] = r;
+            if (app->ui.settings_row_count <
+                (int)(sizeof(app->ui.settings_rows) /
+                      sizeof(app->ui.settings_rows[0])))
+                app->ui.settings_rows[app->ui.settings_row_count++] = r;
         }
-        if (total == 0) {
-            ui_label(list, "这个分类暂时没有可调整的项目。", FONT_MD, PAL.text2,
-                     0, 0, rw, 30);
+        if (rows_n == 0) {
+            ui_label(list, submenu ? "没有可用项目"
+                                   : "这个分类暂时没有可调整的项目。",
+                     FONT_MD, PAL.text2, 0, 0, rw, 30);
         }
         /* No bottom fade on the settings list: the dark strip read as a
          * black bar under the last row.  The list still scrolls. */
         lv_obj_update_layout(list);
-        if (g_set_rows_scroll_y > 0)
+        int focus_row = submenu ? app->settings_submenu_focus
+                                : app->settings_row;
+        if (!submenu && g_set_rows_scroll_y > 0)
             lv_obj_scroll_to_y(list, g_set_rows_scroll_y, LV_ANIM_OFF);
-        if (total > 0 && app->settings_row >= 0 &&
-            app->settings_row < app->ui.settings_row_count) {
-            ui_scroll_into_view(app->ui.settings_rows[app->settings_row], false);
+        if (rows_n > 0 && focus_row >= 0 &&
+            focus_row < app->ui.settings_row_count) {
+            ui_scroll_into_view(app->ui.settings_rows[focus_row], false);
             lv_obj_invalidate(list);
             lv_obj_invalidate(lv_screen_active());
         }
@@ -638,7 +678,10 @@ void ui_update_settings(App *app)
     }
     if (app->ui.settings_hint_label) {
         char hintbuf[160];
-        if (app->settings_on_rail)
+        if (app->settings_submenu >= 0)
+            ui_button_hint(app, hintbuf, sizeof(hintbuf),
+                           "{A} 确认 / {B} 返回");
+        else if (app->settings_on_rail)
             ui_button_hint(app, hintbuf, sizeof(hintbuf),
                            app->layout.w < 600 ? "{A} 进入"
                                                : "{A} 进入 / {B} 返回");
@@ -676,6 +719,24 @@ void ui_update_settings(App *app)
         if (lbl)
             lv_obj_set_style_text_color(lbl,
                 lv_color_hex(PAL.text), 0);
+    }
+    if (app->settings_submenu >= 0) {
+        int focus = app->settings_submenu_focus;
+        for (int i = 0; i < app->ui.settings_row_count; i++) {
+            lv_obj_t *row = app->ui.settings_rows[i];
+            if (!row) continue;
+            bool sel = i == focus;
+            lv_obj_set_style_bg_opa(row, 0, 0);
+            lv_obj_set_style_border_width(row, 0, 0);
+            lv_obj_set_style_border_opa(row, 0, 0);
+            ui_set_focus_ring(row, sel,
+                              ui_focus_accent(app->settings_cat * 100 + i));
+            if (sel) ui_scroll_into_view(row, false);
+        }
+        if (g_set_rows_list && lv_obj_is_valid(g_set_rows_list))
+            g_set_rows_scroll_y = (int)lv_obj_get_scroll_y(g_set_rows_list);
+        lv_obj_invalidate(lv_screen_active());
+        return;
     }
     for (int i = 0; i < app->ui.settings_row_count; i++) {
         bool sel = !app->settings_on_rail && app->settings_row == i;

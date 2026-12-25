@@ -282,18 +282,11 @@ static void name_list_free(NameList *list)
     list->count = 0;
 }
 
-static const char *category_for(const PkgInfo *info)
+static const char *category_for(const char *id, const char *name,
+                                const PkgInfo *info)
 {
-    const char *g = info->groups;
-    if (strstr(g, "game")) return "games";
-    if (strstr(g, "development") || strstr(g, "devel")) return "development";
-    if (strstr(g, "multimedia") || strstr(g, "sound") || strstr(g, "video"))
-        return "media";
-    if (strstr(g, "network") || strstr(g, "internet")) return "network";
-    if (strstr(g, "system") || strstr(g, "base")) return "system";
-    if (strstr(g, "xorg") || strstr(g, "gnome") || strstr(g, "kde"))
-        return "desktop";
-    return "utility";
+    return store_category_from_text(id, name, info ? info->description : NULL,
+                                    info ? info->groups : NULL);
 }
 
 static void find_icon(const char *name, char *out, size_t n)
@@ -405,10 +398,12 @@ static bool pacman_refresh(StoreBackend *self, StorePackageList *out,
             if (info) {
                 snprintf(pkg.description, sizeof(pkg.description), "%s", info->description);
                 snprintf(pkg.license, sizeof(pkg.license), "%s", info->license);
-                snprintf(pkg.category, sizeof(pkg.category), "%s", category_for(info));
+                snprintf(pkg.category, sizeof(pkg.category), "%s",
+                         category_for(pkg.id, pkg.name, info));
                 pkg.size_kb = info->size_kb;
             } else {
-                snprintf(pkg.category, sizeof(pkg.category), "utility");
+                snprintf(pkg.category, sizeof(pkg.category), "%s",
+                         category_for(pkg.id, pkg.name, NULL));
             }
             pkg.installed = name_in_list(&installed, name);
             if (pkg.installed) {

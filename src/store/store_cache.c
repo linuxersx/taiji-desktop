@@ -91,6 +91,12 @@ bool store_cache_load(const char *source, StorePackageList *out)
         snprintf(pkg.description, sizeof(pkg.description), "%s", fields[5]);
         snprintf(pkg.license, sizeof(pkg.license), "%s", fields[6]);
         snprintf(pkg.category, sizeof(pkg.category), "%s", fields[7]);
+        if (!pkg.category[0] || strcmp(pkg.category, "utility") == 0) {
+            const char *cat = store_category_from_text(
+                pkg.id, pkg.name, pkg.description, NULL);
+            if (cat && strcmp(cat, "utility") != 0)
+                snprintf(pkg.category, sizeof(pkg.category), "%s", cat);
+        }
         snprintf(pkg.icon, sizeof(pkg.icon), "%s", fields[8]);
         pkg.size_kb = atoll(fields[9]);
         pkg.installed = atoi(fields[10]) != 0;

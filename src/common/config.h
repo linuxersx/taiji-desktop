@@ -54,6 +54,7 @@ typedef struct {
     int app_scale;      /* 0 = follow ui_scale, else 100..200 percent */
     int refresh_hz;     /* 0 = auto, otherwise a panel-supported rate limit */
     int render_scale;   /* 50..100, internal render resolution percent */
+    int auto_screen_off_sec; /* idle timeout before auto lock/screen-off */
     char renderer[16];  /* opengl, opengles2, vulkan */
     bool reduce_motion;
     int glass_opacity;  /* 20..100 percent, iiSU/flat glass panels */
@@ -76,6 +77,9 @@ typedef struct {
     bool fan_persist;
     bool fan_auto;
     int fan_percent;        /* 5..100 */
+    char ssh_user[64];
+    char ssh_password[128];
+    int ssh_port;           /* 1..65535 */
 } Config;
 
 void config_init(Config *c);

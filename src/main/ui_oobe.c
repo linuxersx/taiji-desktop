@@ -89,6 +89,8 @@ static void oobe_clicked(lv_event_t *e)
     OobeClickCtx *ctx = lv_event_get_user_data(e);
     if (!ctx || !ctx->app) return;
     ctx->app->oobe_focus = ctx->index;
+    if (ctx->app->oobe_step == OOBE_STEP_LAYOUT)
+        oobe_layout_mark_touched();
     oobe_input(ctx->app, IN_CONFIRM);
 }
 
@@ -131,6 +133,26 @@ static void oobe_set_label(lv_obj_t *label, const char *text)
     const char *cur = lv_label_get_text(label);
     if (cur && strcmp(cur, text) == 0) return;
     lv_label_set_text(label, text);
+}
+
+/* Theme/layout names in the INI files are bilingual ("中文 / English").
+ * Keep the matching half for the active OOBE language. */
+static void oobe_display_name(const char *full, char *out, size_t n)
+{
+    if (!out || n == 0) return;
+    out[0] = '\0';
+    if (!full || !*full) return;
+    const char *sep = strstr(full, " / ");
+    if (i18n_language() == 1) {
+        if (sep && sep[3]) snprintf(out, n, "%s", sep + 3);
+        else snprintf(out, n, "%s", full);
+        return;
+    }
+    const char *slash = strstr(full, " /");
+    size_t len = slash ? (size_t)(slash - full) : strlen(full);
+    if (len >= n) len = n - 1;
+    memcpy(out, full, len);
+    out[len] = '\0';
 }
 
 static const char *const OOBE_WORLD_ZONES[] = {
@@ -430,12 +452,9 @@ static void oobe_theme(App *app, lv_obj_t *parent, int x, int w, int y, int h)
         }
         char label[64];
         if (i == 0) {
-            snprintf(label, sizeof(label), "%s", "自动");
+            snprintf(label, sizeof(label), "%s", tr("自动"));
         } else {
-            const char *full = theme_preset_name(i - 1);
-            const char *sep = strstr(full, " /");
-            int m = sep ? (int)(sep - full) : (int)strlen(full);
-            snprintf(label, sizeof(label), "%.*s", m, full);
+            oobe_display_name(theme_preset_name(i - 1), label, sizeof(label));
         }
         lv_obj_t *name = ui_label_center(card, label, FONT_SM, oobe_fg(),
                                          0, ch - title_h - sub_h - 10,
@@ -459,9 +478,7 @@ static void oobe_theme(App *app, lv_obj_t *parent, int x, int w, int y, int h)
 
 static void oobe_layout(App *app, lv_obj_t *parent, int x, int w, int y, int h)
 {
-    int n = theme_layout_count() + 1;
-    if (n < 1) n = 1;
-    if (n > 4) n = 4;
+    int n = oobe_layout_option_count();
     int gap = 12;
     int cw = (w - gap * (n - 1)) / n;
     int ch = ui_clamp(h * 48 / 100, 104, 168);
@@ -518,18 +535,15 @@ static void oobe_layout(App *app, lv_obj_t *parent, int x, int w, int y, int h)
         }
         char label[96];
         if (i == 0) {
-            snprintf(label, sizeof(label), "%s", tr("跟随主题"));
+            snprintf(label, sizeof(label), "%s", tr("原生桌面"));
         } else {
-            const char *full = theme_layout_name(i - 1);
-            const char *sep = strstr(full, " /");
-            int m = sep ? (int)(sep - full) : (int)strlen(full);
-            snprintf(label, sizeof(label), "%.*s", m, full);
+            oobe_display_name(theme_layout_name(i - 1), label, sizeof(label));
         }
         lv_obj_t *name = ui_label_center(card, label, FONT_SM, oobe_fg(),
                                          0, ch - title_h - sub_h - 10,
                                          cw, title_h);
         lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
-        const char *desc = "跟随当前主题";
+        const char *desc = "原生游戏桌面布局";
         if (i > 0) {
             const char *full = theme_layout_name(i - 1);
             if (strstr(full, "iiSU") || strstr(full, "iisu"))
@@ -556,7 +570,9 @@ static void oobe_avatar_preview(App *app, lv_obj_t *parent, int x, int y,
     lv_obj_t *card = ui_comp_card(parent, x, y, w, h, 16);
     int av_d = ui_clamp(ui_min(w - 32, h - xs - sm - 48), 56, 150);
     int ax = (w - av_d) / 2;
-    int ay = 14;
+    int group_h = av_d + 10 + xs + 2 + sm;
+    int ay = (h - group_h) / 2;
+    if (ay < 12) ay = 12;
     lv_obj_t *circle = ui_obj(card, ax, ay, av_d, av_d, av_d / 2,
                               PAL.accent);
     lv_obj_set_style_bg_opa(circle, 255, 0);
@@ -570,8 +586,14 @@ static void oobe_avatar_preview(App *app, lv_obj_t *parent, int x, int y,
             lv_obj_t *img = lv_image_create(circle);
             lv_obj_remove_style_all(img);
             lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_set_pos(img, 0, 0);
-            lv_obj_set_size(img, av_d, av_d);
+            int cw = lv_obj_get_width(circle);
+            int ch = lv_obj_get_height(circle);
+            if (cw <= 0 || ch <= 0) {
+                cw = ui_scale_x(av_d);
+                ch = ui_scale_y(av_d);
+            }
+            lv_obj_set_size(img, cw, ch);
+            lv_obj_center(img);
             lv_image_set_src(img, src);
             lv_image_set_inner_align(img, LV_IMAGE_ALIGN_COVER);
             free(src);
@@ -595,6 +617,13 @@ static void oobe_avatar_preview(App *app, lv_obj_t *parent, int x, int y,
                     app->avatar_path[0] ? tr("已自定义") : tr("默认"),
                     FONT_SM, oobe_accent(), 0, ty + xs + 2, w, sm);
     lv_label_set_long_mode(st, LV_LABEL_LONG_DOT);
+}
+
+static int g_oobe_avatar_cols = 4;
+
+int ui_oobe_avatar_cols(void)
+{
+    return g_oobe_avatar_cols > 0 ? g_oobe_avatar_cols : 4;
 }
 
 static void oobe_avatar(App *app, lv_obj_t *parent, int x, int w, int y, int h)
@@ -631,52 +660,81 @@ static void oobe_avatar(App *app, lv_obj_t *parent, int x, int w, int y, int h)
     int gutter = 14;
     int row_w = rw - gutter;
     if (row_w < 140) row_w = rw;
+    int cols = row_w >= 420 ? 4 : (row_w >= 280 ? 3 : 2);
+    g_oobe_avatar_cols = cols;
+    int tile_gap = 12;
+    int tile_w = (row_w - tile_gap * (cols - 1)) / cols;
+    if (tile_w < 56) tile_w = 56;
+    int xs = ui_text_height(FONT_XS);
     int sm = ui_text_height(FONT_SM);
-    for (int i = 0; i < rows; i++) {
+    int td = ui_clamp(tile_w - 26, 40, 88);
+    int label_h = xs * 2;
+    int tile_h = 10 + td + 6 + label_h + 10;
+    int grid_rows = nb > 0 ? (nb + cols - 1) / cols : 0;
+    int grid_h = grid_rows > 0 ? grid_rows * tile_h + (grid_rows - 1) * tile_gap : 0;
+    for (int i = 0; i < nb; i++) {
+        int col = i % cols;
+        int row_i = i / cols;
+        int tx = col * (tile_w + tile_gap);
+        int ty = row_i * (tile_h + tile_gap);
         bool sel = app->oobe_focus == i;
-        lv_obj_t *row = ui_comp_row(list, 0, i * (rh + 6), row_w, rh, 10);
+        lv_obj_t *tile = ui_comp_card(list, tx, ty, tile_w, tile_h, 14);
+        if (sel) {
+            ui_report_focus_widget(tile);
+            app->ui.oobe_focus_obj = tile;
+        }
+        lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
+        const char *path = user_avatar_builtin_path(i);
+        lv_obj_t *th = ui_obj(tile, (tile_w - td) / 2, 10, td, td, td / 2,
+                              PAL.accent);
+        lv_obj_set_style_bg_opa(th, 255, 0);
+        lv_obj_set_style_clip_corner(th, true, 0);
+        lv_obj_add_flag(th, LV_OBJ_FLAG_USER_1);
+        if (path && file_exists(path)) {
+            char *src = ui_img_src(path);
+            if (src) {
+                lv_obj_t *img = lv_image_create(th);
+                lv_obj_remove_style_all(img);
+                lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE |
+                                            LV_OBJ_FLAG_SCROLLABLE);
+                int tw = lv_obj_get_width(th);
+                int thh = lv_obj_get_height(th);
+                if (tw <= 0 || thh <= 0) {
+                    tw = ui_scale_x(td);
+                    thh = ui_scale_y(td);
+                }
+                lv_obj_set_size(img, tw, thh);
+                lv_obj_center(img);
+                lv_image_set_src(img, src);
+                lv_image_set_inner_align(img, LV_IMAGE_ALIGN_COVER);
+                free(src);
+            }
+        }
+        const char *lbl = user_avatar_builtin_label(i);
+        lv_obj_t *ll = ui_label(tile, lbl ? lbl : "avatar", FONT_XS,
+                                oobe_fg(), 6, 10 + td + 6,
+                                tile_w - 12, label_h);
+        lv_obj_set_style_text_align(ll, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(ll, LV_LABEL_LONG_WRAP);
+        oobe_clickable(app, tile, i);
+    }
+    for (int i = nb; i < rows; i++) {
+        int ai = i - nb;
+        int ay = grid_h + (grid_h > 0 ? 16 : 0) + ai * (rh + 6);
+        bool sel = app->oobe_focus == i;
+        lv_obj_t *row = ui_comp_row(list, 0, ay, row_w, rh, 10);
         if (sel) {
             ui_report_focus_widget(row);
             app->ui.oobe_focus_obj = row;
         }
-        int tx = 14;
-        if (i < nb) {
-            const char *path = user_avatar_builtin_path(i);
-            int td = ui_clamp(rh - 12, 22, 34);
-            lv_obj_t *th = ui_obj(row, 8, (rh - td) / 2, td, td, td / 2,
-                                  PAL.accent);
-            lv_obj_set_style_bg_opa(th, 255, 0);
-            lv_obj_set_style_clip_corner(th, true, 0);
-            lv_obj_add_flag(th, LV_OBJ_FLAG_USER_1);
-            if (path && file_exists(path)) {
-                char *src = ui_img_src(path);
-                if (src) {
-                    lv_obj_t *img = lv_image_create(th);
-                    lv_obj_remove_style_all(img);
-                    lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE |
-                                                LV_OBJ_FLAG_SCROLLABLE);
-                    lv_obj_set_pos(img, 0, 0);
-                    lv_obj_set_size(img, td, td);
-                    lv_image_set_src(img, src);
-                    lv_image_set_inner_align(img, LV_IMAGE_ALIGN_COVER);
-                    free(src);
-                }
-            }
-            tx = 8 + td + 12;
-            const char *lbl = user_avatar_builtin_label(i);
-            lv_obj_t *ll = ui_label(row, lbl ? lbl : "avatar", FONT_SM,
-                                    oobe_fg(), tx, (rh - sm) / 2,
-                                    row_w - tx - 12, sm);
-            lv_label_set_long_mode(ll, LV_LABEL_LONG_DOT);
-        } else {
-            const char *label = i == nb ? tr("选择图片…") :
-                                (i == nb + 1 ? tr("恢复默认头像") :
-                                               tr("下一步"));
-            lv_obj_t *ll = ui_label(row, label, FONT_SM,
-                                    i == nb + 2 ? oobe_accent() : oobe_fg(),
-                                    tx, (rh - sm) / 2, row_w - tx - 12, sm);
-            lv_label_set_long_mode(ll, LV_LABEL_LONG_DOT);
-        }
+        const char *label = i == nb ? tr("选择图片…") :
+                            (i == nb + 1 ? tr("恢复默认头像") :
+                                           tr("下一步"));
+        lv_obj_t *ll = ui_label(row, label, FONT_SM,
+                                i == nb + 2 ? oobe_accent() : oobe_fg(),
+                                14, (rh - sm) / 2, row_w - 28, sm);
+        lv_obj_set_style_text_align(ll, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(ll, LV_LABEL_LONG_DOT);
         oobe_clickable(app, row, i);
     }
     lv_obj_update_layout(list);
@@ -715,6 +773,26 @@ static void oobe_choice_rows(App *app, lv_obj_t *parent, int x, int y, int w,
     }
 }
 
+static int oobe_status_card_height(const char *sub)
+{
+    int xs = ui_text_height(FONT_XS);
+    int sm = ui_text_height(FONT_SM);
+    int ch = 12 + xs + 6 + sm;
+    if (sub && *sub) ch += 10 + xs;
+    return ch + 12;
+}
+
+static int oobe_choice_rows_height(App *app)
+{
+    int sm = ui_text_height(FONT_SM);
+    int xs = ui_text_height(FONT_XS);
+    int inner = sm + 4 + xs;
+    int rh = inner + 20;
+    int min_rh = ui_clamp(app->layout.h * 10 / 100, 40, 64);
+    if (rh < min_rh) rh = min_rh;
+    return 2 * rh + 8;
+}
+
 static int oobe_status_card(App *app, lv_obj_t *parent, int x, int y, int w,
                             const char *title, const char *value,
                             const char *sub)
@@ -724,9 +802,7 @@ static int oobe_status_card(App *app, lv_obj_t *parent, int x, int y, int w,
     int sm = ui_text_height(FONT_SM);
     /* Title + value + optional sub line, with the same padding rhythm.  The
      * previous fixed 62..96 px card cut the third line on small layouts. */
-    int ch = 12 + xs + 6 + sm;
-    if (sub && *sub) ch += 10 + xs;
-    ch += 12;
+    int ch = oobe_status_card_height(sub);
     lv_obj_t *card = ui_comp_card(parent, x, y, w, ch, 14);
     ui_label(card, title, FONT_XS, oobe_fg(), 16, 12, w - 32, xs);
     lv_obj_t *v = ui_label(card, value, FONT_SM, oobe_fg(), 16, 12 + xs + 6,
@@ -742,7 +818,6 @@ static int oobe_status_card(App *app, lv_obj_t *parent, int x, int y, int w,
 
 static void oobe_network(App *app, lv_obj_t *parent, int x, int w, int y, int h)
 {
-    (void)h;
     char status[256];
     if (app->wifi.current_ssid[0])
         snprintf(status, sizeof(status), "%s", app->wifi.current_ssid);
@@ -751,15 +826,25 @@ static void oobe_network(App *app, lv_obj_t *parent, int x, int w, int y, int h)
     else
         snprintf(status, sizeof(status), "%s", "未连接");
     char sub[192];
-    if (app->wifi.current_ssid[0])
-        snprintf(sub, sizeof(sub), "已连接，蓝牙%s",
-                 app->bt.enabled ? "已开启" : "已关闭");
-    else
-        snprintf(sub, sizeof(sub), "连接后才能使用应用商店，蓝牙%s",
-                 app->bt.enabled ? "已开启" : "已关闭");
-    int card_h = oobe_status_card(app, parent, x, y, w, "当前网络与蓝牙",
+    const char *bt = app->bt.enabled ? tr("蓝牙已开启") : tr("蓝牙已关闭");
+    if (app->wifi.current_ssid[0]) {
+        if (i18n_language() == 1)
+            snprintf(sub, sizeof(sub), "Connected, %s", bt);
+        else
+            snprintf(sub, sizeof(sub), "已连接，%s", bt);
+    } else {
+        if (i18n_language() == 1)
+            snprintf(sub, sizeof(sub), "Connect to use the app store, %s", bt);
+        else
+            snprintf(sub, sizeof(sub), "连接后才能使用应用商店，%s", bt);
+    }
+    int card_h_est = oobe_status_card_height(sub);
+    int total = card_h_est + 14 + oobe_choice_rows_height(app);
+    int cy = y + (h > total ? (h - total) / 2 : 0);
+    if (cy < y) cy = y;
+    int card_h = oobe_status_card(app, parent, x, cy, w, "当前网络与蓝牙",
                                   status, sub);
-    int cy = y + card_h + 14;
+    cy += card_h + 14;
     oobe_choice_rows(app, parent, x, cy, w,
                      "打开网络与蓝牙设置", "扫描并连接 Wi-Fi / 蓝牙设备",
                      "下一步", "稍后也可以在控制中心连接");
@@ -767,14 +852,20 @@ static void oobe_network(App *app, lv_obj_t *parent, int x, int w, int y, int h)
 
 static void oobe_games(App *app, lv_obj_t *parent, int x, int w, int y, int h)
 {
-    (void)h;
-    int card_h = oobe_status_card(app, parent, x, y, w, "游戏目录",
-                                  app->oobe_rom[0] ? app->oobe_rom : "未选择",
-                                  app->oobe_rom[0] ? "完成后会扫描这个目录" :
-                                  "选择存放 ROM 的文件夹");
-    int cy = y + card_h + 14;
-    char sub0[128];
-    ui_button_hint(app, sub0, sizeof(sub0), tr("输入路径，或按 {Y} 浏览选择"));
+    const char *value = app->oobe_rom[0] ? app->oobe_rom : "未选择";
+    const char *sub = app->oobe_rom[0] ? "完成后会扫描这个目录" :
+                      "选择存放 ROM 的文件夹";
+    char base_sub[128];
+    char sub0[192];
+    ui_button_hint(app, base_sub, sizeof(base_sub), tr("输入路径，或按 {Y} 浏览选择"));
+    snprintf(sub0, sizeof(sub0), "%s", base_sub);
+    int card_h_est = oobe_status_card_height(sub);
+    int total = card_h_est + 14 + oobe_choice_rows_height(app);
+    int cy = y + (h > total ? (h - total) / 2 : 0);
+    if (cy < y) cy = y;
+    int card_h = oobe_status_card(app, parent, x, cy, w, "游戏目录",
+                                  value, sub);
+    cy += card_h + 14;
     oobe_choice_rows(app, parent, x, cy, w,
                      "选择目录", sub0,
                      "下一步", "稍后也可以在文件页添加");
@@ -789,10 +880,16 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
     int rw = block_w - lw - gap;
 
     char recap[600];
+    char theme_buf[80];
     const char *lang = app->config.language == 1 ? "English" : tr("中文");
     const char *tz = app_timezone_option_id(app, app->oobe_tz);
-    const char *theme = app->config.theme_auto ? tr("自动") :
-                        theme_preset_name(app->config.theme);
+    const char *theme;
+    if (app->config.theme_auto) theme = tr("自动");
+    else {
+        oobe_display_name(theme_preset_name(app->config.theme),
+                          theme_buf, sizeof(theme_buf));
+        theme = theme_buf;
+    }
     const char *net = app->wifi.current_ssid[0] ? app->wifi.current_ssid :
                       tr("未连接");
     const char *games = app->oobe_rom[0] ? app->oobe_rom : tr("未选择");
@@ -825,7 +922,10 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
                  backend_display_refresh_hz(&app->backend));
     else
         snprintf(v1, sizeof(v1), "%d Hz", app->config.refresh_hz);
-    snprintf(v2, sizeof(v2), "%d %s", app->config.max_paused_apps, tr("个"));
+    if (i18n_language() == 1)
+        snprintf(v2, sizeof(v2), "%d", app->config.max_paused_apps);
+    else
+        snprintf(v2, sizeof(v2), "%d %s", app->config.max_paused_apps, tr("个"));
     snprintf(v3, sizeof(v3), "%s", app->config.low_power ? tr("开启") : tr("关闭"));
     snprintf(v4, sizeof(v4), "%s", app->config.sound ? tr("开启") : tr("关闭"));
 
@@ -910,21 +1010,10 @@ static void oobe_other(App *app, lv_obj_t *parent, int x, int w, int y, int h)
 void ui_build_oobe(App *app)
 {
     UiLayout *L = &app->layout;
-    /* Use the same page bootstrap as the rest of the UI: the glass cards
-     * sample the shared baked wallpaper instead of falling back to a flat
-     * solid fill. */
+    /* Use the same page bootstrap as Game Desktop: the baked backdrop draws
+     * the selected built-in wallpaper (OOBE is fixed to Deep Space while setup
+     * runs, never the iiSU Wii U wallpaper). */
     ui_page_glass_backdrop(app);
-    /* OOBE must follow the active light/dark theme even when the compositor
-     * wallpaper layer is present; otherwise light-theme copy lands on the
-     * compositor's dark wallpaper. */
-    {
-        lv_obj_t *bg = ui_obj(app->ui.root, 0, 0, L->w, L->h, 0, PAL.bg);
-        lv_obj_set_style_bg_opa(bg, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_grad_color(bg, lv_color_hex(PAL.bg_bottom), 0);
-        lv_obj_set_style_bg_grad_dir(bg, LV_GRAD_DIR_VER, 0);
-        lh_draw_wallpaper(app, app->ui.root, ui_scale_x(L->w),
-                          ui_scale_y(L->h), app->config.bg_dim, true);
-    }
     if (!app->oobe) return;
 
     app->ui.oobe_big_clock = NULL;

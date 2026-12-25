@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#define _GNU_SOURCE
 #include "app.h"
 #include "ui_glass_components.h"
 #include "ui_glass_backdrop.h"
@@ -196,27 +197,28 @@ static void rebuild_filter(App *app)
     if (app->store_all.count <= 0) return;
     app->store_filter = xmalloc(sizeof(int) * (size_t)app->store_all.count);
     if (app->store_category == 0 && !app->store_search[0]) {
+        unsigned char *seen = xmalloc((size_t)app->store_all.count);
+        memset(seen, 0, (size_t)app->store_all.count);
         for (int f = 0; f < app->store_featured_count; f++) {
             for (int i = 0; i < app->store_all.count; i++) {
+                if (seen[i]) continue;
                 if (!pkg_matches_active(app, &app->store_all.items[i])) continue;
                 if (strcmp(app->store_all.items[i].id, app->store_featured[f]) != 0)
                     continue;
-                bool dup = false;
-                for (int k = 0; k < app->store_filter_count; k++)
-                    if (app->store_filter[k] == i) dup = true;
-                if (!dup) app->store_filter[app->store_filter_count++] = i;
+                seen[i] = 1;
+                app->store_filter[app->store_filter_count++] = i;
                 break;
             }
         }
-        if (app->store_filter_count == 0) {
-            for (int i = 0; i < app->store_all.count && app->store_filter_count < 24; i++) {
-                StorePackage *p = &app->store_all.items[i];
-                if (!pkg_matches_active(app, p)) continue;
-                if (p->description[0] && p->category[0] &&
-                    strcmp(p->category, "system") != 0)
-                    app->store_filter[app->store_filter_count++] = i;
-            }
+        /* After the curated featured picks, keep browsing the rest of the
+         * active source instead of stopping at a short fixed list. */
+        for (int i = 0; i < app->store_all.count; i++) {
+            if (seen[i]) continue;
+            if (!pkg_matches_active(app, &app->store_all.items[i])) continue;
+            seen[i] = 1;
+            app->store_filter[app->store_filter_count++] = i;
         }
+        free(seen);
     } else {
         for (int i = 0; i < app->store_all.count; i++) {
             StorePackage *p = &app->store_all.items[i];
@@ -1184,20 +1186,6 @@ static bool store_iisu_layout(void)
     return st->layout[0] && strcmp(st->layout, "iisu_home") == 0;
 }
 
-/* Both iiSU and Switch use the translucent wallpaper-backed shell for the
- * store category rail; Desktop keeps its flat panel. */
-static bool store_glass_layout(void)
-{
-    const ThemeStyle *st = theme_style();
-    if (!st) return false;
-    const char *engine = st->layout_ui.home_engine;
-    if (engine && *engine)
-        return strcmp(engine, "iisu") == 0 || strcmp(engine, "switch") == 0;
-    const char *id = st->layout;
-    return id && (strcmp(id, "iisu_home") == 0 ||
-                  strcmp(id, "switch_home") == 0);
-}
-
 static void store_apply_glass_panel(App *app, lv_obj_t *panel, int radius,
                                     bool shadow)
 {
@@ -1260,16 +1248,13 @@ void ui_build_store(App *app)
     }
 
     lv_obj_t *side = ui_comp_card(app->ui.root, side_x, L->rail_y, side_w, side_h, 18);
-    if (store_glass_layout()) {
+    if (flat) {
+        /* Flat Switch/iiSU rail keeps its translucent flat tint. */
         store_apply_glass_panel(app, side, 28, true);
     } else {
-        if (flat) {
-            lv_obj_set_style_bg_color(side, lv_color_hex(PAL.card), 0);
-            lv_obj_set_style_bg_opa(side, LV_OPA_COVER, 0);
-            lv_obj_set_style_radius(side, 28, 0);
-        } else {
-            lv_obj_set_style_bg_opa(side, LV_OPA_TRANSP, 0);
-        }
+        /* Game Desktop: keep the presenter glass surface created by
+         * ui_comp_card; an opaque/tinted fill here covered the liquid glass. */
+        lv_obj_set_style_bg_opa(side, LV_OPA_TRANSP, 0);
         lv_obj_set_style_border_width(side, 1, 0);
         lv_obj_set_style_border_color(side, lv_color_hex(PAL.border), 0);
     }
@@ -1757,6 +1742,11 @@ void ui_build_store(App *app)
         int act_h = ui_text_height(FONT_SM);
         ui_label(actbtn, act, FONT_SM, PAL.accent2, 8,
                  (28 - act_h) / 2, pw - 56, act_h);
+        /* The detail sheet covers the card grid; move the presenter focus
+         * frame onto the sheet's action button (or drop it for protected
+         * packages) so it no longer floats over the popup at the old card. */
+        if (p->removable) ui_set_focus_ring(actbtn, true, PAL.accent);
+        else ui_focus_clear();
         lv_obj_t *backbtn = ui_rect(panel, 20, ph - 26, 90, 20, 6, PAL.card_soft);
         lv_obj_set_style_bg_opa(backbtn, 80, 0);
         lv_obj_add_flag(backbtn, LV_OBJ_FLAG_CLICKABLE);
@@ -1838,6 +1828,9 @@ void ui_build_store(App *app)
         lv_obj_t *cancel = ui_label(panel, cancel_hint, FONT_XS, PAL.text3,
                                     18, ph - 26, pw - 36, 16);
         lv_obj_set_style_text_align(cancel, LV_TEXT_ALIGN_LEFT, 0);
+        /* The task sheet has no focusable rows/buttons; drop the page card
+         * ring so it cannot float off-centre above the popup. */
+        ui_focus_clear();
     }
 
     if (app->store_search_edit) {
@@ -1872,6 +1865,7 @@ void ui_build_store(App *app)
                                 10, (input_h - ui_text_height(FONT_MD)) / 2,
                                 sw - 48, ui_text_height(FONT_MD));
         lv_label_set_long_mode(ql, LV_LABEL_LONG_DOT);
+        ui_set_focus_ring(input, true, PAL.accent);
         int hint_h = ui_text_height(FONT_XS);
         char edit_hint[96];
         ui_button_hint(app, edit_hint, sizeof(edit_hint),

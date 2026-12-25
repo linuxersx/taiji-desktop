@@ -3,6 +3,7 @@
 #include "util.h"
 
 #include <ctype.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +42,7 @@ void config_init(Config *c)
     c->app_scale = 0;
     c->refresh_hz = 0;
     c->render_scale = 100;
+    c->auto_screen_off_sec = 300;
     snprintf(c->renderer, sizeof(c->renderer), "opengles2");
     c->glass_opacity = 70;
     c->bg_dim = 40;
@@ -66,6 +68,13 @@ void config_init(Config *c)
     c->fan_persist = false;
     c->fan_auto = false;
     c->fan_percent = 30;
+    {
+        struct passwd *pw = getpwuid(getuid());
+        snprintf(c->ssh_user, sizeof(c->ssh_user), "%s",
+                 (pw && pw->pw_name && pw->pw_name[0]) ? pw->pw_name : "armdeck");
+    }
+    snprintf(c->ssh_password, sizeof(c->ssh_password), "armdeck");
+    c->ssh_port = 22;
     const char *low = getenv("TAIJI_LOW_POWER");
     if (low && *low) c->low_power = (low[0] == '1');
     c->last_platform = xstrdup("all");
@@ -309,6 +318,12 @@ void config_load(Config *c)
             if (c->render_scale < 50 || c->render_scale > 100)
                 c->render_scale = 100;
         }
+        else if (strcmp(key, "auto_screen_off_sec") == 0) {
+            int sec = atoi(val);
+            if (sec == 0 || sec == 30 || sec == 60 || sec == 180 ||
+                sec == 300 || sec == 600 || sec == 1800)
+                c->auto_screen_off_sec = sec;
+        }
         else if (strcmp(key, "renderer") == 0) {
             if (strcmp(val, "opengles2") == 0 || strcmp(val, "gles") == 0 ||
                 strcmp(val, "opengles") == 0)
@@ -363,6 +378,20 @@ void config_load(Config *c)
         }
         else if (strcmp(key, "freq_persist") == 0) c->freq_persist = atoi(val) != 0;
         else if (strcmp(key, "freq_limits") == 0) snprintf(c->freq_limits, sizeof(c->freq_limits), "%s", val);
+        else if (strcmp(key, "ssh_user") == 0)
+            snprintf(c->ssh_user, sizeof(c->ssh_user), "%s", val);
+        else if (strcmp(key, "ssh_password") == 0)
+            snprintf(c->ssh_password, sizeof(c->ssh_password), "%s", val);
+        else if (strcmp(key, "ssh_host") == 0) {
+            /* Legacy client field; ignored. */
+        }
+        else if (strcmp(key, "ssh_port") == 0) {
+            int p = atoi(val);
+            c->ssh_port = (p >= 1 && p <= 65535) ? p : 22;
+        }
+        else if (strcmp(key, "adb_host") == 0 || strcmp(key, "adb_port") == 0) {
+            /* Legacy network-ADB fields; ignored (ADB is USB only). */
+        }
         else if (strcmp(key, "fan_persist") == 0) c->fan_persist = atoi(val) != 0;
         else if (strcmp(key, "fan_auto") == 0) c->fan_auto = atoi(val) != 0;
         else if (strcmp(key, "fan_percent") == 0) {
@@ -431,6 +460,13 @@ void config_save(const Config *c)
     APPEND("app_scale=%d\n", c->app_scale);
     APPEND("refresh_hz=%d\n", c->refresh_hz);
     APPEND("render_scale=%d\n", c->render_scale);
+    {
+        int aoff = c->auto_screen_off_sec;
+        if (aoff != 0 && aoff != 30 && aoff != 60 && aoff != 180 &&
+            aoff != 300 && aoff != 600 && aoff != 1800)
+            aoff = 300;
+        APPEND("auto_screen_off_sec=%d\n", aoff);
+    }
     APPEND("renderer=%s\n", c->renderer[0] ? c->renderer : "opengles2");
     APPEND("reduce_motion=%d\n", c->reduce_motion ? 1 : 0);
     APPEND("glass_opacity=%d\n", c->glass_opacity);
@@ -454,6 +490,9 @@ void config_save(const Config *c)
     APPEND("fan_persist=%d\n", c->fan_persist ? 1 : 0);
     APPEND("fan_auto=%d\n", c->fan_auto ? 1 : 0);
     APPEND("fan_percent=%d\n", c->fan_percent);
+    if (c->ssh_user[0]) APPEND("ssh_user=%s\n", c->ssh_user);
+    APPEND("ssh_password=%s\n", c->ssh_password);
+    APPEND("ssh_port=%d\n", c->ssh_port > 0 && c->ssh_port <= 65535 ? c->ssh_port : 22);
     if (c->media_dir && *c->media_dir) APPEND("media_dir=%s\n", c->media_dir);
     if (c->wallpaper_path && *c->wallpaper_path) APPEND("wallpaper=%s\n", c->wallpaper_path);
     if (c->lock_wallpaper_path && *c->lock_wallpaper_path) APPEND("lock_wallpaper=%s\n", c->lock_wallpaper_path);

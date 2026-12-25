@@ -15,6 +15,21 @@
 #include <string.h>
 #include <time.h>
 
+int oobe_layout_option_count(void)
+{
+    int n = theme_layout_count() + 1;
+    if (n < 1) n = 1;
+    if (n > 4) n = 4;
+    return n;
+}
+
+static bool s_oobe_layout_touched;
+
+void oobe_layout_mark_touched(void)
+{
+    s_oobe_layout_touched = true;
+}
+
 static void oobe_focus_default(App *app, int step)
 {
     switch (step) {
@@ -33,12 +48,14 @@ static void oobe_focus_default(App *app, int step)
         }
         case OOBE_STEP_LAYOUT: {
             int idx = 0;
-            for (int i = 0; i < theme_layout_count(); i++) {
+            int n = oobe_layout_option_count();
+            for (int i = 0; i < theme_layout_count() && i + 1 < n; i++) {
                 if (strcmp(theme_layout_name(i), app->config.layout_name) == 0) {
                     idx = i + 1;
                     break;
                 }
             }
+            if (idx >= n) idx = 0;
             app->oobe_focus = idx;
             break;
         }
@@ -58,6 +75,7 @@ void oobe_start(App *app, bool prefill)
     app->oobe_tz_scroll = 0;
     app->oobe_content_scroll = 0;
     app->oobe_last_step = -1;
+    s_oobe_layout_touched = false;
     if (prefill) {
         if (app->config.root_count > 0 && app->config.roots[0])
             snprintf(app->oobe_rom, sizeof(app->oobe_rom), "%s",
@@ -66,6 +84,7 @@ void oobe_start(App *app, bool prefill)
     app->oobe_tz = app_timezone_current_option(app);
     app->modal = MODAL_NONE;
     app->modal_closing = false;
+    app_apply_theme_style(app);
     app_rebuild(app);
 }
 
@@ -140,14 +159,15 @@ void oobe_finish(App *app)
         free(abs);
     }
 
-    app_save_settings(app);
-    app->oobe_finishing = false;
     app->oobe = false;
     app->oobe_step = OOBE_STEP_WELCOME;
     app->oobe_focus = 0;
     app->screen = SCREEN_HOME;
     app->status_on_bar = false;
     app->nav_on_bar = false;
+    app_apply_theme_style(app);
+    app_save_settings(app);
+    app->oobe_finishing = false;
     if (app->config.root_count > 0) {
         app_rescan(app);
     } else {
@@ -156,15 +176,69 @@ void oobe_finish(App *app)
     }
 }
 
+static void oobe_avatar_move(App *app, InputAction action)
+{
+    user_avatar_builtin_rescan();
+    int nb = user_avatar_builtin_count();
+    if (nb > 8) nb = 8;
+    int total = nb + 3;
+    int cols = ui_oobe_avatar_cols();
+    if (cols < 1) cols = 4;
+    int f = app->oobe_focus;
+    if (f < 0) f = 0;
+    if (f >= total) f = total - 1;
+    int nf = f;
+    if (f < nb) {
+        int row = f / cols;
+        int col = f % cols;
+        if (action == IN_LEFT) {
+            if (col > 0) nf = f - 1;
+        } else if (action == IN_RIGHT) {
+            if (f + 1 < nb && (f + 1) / cols == row) nf = f + 1;
+        } else if (action == IN_UP) {
+            if (f - cols >= 0) nf = f - cols;
+        } else if (action == IN_DOWN) {
+            if (f + cols < nb) nf = f + cols;
+            else nf = nb;
+        }
+    } else {
+        if (action == IN_UP) {
+            if (f > nb) nf = f - 1;
+            else {
+                int last_row = nb > 0 ? (nb - 1) / cols : 0;
+                nf = last_row * cols;
+                if (nf >= nb) nf = nb > 0 ? nb - 1 : 0;
+            }
+        } else if (action == IN_DOWN) {
+            if (f + 1 < total) nf = f + 1;
+        } else if (action == IN_LEFT || action == IN_RIGHT) {
+            return;
+        }
+    }
+    if (nf != app->oobe_focus) {
+        app->oobe_focus = nf;
+        app_rebuild(app);
+        audio_play(SND_NAV);
+    }
+}
+
 void oobe_input(App *app, InputAction action)
 {
     int step = app->oobe_step;
     if (step < 0 || step >= OOBE_STEP_COUNT) step = OOBE_STEP_WELCOME;
 
+    if (step == OOBE_STEP_AVATAR &&
+        (action == IN_UP || action == IN_DOWN ||
+         action == IN_LEFT || action == IN_RIGHT)) {
+        oobe_avatar_move(app, action);
+        return;
+    }
+
     if (action == IN_CANCEL || action == IN_B) {
         if (step > OOBE_STEP_WELCOME) {
             app->oobe_step = step - 1;
             if (app->oobe_step == OOBE_STEP_TIMEZONE) app->oobe_tz_scroll = 0;
+            if (app->oobe_step == OOBE_STEP_LAYOUT) s_oobe_layout_touched = false;
             oobe_focus_default(app, app->oobe_step);
             app_rebuild(app);
             audio_play(SND_BACK);
@@ -184,9 +258,9 @@ void oobe_input(App *app, InputAction action)
             app_rebuild(app);
             audio_play(SND_NAV);
         } else if (step == OOBE_STEP_LAYOUT) {
-            int n = theme_layout_count() + 1;
-            if (n < 1) n = 1;
+            int n = oobe_layout_option_count();
             app->oobe_focus = (app->oobe_focus + dir + n) % n;
+            s_oobe_layout_touched = true;
             app_rebuild(app);
             audio_play(SND_NAV);
         } else if (step == OOBE_STEP_OTHER) {
@@ -264,12 +338,15 @@ void oobe_input(App *app, InputAction action)
             int preset = auto_mode ? 0 : app->oobe_focus - 1;
             app_oobe_apply_theme(app, preset, auto_mode);
             app->oobe_step = OOBE_STEP_LAYOUT;
+            s_oobe_layout_touched = false;
             oobe_focus_default(app, app->oobe_step);
             app_rebuild(app);
             break;
         }
         case OOBE_STEP_LAYOUT:
-            app_oobe_apply_layout(app, app->oobe_focus);
+            if (s_oobe_layout_touched)
+                app_oobe_apply_layout(app, app->oobe_focus);
+            s_oobe_layout_touched = false;
             app->oobe_step = OOBE_STEP_AVATAR;
             oobe_focus_default(app, app->oobe_step);
             app_rebuild(app);

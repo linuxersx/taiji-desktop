@@ -347,11 +347,18 @@ public:
             glUniform1f(glGetUniformLocation(prog_, "u_fade"), fade_);
             glUniform2f(glGetUniformLocation(prog_, "u_size"),
                         (float)dw, (float)dh);
+            /* Scale framebuffer-space focus coords to the drawable pixels;
+             * see presenter_gles.cpp. */
+            float fsx = (tex_w_ > 0) ? (float)dw / (float)tex_w_ : 1.0f;
+            float fsy = (tex_h_ > 0) ? (float)dh / (float)tex_h_ : 1.0f;
+            float frs = fsx < fsy ? fsx : fsy;
             glUniform4f(glGetUniformLocation(prog_, "u_focus"),
-                        focus_[0], focus_[1], focus_[2], focus_[3]);
+                        focus_[0] * fsx, focus_[1] * fsy,
+                        focus_[2] * fsx, focus_[3] * fsy);
             glUniform1f(glGetUniformLocation(prog_, "u_focus_on"),
                         focus_on_ ? 1.0f : 0.0f);
-            glUniform1f(glGetUniformLocation(prog_, "u_focus_r"), focus_r_);
+            glUniform1f(glGetUniformLocation(prog_, "u_focus_r"),
+                        focus_r_ * frs);
             double now = (double)SDL_GetTicks() / 1000.0;
             glUniform1f(glGetUniformLocation(prog_, "u_phase"),
                         reduce_motion_ ? 0.0f

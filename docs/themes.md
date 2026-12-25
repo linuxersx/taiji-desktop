@@ -33,7 +33,65 @@ theme=0                            ; 或者用内置编号 0..3
 | 键 | 说明 |
 |---|---|
 | `name` | 显示名；同名覆盖靠它 |
-| `layout` | 布局插件 id，目前只有 `game_desktop`；新增插件后可切换其它桌面结构 |
+| `layout` | 布局插件 id：`game_desktop`（槽位桌面）、`switch_home`、`iisu_home` |
+| `include` | 先加载其它 ini（相对路径或主题名，逗号分隔）；当前文件覆盖其设置 |
+| `extends` | 同 `include`，语义上作为“继承基础主题” |
+| `wallpaper` | 主题自带壁纸图片路径（相对本 ini 目录或绝对路径） |
+| `lock_wallpaper` | 锁屏壁纸，未写时沿用 `wallpaper` |
+
+## 变量 `[vars]`
+
+在任意位置定义字符串变量，之后所有值都可用 `${name}` 引用：
+
+```ini
+[vars]
+accent = 0xFFFFAA00
+cols = 6
+
+[palette]
+accent = ${accent}
+
+[layout]
+home_cols = ${cols}
+```
+
+变量只在当前文件内有效；include/extends 的基础文件自带变量也只在它自己的文件内展开。
+
+## 组合与继承示例
+
+```ini
+; ~/.config/taiji/themes/my-iisu.ini
+name = 我的 iiSU
+extends = iisu-home
+
+[vars]
+side_inset = 36
+
+[layout]
+page_inset = ${side_inset}
+themes = dark, light, My ES-DE Style
+```
+
+```ini
+; ~/.config/taiji/themes/esde-like.ini
+name = My ES-DE Style
+layout = game_desktop
+include = base-colors.ini
+
+[theme]
+wallpaper = my-wallpaper.png
+
+[type]
+font = my-font.ttf
+scale = 1.05
+
+[effects]
+anim_ms = 260
+```
+
+- `include`/`extends` 会先解析被包含文件，再用当前文件覆盖（`[slots]` 按槽位名合并/覆盖）。
+- 相对路径（`font`、`wallpaper`、`lock_wallpaper`、`include`）都相对当前 ini 所在目录解析，找不到时再去主题目录搜索。
+- `[layout]` 的 `themes = dark, light, My ES-DE Style` 可以直接写磁盘上颜色主题的 `name`；`themes = all` 会列出所有颜色主题（自动排除布局预设）。
 
 ## [palette] 调色板
 
@@ -78,7 +136,7 @@ theme=0                            ; 或者用内置编号 0..3
 
 | 键 | 说明 |
 |---|---|
-| `font` | 字体文件提示（当前仍使用内置 CJK 字体） |
+| `font` | 自定义字体文件（`.ttf/.otf/.ttc`，相对主题 ini 目录或绝对路径）；留空/读取失败回退内置 CJK 字体 |
 | `scale` | 全局字号缩放 |
 | `title_tracking` | 标题字距 |
 
@@ -146,7 +204,7 @@ theme=0                            ; 或者用内置编号 0..3
 
 | 键 | 说明 |
 |---|---|
-| `anim_ms` | 过渡时长（预留，当前用于模态淡入） |
+| `anim_ms` | 全局过渡动画倍率基准（默认 180ms；所有页面切换/菜单/弹窗/总览动画按 `base * anim_ms / 180` 缩放） |
 
 ## [slots] 组件槽位
 
@@ -190,8 +248,12 @@ sidebar = 0.008, 0.100, 0.140, 0.800
 | `compact-rail.ini` | 图标侧栏 + 紧凑排布 |
 | `es-de.ini` | ES-DE 风格：操作条顶部、3 列大卡片、两行标题、侧栏加高、红色强调色示例 |
 
+## 调试
+
+设置环境变量 `TAIJI_THEME_DEBUG=1` 启动太极，会把扫描到的主题/布局文件及当前应用的主题（名称、layout、home_engine、壁纸、字体、anim_ms）打印到日志，便于检查 ini 是否被正确加载。
+
 ## 已知限制
 
-- 主题文件只在启动时读取（还没有热重载）。
-- `font`、`anim_ms`、`status.controller`、`status.volume` 目前是预留键。
-- `layout` 目前只实现 `game_desktop` 一个插件。
+- 主题文件只在启动时读取（还没有热重载），修改后需要重启太极。
+- `status.controller`、`status.volume` 目前仍为预留键。
+- 通过 ini 可以新增/调整现有引擎（`game_desktop`、`switch_home`/`iisu_home`）的布局、槽位、样式、壁纸、字体和动画；新增一种全新绘制/交互逻辑的布局引擎仍需要改代码（新增插件后可通过 ini 暴露参数）。

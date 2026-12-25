@@ -7,6 +7,8 @@
 void oobe_input(App *app, InputAction action);
 void oobe_finish(App *app);
 void oobe_start(App *app, bool prefill);
+int oobe_layout_option_count(void);
+void oobe_layout_mark_touched(void);
 void app_oobe_rom_done(App *app);
 
 #endif

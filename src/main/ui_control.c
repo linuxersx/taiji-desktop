@@ -4,6 +4,7 @@
 #include "theme.h"
 #include "ui_glass_backdrop.h"
 #include "system_brightness.h"
+#include "gamepad_profile.h"
 #include "util.h"
 
 #include <stdio.h>
@@ -1001,6 +1002,168 @@ static void control_option_row(App *app, lv_obj_t *panel, int x, int y,
     (void)tiny;
 }
 
+static const char *const UI_GPAD_SHORT[5] = {
+    "自动", "Steam Deck", "Switch Pro", "Xbox 360", "DualSense"
+};
+
+static void control_gamepad_row(App *app, lv_obj_t *panel, int x, int y,
+                                int w, int h, float cs, bool compact,
+                                bool tiny)
+{
+    bool selected = app->control_row == 4;
+    lv_obj_t *r = ui_rect(panel, x, y, w, h, 12,
+                          selected ? PAL.accent : PAL.card);
+    lv_obj_set_style_bg_opa(r, selected ? 65 : 45, 0);
+    lv_obj_set_style_border_width(r, 0, 0);
+    control_card_glow(app, r, false, cs * 0.8f);
+    ui_glass_attach_kind(r, h / 2, false, GLASS_CARD);
+    lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+    SectionClickCtx *ctx = xmalloc(sizeof(*ctx));
+    ctx->app = app;
+    ctx->row = 4;
+    lv_obj_add_event_cb(r, section_row_clicked, LV_EVENT_CLICKED, ctx);
+    lv_obj_add_event_cb(r, ctx_free, LV_EVENT_DELETE, ctx);
+    if (app->control_col == 0 && selected)
+        ui_set_focus_ring(r, true, PAL.accent);
+
+    int pad = 8;
+    int chev_w = 14;
+    int badge_d = h - 20;
+    if (badge_d < 22) badge_d = 22;
+    if (badge_d > 34) badge_d = 34;
+    int badge_y = (h - badge_d) / 2;
+    lv_obj_t *badge = control_badge(r, pad, badge_y, badge_d, 0xBF5AF2);
+    control_badge_icon(badge, LV_SYMBOL_GPS);
+    int title_x = pad + badge_d + 12;
+    int title_y = (h - 48) / 2;
+    if (title_y < 6) title_y = 6;
+    int sub_y = title_y + 24;
+    ui_label(r, "手柄", compact ? FONT_SM : FONT_MD, PAL.text,
+             title_x, title_y, w - title_x - chev_w - pad, 22);
+    ui_label(r, LV_SYMBOL_RIGHT, FONT_XS, selected ? PAL.accent2 : PAL.text,
+             w - chev_w - pad, (h - 16) / 2, chev_w, 16);
+
+    char sub[64];
+    if (gamepad_profile_switching())
+        snprintf(sub, sizeof(sub), "正在切换…");
+    else {
+        int cur = gamepad_profile_current_id();
+        if (cur >= 0 && cur < 5)
+            snprintf(sub, sizeof(sub), "%s", UI_GPAD_SHORT[cur]);
+        else
+            snprintf(sub, sizeof(sub), "未检测到");
+    }
+    bool show_sub = h >= 50;
+    lv_obj_t *value = ui_label(r, show_sub ? sub : "", FONT_SM, PAL.text,
+                               title_x, sub_y, w - title_x - chev_w - pad, 24);
+    lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
+    (void)tiny;
+}
+
+typedef struct {
+    App *app;
+    int index;
+} GamepadClickCtx;
+
+static void gamepad_row_clicked(lv_event_t *e)
+{
+    GamepadClickCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx || !ctx->app) return;
+    App *app = ctx->app;
+    if (gamepad_profile_switching()) {
+        ui_toast(app, "手柄预设正在切换中…");
+        return;
+    }
+    if (gamepad_profile_begin_switch(ctx->index)) {
+        ui_toast(app, "正在切换手柄预设…");
+    } else {
+        ui_toast(app, "无法启动 armdeck-gamepad-profile");
+    }
+    ui_refresh_control_modal(app);
+}
+
+static void control_gamepad_pane(App *app, lv_obj_t *panel, int x, int y,
+                                 int w, int h, bool compact)
+{
+    bool show_desc = !compact && h >= 360;
+    int top_h = 46;
+    ui_label(panel, "手柄预设", FONT_SM, PAL.text, x + 8, y + 6, w - 16, 20);
+    char cur[96];
+    if (gamepad_profile_switching())
+        snprintf(cur, sizeof(cur), "%s", tr("正在切换手柄预设…"));
+    else {
+        int id = gamepad_profile_current_id();
+        const char *lbl = id >= 0 ? gamepad_profile_label(id)
+                                  : tr("未检测到");
+        if (i18n_language() == 1)
+            snprintf(cur, sizeof(cur), "Current: %s", lbl);
+        else
+            snprintf(cur, sizeof(cur), "当前：%s", lbl);
+    }
+    lv_obj_t *cl = ui_label(panel, cur, FONT_XS, PAL.accent2,
+                            x + 8, y + 26, w - 16, 18);
+    lv_label_set_long_mode(cl, LV_LABEL_LONG_DOT);
+
+    lv_obj_t *list = lv_obj_create(panel);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_pos(list, ui_scale_x(x), ui_scale_y(y + top_h));
+    lv_obj_set_size(list, ui_scale_x(w), ui_scale_y(h - top_h));
+    lv_obj_set_style_pad_all(list, 0, 0);
+    lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    ui_scrollbar_style(list);
+    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+
+    int row_h = show_desc ? 54 : (compact ? 40 : 46);
+    int gap = show_desc ? 8 : 6;
+    int cur_id = gamepad_profile_current_id();
+    int focus = app->control_focus;
+    lv_obj_t *focus_row = NULL;
+    for (int i = 0; i < 5; i++) {
+        int ry = i * (row_h + gap);
+        bool focused = app->control_col == 1 && focus == i;
+        bool selected = cur_id == i;
+        lv_obj_t *row = ui_rect(list, 0, ry, w - 4, row_h, 10,
+                                focused ? PAL.accent : PAL.card);
+        lv_obj_set_style_bg_opa(row, focused ? 58 : (selected ? 46 : 38), 0);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row,
+            lv_color_hex(selected ? PAL.accent : PAL.border), 0);
+        lv_obj_set_style_border_opa(row, focused ? 120 : (selected ? 90 : 40), 0);
+        ui_glass_attach(row, 10, false);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        GamepadClickCtx *gctx = xmalloc(sizeof(*gctx));
+        gctx->app = app;
+        gctx->index = i;
+        lv_obj_add_event_cb(row, gamepad_row_clicked, LV_EVENT_CLICKED, gctx);
+        lv_obj_add_event_cb(row, ctx_free, LV_EVENT_DELETE, gctx);
+        if (focused) {
+            ui_set_focus_ring(row, true, PAL.accent);
+            focus_row = row;
+        }
+        int tx = 10;
+        if (selected) {
+            ui_label(row, LV_SYMBOL_OK, FONT_XS, PAL.success,
+                     10, (row_h - 18) / 2, 18, 18);
+            tx = 32;
+        }
+        bool show_d = show_desc;
+        int ly = show_d ? 4 : (row_h - 20) / 2;
+        lv_obj_t *lab = ui_label(row, gamepad_profile_label(i),
+                                 compact ? FONT_XS : FONT_SM, PAL.text,
+                                 tx, ly, w - tx - 24, 20);
+        lv_label_set_long_mode(lab, LV_LABEL_LONG_DOT);
+        if (show_d) {
+            lv_obj_t *ds = ui_label(row, gamepad_profile_desc(i),
+                                    FONT_XS, PAL.text, tx, 26,
+                                    w - tx - 24, 18);
+            lv_label_set_long_mode(ds, LV_LABEL_LONG_DOT);
+        }
+    }
+    lv_obj_update_layout(list);
+    if (focus_row) lv_obj_scroll_to_view(focus_row, LV_ANIM_OFF);
+}
+
 typedef struct {
     App *app;
     int mode;
@@ -1615,9 +1778,9 @@ void ui_build_modal_control(App *app)
     int area_bottom = content_h - bottom_h - 8;
     if (area_bottom < y + 40) area_bottom = y + 40;
 
-    int row_gap = 14;
+    int row_gap = 12;
     int avail_rows = area_bottom - y;
-    int radio_h = ui_clamp((avail_rows - row_gap * 3) / 4, 54, 96);
+    int radio_h = ui_clamp((avail_rows - row_gap * 4) / 5, 40, 96);
     int row_y = y;
     control_radio_row(app, panel, inner, row_y, side_w, radio_h, false,
                       cs, compact, tiny);
@@ -1630,6 +1793,9 @@ void ui_build_modal_control(App *app)
     row_y += radio_h + row_gap;
     control_option_row(app, panel, inner, row_y, side_w, radio_h, 3,
                        false, cs, compact, tiny);
+    row_y += radio_h + row_gap;
+    control_gamepad_row(app, panel, inner, row_y, side_w, radio_h,
+                        cs, compact, tiny);
 
     /* no divider: the dialog is a transparent sheet */
 
@@ -1788,9 +1954,14 @@ void ui_build_modal_control(App *app)
                 }
                 char lab[64];
                 if (gpu_freq_is_level(&app->gpu))
-                    snprintf(lab, sizeof(lab), "GPU 最高  档位 %d/%d", gidx + 1, gc);
+                    snprintf(lab, sizeof(lab),
+                             i18n_language() == 1 ? "GPU max  Level %d/%d"
+                                                  : "GPU 最高  档位 %d/%d",
+                             gidx + 1, gc);
                 else
-                    snprintf(lab, sizeof(lab), "GPU 最高  %ld MHz",
+                    snprintf(lab, sizeof(lab),
+                             i18n_language() == 1 ? "GPU max  %ld MHz"
+                                                  : "GPU 最高  %ld MHz",
                              gpu_freq_at(&app->gpu, gidx) / 1000000);
                 ui_label(card, lab, FONT_SM, PAL.text, 14, py, right_w - 28, 20);
                 draw_tune_slider(app, card, 18, py + 24, right_w - 36,
@@ -1846,6 +2017,19 @@ void ui_build_modal_control(App *app)
                                : "{A} 应用    {B} 返回");
         int hy = content_h - bottom_h - 2;
         ui_label_center(panel, phint, FONT_XS, PAL.text,
+                        inner, hy, cw - 8, bottom_h);
+        return;
+    }
+
+    if (app->control_row == 4) {
+        control_gamepad_pane(app, panel, right_x, y, right_w,
+                             area_bottom - y, compact);
+        char ghint[160];
+        ui_button_hint(app, ghint, sizeof(ghint),
+                       compact ? "{A} 切换  {B} 返回"
+                               : "{A} 切换手柄预设    {B} 返回");
+        int hy = content_h - bottom_h - 2;
+        ui_label_center(panel, ghint, FONT_XS, PAL.text,
                         inner, hy, cw - 8, bottom_h);
         return;
     }

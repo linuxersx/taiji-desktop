@@ -95,6 +95,7 @@ static lv_obj_t *g_battery_percent;
 static lv_obj_t *g_volume_label;
 static lv_obj_t *g_volume_percent;
 static lv_obj_t *g_toast_obj;
+static Screen g_toast_screen = (Screen)-1;
 static uint32_t g_last_clock;
 
 /* Set the framed status-bar clock without ever ellipsising it.  The label is
@@ -473,7 +474,7 @@ static bool modal_is_layer_drawn(const App *app, ModalKind m)
            m == MODAL_HELP || m == MODAL_EDITOR_HELP ||
            m == MODAL_SEARCH || m == MODAL_TEXT || m == MODAL_SCAN ||
            m == MODAL_DETAIL || m == MODAL_ROOTS || m == MODAL_MAPPING ||
-           m == MODAL_SMB_SHARE || m == MODAL_OOBE_DATE;
+           m == MODAL_SMB_SHARE;
 }
 
 
@@ -720,6 +721,7 @@ void ui_init(Ui *ui)
     g_volume_label = NULL;
     g_volume_percent = NULL;
     g_toast_obj = NULL;
+    g_toast_screen = (Screen)-1;
     ui_glass_status_reset();
 }
 
@@ -816,12 +818,23 @@ void ui_layout_update(App *app)
     L->h = h;
     L->pad = ui_clamp(ui_min(w, h) * 5 / 100, 10, 72);
 
-    /* Fonts scale with the physical screen, then the user UI scale is applied
-     * on top. Layout metrics below use the virtual size instead. */
-    float fs = (phys_h <= 360) ? 0.85f : (phys_h <= 520) ? 1.0f :
-               (phys_h <= 800) ? 1.2f : (phys_h <= 1100) ? 1.5f :
-               (phys_h <= 1600) ? 2.0f : 2.6f;
-    if (!g_layout_skip_fonts) theme_set_scale(fs * (g_base_x + g_base_y) * 0.5f);
+    /* Fonts scale smoothly with the physical screen height (1080p reference
+     * = 1.5), then the user UI scale is applied on top via g_base.  The old
+     * coarse height buckets made 640p panels use almost 1080p-sized type. */
+    float fs = 1.5f * (float)phys_h / 1080.0f;
+    if (fs < 0.70f) fs = 0.70f;
+    if (!g_layout_skip_fonts) {
+        float old_font_scale = theme_current_scale();
+        theme_set_scale(fs * (g_base_x + g_base_y) * 0.5f);
+        float new_font_scale = theme_current_scale();
+        if (old_font_scale > 0.0f &&
+            (new_font_scale > old_font_scale + 0.001f ||
+             new_font_scale < old_font_scale - 0.001f)) {
+            /* FONT_* objects were recreated; page caches still hold widget
+             * styles referencing the old fonts. */
+            ui_invalidate_all();
+        }
+    }
     g_low_power = app->config.low_power;
     L->font_scale_x100 = (int)lroundf(fs * 100.0f);
 
@@ -1132,7 +1145,7 @@ static void nav_anim_start(NavAnim *a)
     lv_anim_init(&anim);
     lv_anim_set_var(&anim, a);
     lv_anim_set_values(&anim, 0, 1000);
-    lv_anim_set_duration(&anim, 220);
+    lv_anim_set_duration(&anim, theme_anim_ms(220));
     lv_anim_set_exec_cb(&anim, nav_anim_exec);
     lv_anim_set_path_cb(&anim, lv_anim_path_ease_out);
     lv_anim_set_deleted_cb(&anim, nav_anim_deleted);
@@ -1608,7 +1621,13 @@ static lv_obj_t *status_pad_icon(lv_obj_t *parent, int x, int y, int w, int h,
 void ui_button_hint(App *app, char *out, size_t out_size, const char *fmt)
 {
     if (!out || out_size == 0) return;
+    char tbuf[512];
     const char *p = fmt ? fmt : "";
+    if (*p) {
+        const char *tf = tr(p);
+        snprintf(tbuf, sizeof(tbuf), "%s", tf ? tf : p);
+        p = tbuf;
+    }
     size_t w = 0;
     while (*p && w + 1 < out_size) {
         const char *label = NULL;
@@ -2126,15 +2145,37 @@ static bool obj_under_root(lv_obj_t *obj, lv_obj_t *root)
     return false;
 }
 
-/* Toast widgets live inside the current page root; never keep their pointer
- * in the page cache or across a page swap (it would dangle after the root or
- * toast is deleted).  The active toast is recreated from app->toast_text on
- * the new page. */
+/* Toasts are global transient overlays parented to lv_layer_top(), never to a
+ * cached page root.  Keeping them out of page roots prevents a stale toast
+ * from coming back when a cached page is restored, keeps page snapshots free
+ * of toast pixels, and lets the toast survive a same-screen rebuild. */
 static void ui_clear_toast_obj(void)
 {
     if (g_toast_obj && lv_obj_is_valid(g_toast_obj))
         lv_obj_del(g_toast_obj);
     g_toast_obj = NULL;
+}
+
+static bool ui_toast_live(const App *app)
+{
+    return app && app->toast_text[0] &&
+           (int32_t)(app->toast_until - lv_tick_get()) > 0;
+}
+
+bool ui_toast_active(const App *app)
+{
+    if (g_toast_obj && lv_obj_is_valid(g_toast_obj)) return true;
+    return ui_toast_live(app);
+}
+
+void ui_toast_clear(App *app)
+{
+    ui_clear_toast_obj();
+    g_toast_screen = (Screen)-1;
+    if (app) {
+        app->toast_text[0] = '\0';
+        app->toast_until = 0;
+    }
 }
 
 static void page_cache_trim(int keep_screen);
@@ -2196,7 +2237,6 @@ static void page_cache_restore(App *app, PageCache *p)
     g_battery_percent = p->battpct;
     g_volume_label = p->vol;
     g_volume_percent = p->volpct;
-    g_toast_obj = NULL;
     g_focus_obj = p->focus;
     ui_glass_status_set(&p->glass_status);
     lv_obj_clear_flag(p->root, LV_OBJ_FLAG_HIDDEN);
@@ -2220,6 +2260,10 @@ static void page_cache_restore(App *app, PageCache *p)
 void ui_resume_current_page(App *app)
 {
     if (!app || app->ui_suspended) return;
+    /* A deferred close (multitask close helper) switches app->screen before
+     * the rebuilt page exists.  The widgets still belong to the previous
+     * screen, so the layout plugin must not touch them. */
+    if (app->screen != g_last_built_screen) return;
     if (app->screen == SCREEN_HOME ||
         ((app->screen == SCREEN_GAMES || app->screen == SCREEN_APPS ||
           app->screen == SCREEN_FAVORITES ||
@@ -2265,6 +2309,7 @@ static void page_cache_drop_screen(int s)
     if (s < 0 || s >= PAGE_CACHE_SLOTS) return;
     PageCache *p = &g_page_cache[s];
     if (p->valid && p->root && lv_obj_is_valid(p->root)) {
+        if (s == (int)g_last_built_screen) g_last_built_screen = (Screen)-1;
         if (g_toast_obj && obj_under_root(g_toast_obj, p->root))
             g_toast_obj = NULL;
         if (g_focus_obj && obj_under_root(g_focus_obj, p->root))
@@ -2286,11 +2331,12 @@ void ui_invalidate_all(void)
 void ui_discard_current_root(struct App *app)
 {
     if (!app) return;
-    g_toast_obj = NULL;
+    ui_toast_clear(app);
     g_focus_obj = NULL;
     g_modal_return_focus = NULL;
     if (app->ui.root && lv_obj_is_valid(app->ui.root)) {
         if (g_cur_root == app->ui.root) g_cur_root = NULL;
+        g_last_built_screen = (Screen)-1;
         lv_obj_del(app->ui.root);
     }
     app->ui.root = NULL;
@@ -2298,8 +2344,8 @@ void ui_discard_current_root(struct App *app)
 
 static void page_cache_drop_all(void)
 {
+    g_last_built_screen = (Screen)-1;
     g_focus_obj = NULL;
-    g_toast_obj = NULL;
     for (int i = 0; i < PAGE_CACHE_SLOTS; i++) {
         PageCache *p = &g_page_cache[i];
         if (p->valid && p->root && lv_obj_is_valid(p->root))
@@ -2365,6 +2411,12 @@ void ui_build(App *app)
     if (app->oobe && app->ui.oobe_content)
         app->oobe_content_scroll = lv_obj_get_scroll_y(app->ui.oobe_content);
 
+    /* A toast belongs to the page context where it was raised.  Switching
+     * screens dismisses it instead of carrying the old page's message over
+     * the content library (and never leaves it behind there). */
+    if (app->toast_text[0] &&
+        (g_toast_screen != app->screen || !ui_toast_live(app)))
+        ui_toast_clear(app);
     bool toast_live = app->toast_text[0] &&
                       app->toast_until > lv_tick_get();
     bool picker_files = app->screen == SCREEN_FILES &&
@@ -2411,8 +2463,9 @@ void ui_build(App *app)
              * was built.  Running a synchronous live-glass pass here blocked
              * input for every focus step, which is what made the frame trail
              * the selection. */
-            if (app->toast_text[0] && app->toast_until > lv_tick_get())
+            if (toast_live)
                 ui_toast(app, app->toast_text);
+            g_last_built_screen = app->screen;
             return;
         }
     }
@@ -2471,7 +2524,6 @@ void ui_build(App *app)
     g_battery_percent = NULL;
     g_volume_label = NULL;
     g_volume_percent = NULL;
-    g_toast_obj = NULL;
     ui_layout_update(app);
     int64_t p1 = lv_tick_get();
 
@@ -2528,7 +2580,7 @@ void ui_build(App *app)
     if (app->oobe && app->files_pick == FILES_PICK_NONE) {
         ui_build_oobe(app);
         if (app->modal != MODAL_NONE) ui_build_modal(app);
-        if (app->toast_text[0] && app->toast_until > lv_tick_get())
+        if (toast_live)
             ui_toast(app, app->toast_text);
         ui_finish_build(app);
         return;
@@ -2645,7 +2697,7 @@ void ui_build(App *app)
      * contain a toast child whose lifetime is shorter than the cache. */
     if (app->modal == MODAL_NONE && !app->shot_preview_active)
         page_cache_save(app);
-    if (app->toast_text[0] && app->toast_until > lv_tick_get()) {
+    if (toast_live) {
         ui_toast(app, app->toast_text);
     }
     ui_finish_build(app);
@@ -2653,6 +2705,12 @@ void ui_build(App *app)
 
 void ui_update(App *app)
 {
+    /* Never let a page update touch widgets that were built for another
+     * screen (or were already dropped by ui_invalidate_all): a deferred
+     * overview close switches app->screen before the replacement page is
+     * rebuilt, and the layout plugin still holds pointers into the old
+     * page's widgets. */
+    if (!app || app->screen != g_last_built_screen) return;
     switch (app->screen) {
         case SCREEN_GAMES:
             if (ui_layout_iisu_active()) {
@@ -2717,9 +2775,16 @@ void ui_toast(App *app, const char *text)
         fprintf(stderr, "[toast] empty text, skipped\n");
         return;
     }
+    if (lock_screen_is_active(app) || lock_screen_ui_visible(app)) {
+        /* The lock screen owns lv_layer_top(); never float a toast above it
+         * or keep it alive while ui_tick() is short-circuited by the lock. */
+        ui_toast_clear(app);
+        return;
+    }
     bool same = app->toast_until > lv_tick_get() && strcmp(tmp, app->toast_text) == 0;
     snprintf(app->toast_text, sizeof(app->toast_text), "%s", tmp);
     if (!same) app->toast_until = lv_tick_get() + 3200;
+    g_toast_screen = app->screen;
     if (g_toast_obj) {
         if (lv_obj_is_valid(g_toast_obj))
             lv_obj_del(g_toast_obj);
@@ -2728,8 +2793,14 @@ void ui_toast(App *app, const char *text)
     UiLayout *L = &app->layout;
     int tw = ui_min(L->w - L->pad * 2, 500);
     int th = ui_clamp(L->h * 6 / 100, 34, 44);
-    lv_obj_t *t = ui_rect(app->ui.root, (L->w - tw) / 2, L->footer_y - th - 14,
-                          tw, th, th / 2, PAL.surface);
+    /* Parent to the always-on-top layer, not the page root: the iiSU game
+     * library's GPU grid overlay covers the content panel, and a toast in the
+     * page root was either clipped by that overlay or baked into its cached
+     * panel snapshot (leaving the text behind after the toast expired). */
+    lv_obj_t *layer = lv_layer_top();
+    if (!layer) layer = app->ui.root;
+    lv_obj_t *t = ui_obj(layer, (L->w - tw) / 2, L->footer_y - th - 14,
+                         tw, th, th / 2, PAL.surface);
     lv_obj_set_style_bg_opa(t, 235, 0);
     lv_obj_set_style_border_width(t, 1, 0);
     lv_obj_set_style_border_color(t, lv_color_hex(PAL.border_focus), 0);
@@ -2947,13 +3018,22 @@ void ui_fade_in_modal(App *app)
     lv_anim_set_var(&a, target);
     lv_anim_set_exec_cb(&a, fade_exec);
     lv_anim_set_values(&a, 0, 255);
-    lv_anim_set_duration(&a, 180);
+    lv_anim_set_duration(&a, theme_anim_ms(180));
     lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
     lv_anim_start(&a);
 }
 
 static void restore_page_focus(App *app)
 {
+    /* The lock screen overlay is still on lv_layer_top and holds labels using
+     * the current font objects.  Rebuilding the page here (e.g. after closing
+     * the power menu over the lock screen) can recreate FONT_* and leave the
+     * lock UI pointing at freed fonts.  Keep the underlying page untouched
+     * while locked; the lock overlay owns the visible surface anyway. */
+    if (app && lock_screen_is_active(app)) {
+        g_modal_return_focus = NULL;
+        return;
+    }
     if (app && app->home_refresh_pending) {
         app->home_refresh_pending = false;
         g_modal_return_focus = NULL;
@@ -3024,7 +3104,7 @@ void ui_fade_out_modal(App *app)
     lv_anim_set_var(&a, ctx->panel);
     lv_anim_set_exec_cb(&a, fade_exec);
     lv_anim_set_values(&a, 255, 0);
-    lv_anim_set_duration(&a, 160);
+    lv_anim_set_duration(&a, theme_anim_ms(160));
     lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
     lv_anim_set_user_data(&a, ctx);
     lv_anim_set_completed_cb(&a, fade_out_done);
@@ -3237,6 +3317,10 @@ bool ui_obj_fully_visible_in_clip(lv_obj_t *o)
 
 void ui_tick(App *app)
 {
+    if (app && app->toast_text[0] &&
+        (g_toast_screen != app->screen || !ui_toast_live(app))) {
+        ui_toast_clear(app);
+    }
     if (app && lock_screen_ui_visible(app)) {
         lock_screen_tick(app);
         /* The unlock animation may have completed in this tick; only skip the
@@ -3248,6 +3332,19 @@ void ui_tick(App *app)
     }
     if (app && lock_screen_is_active(app))
         lock_screen_tick(app);
+    /* Expire/dismiss the toast before the layout plugin's update pass runs:
+     * the iiSU grid tick takes a panel snapshot, and a toast widget that is
+     * about to be deleted must already be gone (and invalidated) so its pixels
+     * are never baked into the cached grid background. */
+    if (app) {
+        uint32_t now = lv_tick_get();
+        if (app->toast_text[0] &&
+            (g_toast_screen != app->screen || !ui_toast_live(app))) {
+            ui_toast_clear(app);
+        } else if (app->toast_until && now > app->toast_until) {
+            ui_toast_clear(app);
+        }
+    }
     backdrop_push_glass();
     {
         static uint32_t last_status;
@@ -3256,11 +3353,12 @@ void ui_tick(App *app)
             ui_glass_status_tick(app);
         }
     }
-    if (app && (app->screen == SCREEN_HOME ||
-                ((app->screen == SCREEN_GAMES || app->screen == SCREEN_APPS ||
-                  app->screen == SCREEN_FAVORITES ||
-                  app->screen == SCREEN_GALLERY) &&
-                 ui_layout_iisu_active()))) {
+    if (app && app->screen == g_last_built_screen &&
+        (app->screen == SCREEN_HOME ||
+         ((app->screen == SCREEN_GAMES || app->screen == SCREEN_APPS ||
+           app->screen == SCREEN_FAVORITES ||
+           app->screen == SCREEN_GALLERY) &&
+          ui_layout_iisu_active()))) {
         const LayoutPlugin *plugin = layout_find(theme_style()->layout);
         if (plugin && plugin->update) plugin->update(app);
     }
@@ -3307,7 +3405,7 @@ void ui_tick(App *app)
                              ? app->ui.app_edit_row_count : 12;
                 if (r2 < 0) r2 = 0;
                 if (r2 >= rn) r2 = rn - 1;
-                if (r2 >= 0 && r2 < 13)
+                if (r2 >= 0 && r2 < 14)
                     row = app->ui.app_edit_rows[r2];
             }
             if (row && lv_obj_is_valid(row) && !focus_obj_hidden(row))
@@ -3381,12 +3479,6 @@ void ui_tick(App *app)
         bool connected = pad && *pad;
         if (connected != g_controller_connected)
             status_pad_icon_apply(g_controller_icon, connected);
-    }
-    if (g_toast_obj && app->toast_until && now > app->toast_until) {
-        if (lv_obj_is_valid(g_toast_obj)) lv_obj_del(g_toast_obj);
-        g_toast_obj = NULL;
-        app->toast_text[0] = '\0';
-        app->toast_until = 0;
     }
 }
 

@@ -47,6 +47,7 @@ typedef struct {
     bool terminal_custom;
     bool on_return_custom;
     int scale;         /* 0 = follow global app_scale, else 100..200 percent */
+    int icon_size;     /* iiSU tile span: 0 auto, 1..3 = 1x1..3x3 */
 } AppEntry;
 
 typedef struct {

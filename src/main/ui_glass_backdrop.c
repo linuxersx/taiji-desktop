@@ -215,7 +215,7 @@ static int g_sw, g_sh;
 static int *g_x0, *g_x1, *g_y0, *g_y1;
 static int *g_wx, *g_wy;
 static int g_kind = 0;
-static char g_file[512];
+static char g_file[1024];
 static lv_image_dsc_t g_blur_dsc, g_sharp_dsc;
 static lv_obj_t *g_wall_img;
 
@@ -1948,6 +1948,10 @@ void backdrop_wallpaper_rgb(int x, int y, uint8_t *r, uint8_t *g, uint8_t *b)
 
 bool backdrop_wallpaper_state_changed(void)
 {
+    /* Flat layouts paint their own solid surface and never bake the
+     * compositor wallpaper; without this guard every 500 ms wallpaper check
+     * rebuilt the whole page and reset dock/grid focus. */
+    if (ui_flat_mode()) return false;
     return backdrop_compositor_wallpaper() != g_built_compositor_wallpaper;
 }
 
@@ -1968,26 +1972,32 @@ void backdrop_build(int w, int h)
 
     const char *kp = getenv("TGD_WALLPAPER");
     g_kind = kp && *kp ? atoi(kp) : 0;
-    char comp_wall[512];
+    char comp_wall[1024];
     comp_wall[0] = 0;
     const char *fp = getenv("TGD_WALLPAPER_FILE");
     bool env_file = fp && *fp;
-    char builtin_path[512];
+    char builtin_path[1024];
     builtin_path[0] = 0;
     if (!env_file) {
-        /* Built-in artwork for the shipped colour themes.  Unknown/custom
-         * themes keep the compositor wallpaper / generated palette. */
-        const char *name = NULL;
-        int preset = theme_current_preset();
-        if (preset == 1) name = "wallpapers/paper-white.png";
-        else if (preset == 2) name = "wallpapers/sunset.png";
-        else if (preset == 3) name = "wallpapers/forest.png";
-        else if (preset >= 0 && preset < 4) name = "wallpapers/deep-space.png";
-        if (name) {
-            char *path = asset_path(name);
-            if (path && file_exists(path))
-                snprintf(builtin_path, sizeof(builtin_path), "%s", path);
-            free(path);
+        /* Theme-file wallpaper wins; otherwise use built-in artwork for the
+         * shipped colour themes and keep the compositor wallpaper for
+         * unknown/custom themes without an explicit image. */
+        const ThemeStyle *ts = theme_style();
+        if (ts && ts->wallpaper[0] && file_exists(ts->wallpaper)) {
+            snprintf(builtin_path, sizeof(builtin_path), "%s", ts->wallpaper);
+        } else {
+            const char *name = NULL;
+            int preset = theme_current_preset();
+            if (preset == 1) name = "wallpapers/paper-white.png";
+            else if (preset == 2) name = "wallpapers/sunset.png";
+            else if (preset == 3) name = "wallpapers/forest.png";
+            else if (preset >= 0 && preset < 4) name = "wallpapers/deep-space.png";
+            if (name) {
+                char *path = asset_path(name);
+                if (path && file_exists(path))
+                    snprintf(builtin_path, sizeof(builtin_path), "%s", path);
+                free(path);
+            }
         }
     }
     if (!env_file && !builtin_path[0]) {
@@ -1995,7 +2005,7 @@ void backdrop_build(int w, int h)
          * desktop background always sample the same image. */
         const char *rt = getenv("XDG_RUNTIME_DIR");
         if (rt && *rt) {
-            char mp[600];
+            char mp[1200];
             snprintf(mp, sizeof(mp), "%s/taiji/wallpaper_path", rt);
             FILE *mf = fopen(mp, "r");
             if (mf) {
@@ -2116,6 +2126,11 @@ void backdrop_build(int w, int h)
     g_blur_dsc.header.stride = (uint32_t)(w * 4);
     g_blur_dsc.data = (const uint8_t *)g_blur;
     g_blur_dsc.data_size = (uint32_t)((size_t)w * h * 4u);
+}
+
+bool backdrop_is_ready(void)
+{
+    return g_sharp != NULL && g_blur != NULL && BW > 0 && BH > 0;
 }
 
 void backdrop_destroy(void)

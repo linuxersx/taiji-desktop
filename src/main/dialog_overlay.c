@@ -891,7 +891,7 @@ static bool peek_size(const char *msg, int *w, int *h)
         else if (f == 4) { hh = atoi(t); break; }
         f++;
     }
-    if (ww < 200 || hh < 200) return false;
+    if (ww < 200 || hh < 120) return false;
     *w = ww;
     *h = hh;
     return true;
@@ -1386,7 +1386,7 @@ static void apply_state(char *msg)
         case 1: title = tok; break;
         case 2: g_selected = atoi(tok); break;
         case 3: g_w = atoi(tok); if (g_w < 200) g_w = 200; break;
-        case 4: g_h = atoi(tok); if (g_h < 200) g_h = 200; break;
+        case 4: g_h = atoi(tok); if (g_h < 120) g_h = 120; break;
         default: {
             char *fsave = NULL;
             char *lab = strtok_r(tok, DLG_FIELD, &fsave);

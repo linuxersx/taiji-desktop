@@ -21,7 +21,10 @@ void power_lock_shutdown(struct App *app);
  * false means no powerd/D-Bus service is available, so the caller should
  * finish the local unlock immediately. */
 bool power_lock_request_unlock(struct App *app, uint32_t epoch);
-/* Request a lock through powerd when available, otherwise lock locally. */
-void power_lock_request_lock(struct App *app, const char *reason);
+/* Request a lock through powerd when available, otherwise lock locally.
+ * Returns true when the request was sent to powerd, false for local fallback.
+ * reason "idle" is the auto screen-off path: it plays the CRT collapse and
+ * defers AckLock until the animation completes. */
+bool power_lock_request_lock(struct App *app, const char *reason);
 
 #endif

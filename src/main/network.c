@@ -206,13 +206,26 @@ static bool g_scan_rescan;
 static void *wifi_scan_worker(void *arg)
 {
     (void)arg;
-    WifiState result;
-    network_wifi_scan(&result, g_scan_rescan);
-    pthread_mutex_lock(&g_scan_mutex);
-    g_scan_state = result;
-    g_scan_ready = true;
-    g_scan_running = false;
-    pthread_mutex_unlock(&g_scan_mutex);
+    for (;;) {
+        pthread_mutex_lock(&g_scan_mutex);
+        bool rescan = g_scan_rescan;
+        g_scan_rescan = false;
+        pthread_mutex_unlock(&g_scan_mutex);
+
+        WifiState result;
+        network_wifi_scan(&result, rescan);
+
+        pthread_mutex_lock(&g_scan_mutex);
+        g_scan_state = result;
+        g_scan_ready = true;
+        if (g_scan_rescan) {
+            pthread_mutex_unlock(&g_scan_mutex);
+            continue;
+        }
+        g_scan_running = false;
+        pthread_mutex_unlock(&g_scan_mutex);
+        break;
+    }
     return NULL;
 }
 
@@ -220,6 +233,7 @@ void network_wifi_scan_async(bool rescan)
 {
     pthread_mutex_lock(&g_scan_mutex);
     if (g_scan_running) {
+        if (rescan) g_scan_rescan = true;
         pthread_mutex_unlock(&g_scan_mutex);
         return;
     }

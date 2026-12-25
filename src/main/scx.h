@@ -85,5 +85,6 @@ void scx_control_back(struct App *app);
 void scx_control_choose_sched(struct App *app, int idx);
 void scx_control_choose_mode(struct App *app, int idx);
 bool scx_control_input(struct App *app, int action);
+bool scx_apply_choice(struct App *app, int sched, int mode);
 
 #endif /* TAIJI_SCX_H */

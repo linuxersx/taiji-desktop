@@ -22,12 +22,15 @@
 #include "libretro.h"
 #include "user_avatar.h"
 #include "power_lock_client.h"
+#include "screen_power.h"
+#include "gamepad_profile.h"
 #include "util.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <locale.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,7 +44,16 @@
 #include <sys/wait.h>
 
 static void modal_app_input(App *app, InputAction action);
+static void launch_external_entry(App *app, AppEntry *entry);
+static void app_ssh_service_start(App *app);
+static void app_auto_off_note_activity(App *app);
+static void app_auto_screen_off_begin(App *app);
+static void app_auto_screen_off_tick(App *app);
+static void test_idle_expire_cb(lv_timer_t *t);
 static void control_volume_pane_input(App *app, InputAction action);
+static void app_control_set_fan(App *app, int pct);
+static void app_control_toggle_fan(App *app);
+static void app_control_toggle_fan_persist(App *app);
 static bool app_layout_is_iisu(void);
 
 /* Move the app-grid focus one row up/down by geometry: pick the card in the
@@ -177,7 +189,8 @@ static void on_backend_input(void *userdata, InputAction action, const char *tex
     App *app = (App *)userdata;
     if (action == IN_NONE) return;
     bool locked = app && lock_screen_is_active(app);
-    if (locked && action != IN_VOLUME_UP && action != IN_VOLUME_DOWN &&
+    if (locked && app->modal != MODAL_POWER &&
+        action != IN_VOLUME_UP && action != IN_VOLUME_DOWN &&
         action != IN_VOLUME_MUTE)
         return;
     g_last_input_ms = lv_tick_get();
@@ -190,6 +203,14 @@ static void on_backend_lock_input(void *userdata, int raw_button, bool down)
 {
     App *app = (App *)userdata;
     if (!app) return;
+    /* Local fallback without powerd: the first press after auto screen-off
+     * wakes the panel without counting toward the unlock gesture.  With
+     * powerd running user.slice is frozen here, so only power key events can
+     * reach the woken UI through the Resumed/wake hook. */
+    if (down && lock_screen_ui_visible(app) && screen_power_is_blanked()) {
+        lock_screen_wake(app);
+        return;
+    }
     lock_screen_handle_raw_button(app, raw_button, down);
 }
 
@@ -630,6 +651,8 @@ void app_init(App *app)
     app->filter_mode = FILTER_ALL;
     app->grid_columns = app->config.grid_columns;
     app->settings_cat = 0;
+    app->settings_adjust_row = -1;
+    app->settings_submenu = -1;
     app->settings_on_rail = true;
     app->app_focus = 0;
     app->app_page = 0;
@@ -737,8 +760,16 @@ static int app_theme_preset(const App *app)
     return preset;
 }
 
-static void app_apply_theme_style(App *app)
+void app_apply_theme_style(App *app)
 {
+    /* OOBE is a fixed Game Desktop liquid-glass flow: selecting a theme or
+     * home layout inside OOBE only records the choice for after setup. */
+    if (app && app->oobe) {
+        app->active_theme = 0;
+        theme_set_preset(0);
+        ui_invalidate_all();
+        return;
+    }
     app->active_theme = app_theme_preset(app);
     theme_set_preset(app->active_theme);
     ui_invalidate_all();
@@ -749,6 +780,10 @@ static void app_apply_theme_style(App *app)
     /* The active layout may restrict the colour themes it offers. */
     if (theme_allowed_count() > 0) {
         int cur = app->config.theme;
+        if (app->config.theme_name[0]) {
+            int named = theme_find(app->config.theme_name);
+            if (named >= 0) cur = named;
+        }
         int fixed = theme_allowed_preset_for(cur);
         bool auto_ok = app->config.theme_auto &&
                        theme_allowed_index_of(0) >= 0 &&
@@ -758,7 +793,8 @@ static void app_apply_theme_style(App *app)
             app->config.theme_auto = false;
             app->config.theme = fixed;
             dirty = true;
-        } else if (!app->config.theme_auto && fixed != cur) {
+        } else if (!app->config.theme_auto &&
+                   (fixed != app->config.theme || app->config.theme_name[0])) {
             app->config.theme = fixed;
             dirty = true;
         }
@@ -942,14 +978,20 @@ void app_goto_screen(App *app, Screen screen)
         app->settings_cat = 5;
         app->settings_row = 0;
         app->settings_page = 0;
+        app->settings_adjust_row = -1;
+        app->settings_submenu = -1;
     }
     /* This rebuild is a navigation, not a data change: the target page's
      * cached view can be shown as-is.  The directory picker is the exception:
      * its cached Files page was built in normal file-manager mode (rail focus,
      * old rows/state), so restoring it showed a stale focus ring and listing.
      * Always build a fresh picker page. */
+    /* Settings resets to the System category on every entry; never restore a
+     * cached settings tree from a previous category/row or the visible page
+     * would disagree with the actual settings_cat state. */
     app->ui_reuse = !((screen == SCREEN_FILES &&
                        app->files_pick != FILES_PICK_NONE) ||
+                      screen == SCREEN_SETTINGS ||
                       ((screen == SCREEN_HOME ||
                         screen == SCREEN_GAMES ||
                         screen == SCREEN_APPS ||
@@ -1753,6 +1795,130 @@ static void launch_external_entry(App *app, AppEntry *entry)
     ui_toast(app, msg);
 }
 
+static int64_t ssh_mono_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int64_t g_ssh_state_checked_ms;
+static bool g_ssh_state_active;
+
+static void ssh_service_cache_set(bool active)
+{
+    g_ssh_state_active = active;
+    g_ssh_state_checked_ms = ssh_mono_ms();
+    if (g_ssh_state_checked_ms == 0) g_ssh_state_checked_ms = 1;
+}
+
+static bool ssh_service_query_active(void)
+{
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        int nullfd = open("/dev/null", O_RDWR);
+        if (nullfd >= 0) {
+            dup2(nullfd, STDOUT_FILENO);
+            dup2(nullfd, STDERR_FILENO);
+            if (nullfd > 2) close(nullfd);
+        }
+        execl("/usr/bin/systemctl", "systemctl", "is-active", "--quiet",
+              "sshd.service", (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    pid_t wr;
+    do {
+        wr = waitpid(pid, &status, 0);
+    } while (wr < 0 && errno == EINTR);
+    return wr == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool ssh_service_active(bool force)
+{
+    /* Querying systemctl forks a child; only do it on category entry, after
+     * start/stop, or when the cache is still empty.  row_info is called on
+     * every redraw and must not spawn a process periodically. */
+    if (force || g_ssh_state_checked_ms == 0)
+        ssh_service_cache_set(ssh_service_query_active());
+    return g_ssh_state_active;
+}
+
+static const char *default_ssh_user(void)
+{
+    struct passwd *pw = getpwuid(getuid());
+    return (pw && pw->pw_name && pw->pw_name[0]) ? pw->pw_name : "armdeck";
+}
+
+static bool ssh_user_valid(const char *user)
+{
+    if (!user || !*user || strlen(user) > 32) return false;
+    if (user[0] == '-') return false;
+    for (const unsigned char *p = (const unsigned char *)user; *p; p++) {
+        unsigned char c = *p;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+static void app_ssh_service_start(App *app)
+{
+    if (!app) return;
+    char user[64];
+    snprintf(user, sizeof(user), "%s",
+             app->config.ssh_user[0] ? app->config.ssh_user
+                                     : default_ssh_user());
+    struct passwd *pw = getpwnam(user);
+    if (!ssh_user_valid(user) || !pw) {
+        ui_toast(app, "SSH 用户不存在，请重新设置");
+        return;
+    }
+    if (pw->pw_uid != geteuid()) {
+        ui_toast(app, "SSH 用户只能使用当前用户");
+        return;
+    }
+    if (app->config.ssh_password[0] &&
+        strpbrk(app->config.ssh_password, "\n\r:")) {
+        ui_toast(app, "SSH 密码包含不支持的字符，请重新设置");
+        return;
+    }
+    int port = app->config.ssh_port;
+    if (port < 1 || port > 65535) port = 22;
+    char err[256] = "";
+    if (!hwctl_ssh_service(user, app->config.ssh_password, port,
+                           err, sizeof(err))) {
+        ui_toast(app, err[0] ? err : "启动 SSH 服务失败");
+        return;
+    }
+    ssh_service_cache_set(true);
+    char msg[192];
+    if (i18n_language() == 1)
+        snprintf(msg, sizeof(msg), "SSH service started (user %s, port %d)",
+                 user, port);
+    else
+        snprintf(msg, sizeof(msg), "SSH 服务已启动（用户 %s，端口 %d）",
+                 user, port);
+    ui_toast(app, msg);
+    ui_update_settings(app);
+}
+
+static void app_ssh_service_stop(App *app)
+{
+    if (!app) return;
+    char err[256] = "";
+    if (!hwctl_ssh_stop(err, sizeof(err))) {
+        ui_toast(app, err[0] ? err : "停止 SSH 服务失败");
+        ssh_service_cache_set(ssh_service_query_active());
+        return;
+    }
+    ssh_service_cache_set(false);
+    ui_toast(app, "SSH 服务已停止");
+    ui_update_settings(app);
+}
+
 void app_launch_external(App *app)
 {
     if (app->apps.count == 0) {
@@ -1891,17 +2057,23 @@ void app_open_app_editor(App *app, int index)
 
 static void app_do_wifi_connect(App *app, const char *ssid, const char *password)
 {
+    bool to_settings = app->wifi_connect_to_settings;
+    app->wifi_connect_to_settings = false;
     char error[256] = {0};
     bool ok = network_wifi_connect(ssid, password, error, sizeof(error));
     network_wifi_scan_async(false);
     backend_set_refresh_limit(&app->backend, app->config.refresh_hz);
     backend_set_render_scale(&app->backend, app->config.render_scale);
-
     system_status_poll(&app->sys);
     ui_update_status(app);
     app->control_focus = 0;
-    app->modal = MODAL_CONTROL;
-    ui_build_modal(app);
+    if (to_settings && app->screen == SCREEN_SETTINGS) {
+        app->modal = MODAL_NONE;
+        ui_update_settings(app);
+    } else {
+        app->modal = MODAL_CONTROL;
+        ui_build_modal(app);
+    }
     if (ok) {
         char msg[256];
         snprintf(msg, sizeof(msg), "已连接 Wi-Fi：%s", ssid);
@@ -1922,7 +2094,9 @@ static int mode_index_of(const bool modes[3], int mode)
     return 0;
 }
 
-static void app_open_control_center_view_impl(App *app, int view)
+static void app_control_open_section_state(App *app, int row);
+
+static void app_open_control_center_view_full(App *app, int view)
 {
     app->scx.pane = 0;
     app->control_return_status = false;
@@ -1932,7 +2106,7 @@ static void app_open_control_center_view_impl(App *app, int view)
      * volume.  The old battery/volume entry points now select their row in
      * this panel instead of opening separate dialogs. */
     bool main_view = view == STATUS_WIFI || view == STATUS_BATTERY ||
-                     view == STATUS_VOLUME;
+                     view == STATUS_VOLUME || view == STATUS_PAD;
     if (main_view) {
         /* Use the cached radio state updated by the periodic status poll so
          * opening the control centre never waits on nmcli/bluetoothctl. */
@@ -1949,7 +2123,8 @@ static void app_open_control_center_view_impl(App *app, int view)
         bluetooth_scan_async(app->bt.count == 0);
         app->control_view = STATUS_WIFI;
         app->control_row = view == STATUS_BATTERY ? 2 :
-                           view == STATUS_VOLUME ? 3 : 0;
+                           view == STATUS_VOLUME ? 3 :
+                           view == STATUS_PAD ? 4 : 0;
         app->control_radio = 0;
         app->control_col = 0;
         app->control_focus = 0;
@@ -1957,11 +2132,11 @@ static void app_open_control_center_view_impl(App *app, int view)
         app->control_subview = false;
         if (view == STATUS_VOLUME && !app->sysvol.available)
             system_volume_poll(&app->sysvol);
+        gamepad_profile_refresh_if_stale(2000);
     } else {
         app->control_view = view;
         app->control_focus = 0;
     }
-
     app->status_on_bar = false;
     app->control_opened_at = lv_tick_get();
     app->modal = MODAL_CONTROL;
@@ -1972,7 +2147,7 @@ static void app_open_control_center_view_impl(App *app, int view)
 void app_open_control_center_view(App *app, int view)
 {
     if (!app || app->ui_suspended) return;
-    app_open_control_center_view_impl(app, view);
+    app_open_control_center_view_full(app, view);
 }
 
 /* Open the control centre above a fullscreen app without switching back to
@@ -2012,7 +2187,7 @@ static void app_open_control_center_overlay(App *app)
     app->control_overlay_stop_target = (int)stop_target;
     if (app->ui_suspended)
         app_set_ui_suspended_ex(app, false, false);
-    app_open_control_center_view_impl(app, STATUS_WIFI);
+    app_open_control_center_view_full(app, STATUS_WIFI);
     audio_play(SND_ENTER);
 }
 
@@ -2053,7 +2228,11 @@ void app_open_power_menu(App *app)
 {
     /* Long-press power keeps the system dialog: sleep / reboot / power off /
      * log out.  The control-centre power pane is only for tuning. */
-    if (lock_screen_is_active(app)) return;
+    if (lock_screen_is_active(app)) {
+        /* Wake the lock UI if it was CRT-dimmed and reset partial unlock
+         * progress so D-pad presses inside the power menu cannot unlock. */
+        lock_screen_wake(app);
+    }
     if (app->modal != MODAL_NONE) app_close_modal(app);
     app->power_focus = 0;
     app->modal = MODAL_POWER;
@@ -2066,6 +2245,78 @@ void app_power_action(App *app, int action)
     if (action < 0 || action >= 4) return;
     app_close_modal(app);
     spawn_power_action(names[action]);
+}
+
+/* ── Auto screen-off ────────────────────────────────────────────────────── */
+
+static void app_auto_off_note_activity(App *app)
+{
+    if (!app) return;
+    app->idle_last_activity_ms = lv_tick_get();
+}
+
+static void app_auto_screen_off_begin(App *app)
+{
+    if (!app || app->oobe || lock_screen_is_active(app) ||
+        app->auto_off_pending)
+        return;
+    app->idle_last_activity_ms = lv_tick_get();
+    app->auto_off_pending = true;
+    app->auto_off_pending_since = lv_tick_get();
+    if (!power_lock_request_lock(app, "idle")) {
+        /* Local fallback (powerd unavailable) has already shown the lock
+         * screen with epoch 0; play the same CRT collapse ourselves. */
+        (void)lock_screen_start_crt(app);
+    }
+}
+
+static void app_auto_screen_off_tick(App *app)
+{
+    if (!app) return;
+    uint32_t now = lv_tick_get();
+    /* Pointer/touch input updates backend.mouse_last directly instead of
+     * going through app_input(), so mirror it into the idle timer here. */
+    uint32_t mouse = app->backend.mouse_last;
+    if (mouse != app->idle_last_mouse_ms) {
+        app->idle_last_mouse_ms = mouse;
+        if (mouse) app->idle_last_activity_ms = now;
+    }
+
+    if (app->auto_off_pending) {
+        if (!lock_screen_ui_visible(app)) {
+            /* Safety: if powerd never delivered the lock reply/signal, show
+             * the local lock screen instead of waiting forever. */
+            if ((uint32_t)(now - app->auto_off_pending_since) > 2500u) {
+                app->auto_off_pending_since = now;
+                lock_screen_enter_epoch(app, 0);
+                (void)lock_screen_start_crt(app);
+            }
+            return;
+        }
+        if (lock_screen_crt_playing(app)) return;
+        if (!app->lock.crt_hold) {
+            if (lock_screen_start_crt(app)) return;
+            /* CRT unavailable (reduced motion / no presenter): blank now. */
+        }
+        (void)screen_power_off();
+        app->auto_off_pending = false;
+        return;
+    }
+
+    bool suspend_timer = app->oobe || app->ui_suspended ||
+                         lock_screen_is_active(app) ||
+                         app->shot_preview_active ||
+                         app->modal == MODAL_POWER;
+    if (suspend_timer) {
+        app->idle_last_activity_ms = now;
+        return;
+    }
+    int timeout_sec = app->config.auto_screen_off_sec;
+    if (timeout_sec <= 0) return;
+    if (!app->idle_last_activity_ms) app->idle_last_activity_ms = now;
+    if ((uint32_t)(now - app->idle_last_activity_ms) >=
+        (uint32_t)timeout_sec * 1000u)
+        app_auto_screen_off_begin(app);
 }
 
 static bool power_request_pending(char *path, size_t path_size)
@@ -2464,6 +2715,11 @@ void app_control_overlay_update(App *app)
     else if (strcmp(app->scx.phase, "enabled") == 0) scx_phase_code = 2;
     else if (strcmp(app->scx.phase, "disabling") == 0) scx_phase_code = 3;
 
+    char gpad_status[192], gpad_msg[192];
+    overlay_field(gpad_status, sizeof(gpad_status),
+                  gamepad_profile_status_line());
+    overlay_field(gpad_msg, sizeof(gpad_msg),
+                  gamepad_profile_last_message());
     char msg[32768];
     size_t off = 0;
     off = overlay_append(msg, sizeof(msg), off,
@@ -2472,7 +2728,8 @@ void app_control_overlay_update(App *app)
         "\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d"
         "\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%s\x1f%s"
         "\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d"
-        "\x1f%d\x1f%d\x1f%s\x1f%s\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\n",
+        "\x1f%d\x1f%d\x1f%s\x1f%s\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d"
+        "\x1f%d\x1f%d\x1f%s\x1f%s\n",
         app->control_row, app->control_col, app->control_focus,
         control_overlay_connected_wifi(app),
         control_overlay_connected_bt(app),
@@ -2497,7 +2754,9 @@ void app_control_overlay_update(App *app)
         network_wifi_scanning() ? 1 : 0,
         bluetooth_scanning() ? 1 : 0,
         app->wifi.available ? 1 : 0, app->wifi.enabled ? 1 : 0,
-        app->bt.available ? 1 : 0, app->bt.enabled ? 1 : 0);
+        app->bt.available ? 1 : 0, app->bt.enabled ? 1 : 0,
+        gamepad_profile_current_id(), gamepad_profile_switching() ? 1 : 0,
+        gpad_status, gpad_msg);
 
     int sent = 0;
     for (int i = 0; i < count; i++) {
@@ -2687,38 +2946,11 @@ static void control_cmd_dispatch(App *app, char *cmd)
     } else if (strcmp(word, "bright") == 0) {
         app_brightness_set(app, a);
     } else if (strcmp(word, "fan") == 0) {
-        char err[160] = {0};
-        if (a < 5) a = 5;
-        if (a > 100) a = 100;
-        if (!fan_set_percent(&app->fan, a, err, sizeof(err)) && err[0])
-            ui_toast(app, err);
-        if (app->config.fan_persist) {
-            app->config.fan_percent = app->fan.percent;
-            app->config.fan_auto = !app->fan.manual;
-            config_save(&app->config);
-        }
+        app_control_set_fan(app, a);
     } else if (strcmp(word, "fantoggle") == 0) {
-        char err[160] = {0};
-        if (app->fan.manual) {
-            if (!fan_set_auto(&app->fan, err, sizeof(err)) && err[0])
-                ui_toast(app, err);
-        } else {
-            int pct = app->fan.percent >= 5 ? app->fan.percent : 30;
-            if (!fan_set_percent(&app->fan, pct, err, sizeof(err)) && err[0])
-                ui_toast(app, err);
-        }
-        if (app->config.fan_persist) {
-            app->config.fan_percent = app->fan.percent;
-            app->config.fan_auto = !app->fan.manual;
-            config_save(&app->config);
-        }
+        app_control_toggle_fan(app);
     } else if (strcmp(word, "fanpersist") == 0) {
-        app->config.fan_persist = !app->config.fan_persist;
-        if (app->config.fan_persist) {
-            app->config.fan_percent = app->fan.available ? app->fan.percent : 30;
-            app->config.fan_auto = app->fan.available ? !app->fan.manual : false;
-        }
-        config_save(&app->config);
+        app_control_toggle_fan_persist(app);
     } else if (strcmp(word, "advtoggle") == 0) {
         app->power_adv_open = !app->power_adv_open;
         app->adv_focus = -1;
@@ -2755,6 +2987,21 @@ static void control_cmd_dispatch(App *app, char *cmd)
             app->config.freq_limits[0] = '\0';
             config_save(&app->config);
         }
+    } else if (strcmp(word, "gprofile") == 0 && a >= 0) {
+        if (a > 4) a = 4;
+        app->control_row = 4;
+        app->control_col = 1;
+        app->control_view = STATUS_WIFI;
+        app->control_focus = a;
+        if (gamepad_profile_switching()) {
+            ui_toast(app, "手柄预设正在切换中…");
+        } else if (gamepad_profile_begin_switch(a)) {
+            ui_toast(app, "正在切换手柄预设…");
+        } else {
+            ui_toast(app, "无法启动 armdeck-gamepad-profile");
+        }
+    } else if (strcmp(word, "gpadrefresh") == 0) {
+        gamepad_profile_refresh_status();
     } else if (strcmp(word, "volact") == 0 && a >= 0) {
         app->control_row = 3;
         app->control_col = 1;
@@ -2973,6 +3220,8 @@ void app_brightness_set(App *app, int percent)
     if (app->modal == MODAL_CONTROL &&
         app->control_view == STATUS_BATTERY)
         ui_update_brightness_modal(app);
+    else if (app->screen == SCREEN_SETTINGS && app->modal == MODAL_NONE)
+        ui_update_settings(app);
 }
 
 void app_brightness_step(App *app, int delta)
@@ -3125,6 +3374,7 @@ static void app_apply_system_scale(App *app)
     double gdk_dpi = factor / (double)gdk;
     const char *mode = getenv("TAIJI_SESSION_MODE");
     bool compositor = mode && strcmp(mode, "wayland") == 0;
+    bool x11_session = mode && strcmp(mode, "x11") == 0;
 
     /* Wayland: the compositor scales third-party apps when they are in the
      * foreground. Keep toolkit variables neutral so an app is not scaled
@@ -3189,7 +3439,7 @@ static void app_apply_system_scale(App *app)
         free(dir);
     }
 
-    if (mode && strcmp(mode, "x11") == 0) {
+    if (x11_session) {
         int dpi = (int)(96.0 * factor + 0.5);
         char cmd[256];
         snprintf(cmd, sizeof(cmd),
@@ -3868,11 +4118,42 @@ void app_open_control_center(App *app)
     app_open_control_center_view(app, STATUS_WIFI);
 }
 
+/* Shared backend refresh: control-centre and Settings both consume the same
+ * action functions, so each action only needs to update whichever surface is
+ * currently on screen. */
+static void app_control_refresh(App *app)
+{
+    if (!app) return;
+    if (app->modal == MODAL_CONTROL)
+        ui_refresh_control_modal(app);
+    else if (app->screen == SCREEN_SETTINGS && app->modal == MODAL_NONE)
+        ui_update_settings(app);
+}
+
+static void app_control_scan_wifi(App *app, bool rescan)
+{
+    if (!app) return;
+    snprintf(app->wifi.message, sizeof(app->wifi.message), "正在扫描 Wi-Fi...");
+    network_wifi_scan_async(rescan);
+    app_control_refresh(app);
+    ui_toast(app, "正在扫描 Wi-Fi...");
+}
+
+static void app_control_scan_bluetooth(App *app, bool rescan)
+{
+    if (!app) return;
+    snprintf(app->bt.message, sizeof(app->bt.message), "正在扫描蓝牙...");
+    bluetooth_scan_async(rescan);
+    app_control_refresh(app);
+    ui_toast(app, "正在扫描蓝牙...");
+}
+
 void app_control_toggle_wifi(App *app)
 {
     char error[256] = {0};
     bool enable = !app->wifi.enabled;
     if (network_wifi_toggle(enable, error, sizeof(error))) {
+        app->wifi.enabled = enable;
         network_wifi_scan_async(false);
         system_status_poll(&app->sys);
         ui_update_status(app);
@@ -3880,8 +4161,7 @@ void app_control_toggle_wifi(App *app)
     } else {
         ui_toast(app, error[0] ? error : "无法切换 Wi-Fi");
     }
-    app->modal = MODAL_CONTROL;
-    ui_refresh_control_modal(app);
+    app_control_refresh(app);
 }
 
 void app_control_toggle_bluetooth(App *app)
@@ -3895,25 +4175,13 @@ void app_control_toggle_bluetooth(App *app)
     } else {
         ui_toast(app, error[0] ? error : "无法切换蓝牙");
     }
-    app->modal = MODAL_CONTROL;
-    ui_refresh_control_modal(app);
+    app_control_refresh(app);
 }
 
 void app_control_rescan_wifi(App *app)
 {
-    if (app->control_radio == 1) {
-        snprintf(app->bt.message, sizeof(app->bt.message), "正在扫描蓝牙...");
-        app->modal = MODAL_CONTROL;
-        ui_refresh_control_modal(app);
-        bluetooth_scan_async(true);
-        ui_toast(app, "正在扫描蓝牙...");
-    } else {
-        snprintf(app->wifi.message, sizeof(app->wifi.message), "正在扫描 Wi-Fi...");
-        network_wifi_scan_async(true);
-        app->modal = MODAL_CONTROL;
-        ui_refresh_control_modal(app);
-        ui_toast(app, "正在扫描 Wi-Fi...");
-    }
+    if (app->control_radio == 1) app_control_scan_bluetooth(app, true);
+    else app_control_scan_wifi(app, true);
 }
 
 static int tuning_cluster_index(App *app, const char *policy)
@@ -4012,10 +4280,10 @@ void app_apply_saved_tuning(App *app)
     fan_poll(&app->fan);
 }
 
-void app_control_open_section(App *app, int row)
+static void app_control_open_section_state(App *app, int row)
 {
     if (!app) return;
-    if (row < 0 || row > 3) row = 0;
+    if (row < 0 || row > 4) row = 0;
     app->control_row = row;
     app->control_col = 0;
     app->control_focus = 0;
@@ -4041,6 +4309,7 @@ void app_control_open_section(App *app, int row)
         app->control_col = 1;
         app->power_row = 0;
         app->adv_focus = -1;
+        app->control_expanded = true;
         if (app->power_module == 0 && !app->perf.available && app->gpu.available)
             app->power_module = 1;
         if (app->power_module == 1 && !app->gpu.available && app->perf.available)
@@ -4049,14 +4318,29 @@ void app_control_open_section(App *app, int row)
             app->control_focus = mode_index_of(app->gpu.modes, app->gpu.mode);
         else if (app->perf.available)
             app->control_focus = mode_index_of(app->perf.modes, app->perf.mode);
+    } else if (row == 4) {
+        app->control_view = STATUS_WIFI;
+        app->control_subview = false;
+        app->control_col = 1;
+        app->control_expanded = true;
+        gamepad_profile_refresh_if_stale(1000);
+        int cur = gamepad_profile_current_id();
+        app->control_focus = cur >= 0 ? cur : 0;
     } else {
         app->control_view = STATUS_WIFI;
         app->control_subview = false;
         app->control_col = 1;
         app->control_focus = 0;
+        app->control_expanded = true;
         audio_graph_poll(&app->audio);
         if (!app->sysvol.available) system_volume_poll(&app->sysvol);
     }
+}
+
+void app_control_open_section(App *app, int row)
+{
+    if (!app) return;
+    app_control_open_section_state(app, row);
     app->modal = MODAL_CONTROL;
     ui_refresh_control_modal(app);
 }
@@ -4094,6 +4378,8 @@ void app_control_connect(App *app, int index)
         return;
     }
     snprintf(app->wifi_connect_ssid, sizeof(app->wifi_connect_ssid), "%s", n->ssid);
+    app->wifi_connect_to_settings =
+        app->screen == SCREEN_SETTINGS && app->modal != MODAL_CONTROL;
     if (n->secure) {
         app_open_text(app, TEXT_WIFI_PASSWORD, 0, "Wi-Fi 密码",
                       "", "输入密码；留空则尝试使用系统已保存的密码");
@@ -4110,9 +4396,11 @@ void app_control_connect_bluetooth(App *app, int index)
         ui_toast(app, "这个蓝牙设备已经连接");
         return;
     }
+    bool to_settings = app->screen == SCREEN_SETTINGS &&
+                       app->modal != MODAL_CONTROL;
     bluetooth_connect_async(d->address);
-    app->modal = MODAL_CONTROL;
-    ui_refresh_control_modal(app);
+    app->modal = to_settings ? MODAL_NONE : MODAL_CONTROL;
+    app_control_refresh(app);
     char msg[192];
     snprintf(msg, sizeof(msg), "正在连接蓝牙设备：%s",
              d->name[0] ? d->name : d->address);
@@ -4153,6 +4441,8 @@ void app_control_volume_set(App *app, int volume)
         ui_update_volume_modal(app);
     if (app->control_osd) app->control_osd_until = lv_tick_get() + 2000;
     ui_update_status(app);
+    if (app->screen == SCREEN_SETTINGS && app->modal == MODAL_NONE)
+        ui_update_settings(app);
 }
 
 void app_control_volume(App *app, int delta)
@@ -4169,6 +4459,33 @@ void app_control_volume(App *app, int delta)
     if (app->ui.modal && app->control_view == STATUS_VOLUME)
         ui_update_volume_modal(app);
     ui_update_status(app);
+    if (app->screen == SCREEN_SETTINGS && app->modal == MODAL_NONE)
+        ui_update_settings(app);
+}
+
+static void app_control_toggle_mute(App *app)
+{
+    if (!app->sysvol.available) system_volume_poll(&app->sysvol);
+    if (!app->sysvol.available) {
+        ui_toast(app, "系统音量不可用（需要 PipeWire / wpctl）");
+        return;
+    }
+    if (system_volume_toggle_mute(&app->sysvol)) {
+        ui_update_status(app);
+        app_control_refresh(app);
+    }
+}
+
+static void app_control_audio_node_step(App *app, int id, int pct, int delta)
+{
+    if (id <= 0) return;
+    int v = pct + delta;
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+    if (audio_set_node_volume(id, v)) {
+        audio_graph_poll(&app->audio);
+        app_control_refresh(app);
+    }
 }
 
 int app_ui_scale_max(App *app)
@@ -4260,6 +4577,61 @@ static void app_clear_advanced_freq(App *app)
     else config_save(&app->config);
 }
 
+static void app_control_set_fan(App *app, int pct)
+{
+    if (!app || !app->fan.available) {
+        ui_toast(app, "风扇控制不可用");
+        return;
+    }
+    if (pct < 5) pct = 5;
+    if (pct > 100) pct = 100;
+    char err[160] = {0};
+    if (!fan_set_percent(&app->fan, pct, err, sizeof(err)) && err[0])
+        ui_toast(app, err);
+    if (app->config.fan_persist) {
+        app->config.fan_percent = app->fan.percent;
+        app->config.fan_auto = !app->fan.manual;
+        config_save(&app->config);
+    }
+    fan_poll(&app->fan);
+    app_control_refresh(app);
+}
+
+static void app_control_toggle_fan(App *app)
+{
+    if (!app || !app->fan.available) {
+        ui_toast(app, "风扇控制不可用");
+        return;
+    }
+    char err[160] = {0};
+    if (app->fan.manual) {
+        if (!fan_set_auto(&app->fan, err, sizeof(err)) && err[0])
+            ui_toast(app, err);
+    } else {
+        int pct = app->fan.percent >= 5 ? app->fan.percent : 30;
+        if (!fan_set_percent(&app->fan, pct, err, sizeof(err)) && err[0])
+            ui_toast(app, err);
+    }
+    if (app->config.fan_persist) {
+        app->config.fan_percent = app->fan.percent;
+        app->config.fan_auto = !app->fan.manual;
+        config_save(&app->config);
+    }
+    fan_poll(&app->fan);
+    app_control_refresh(app);
+}
+
+static void app_control_toggle_fan_persist(App *app)
+{
+    app->config.fan_persist = !app->config.fan_persist;
+    if (app->config.fan_persist) {
+        app->config.fan_percent = app->fan.available ? app->fan.percent : 30;
+        app->config.fan_auto = app->fan.available ? !app->fan.manual : false;
+    }
+    config_save(&app->config);
+    app_control_refresh(app);
+}
+
 void app_control_set_perf(App *app, int mode)
 {
     if (!app->perf.available) {
@@ -4284,8 +4656,7 @@ void app_control_set_perf(App *app, int mode)
     } else {
         ui_toast(app, error[0] ? error : "无法切换性能模式");
     }
-    app->modal = MODAL_CONTROL;
-    ui_refresh_control_modal(app);
+    app_control_refresh(app);
 }
 
 void app_control_set_gpu(App *app, int mode)
@@ -4306,8 +4677,7 @@ void app_control_set_gpu(App *app, int mode)
     } else {
         ui_toast(app, error[0] ? error : "无法切换 GPU 模式");
     }
-    app->modal = MODAL_CONTROL;
-    ui_refresh_control_modal(app);
+    app_control_refresh(app);
 }
 
 /* ── Modals: text / confirm / choice ─────────────────────────────────────── */
@@ -4414,6 +4784,246 @@ static AppEntry *app_edit_entry(App *app)
 
 static bool theme_auto_choice_available(void);
 
+/* Shared dynamic choice lists used by Settings entries.  Returning -1 means
+ * the purpose is not one of these shared lists. */
+static int scx_flat_count(void)
+{
+    int n = 1;
+    for (int s = 1; s < scx_sched_count(); s++) {
+        int mc = scx_sched_mode_count(s);
+        if (mc > 0) n += mc;
+    }
+    return n;
+}
+
+static void scx_flat_map(int idx, int *sched, int *mode)
+{
+    *sched = 0;
+    *mode = 0;
+    if (idx <= 0) return;
+    idx--;
+    for (int s = 1; s < scx_sched_count(); s++) {
+        int mc = scx_sched_mode_count(s);
+        if (mc <= 0) continue;
+        if (idx < mc) {
+            *sched = s;
+            *mode = idx;
+            return;
+        }
+        idx -= mc;
+    }
+}
+
+/* Auto screen-off idle timeout choices, in seconds.  0 disables it. */
+static const int k_auto_off_secs[] = {0, 30, 60, 180, 300, 600, 1800};
+static const char *const k_auto_off_labels[] = {
+    "关闭", "30秒", "1分钟", "3分钟", "5分钟", "10分钟", "30分钟"
+};
+#define AUTO_OFF_OPTION_COUNT \
+    ((int)(sizeof(k_auto_off_secs) / sizeof(k_auto_off_secs[0])))
+
+static int auto_off_option_index(int sec)
+{
+    for (int i = 0; i < AUTO_OFF_OPTION_COUNT; i++)
+        if (k_auto_off_secs[i] == sec) return i;
+    for (int i = 0; i < AUTO_OFF_OPTION_COUNT; i++)
+        if (k_auto_off_secs[i] == 300) return i;
+    return 0;
+}
+
+int app_choice_index_count(App *app)
+{
+    if (!app) return -1;
+    switch (app->choice_purpose) {
+    case CHOICE_WIFI_NETWORK:
+        return app->wifi.count < 64 ? app->wifi.count : 64;
+    case CHOICE_BT_DEVICE:
+        return app->bt.count < 64 ? app->bt.count : 64;
+    case CHOICE_CPU_MODE: {
+        int n = perf_mode_count(&app->perf);
+        return n > 0 ? n : 0;
+    }
+    case CHOICE_GPU_MODE: {
+        int n = gpu_mode_count(&app->gpu);
+        return n > 0 ? n : 0;
+    }
+    case CHOICE_CPU_FREQ: {
+        const PerfCluster *c = perf_cluster_at(&app->perf, app->choice_aux);
+        int n = c ? c->freq_count : 0;
+        if (n > 62) n = 62;
+        return n + 1;
+    }
+    case CHOICE_GPU_FREQ: {
+        int n = gpu_has_freq_control(&app->gpu) ? gpu_freq_count(&app->gpu) : 0;
+        if (n > 62) n = 62;
+        return n + 1;
+    }
+    case CHOICE_AUDIO_SINK:
+        return app->audio.sink_count;
+    case CHOICE_AUDIO_SOURCE:
+        return app->audio.source_count;
+    case CHOICE_SCX:
+        return scx_flat_count();
+    case CHOICE_GAMEPAD_PROFILE:
+        return GPAD_PROFILE_COUNT;
+    case CHOICE_AUTO_SCREEN_OFF:
+        return AUTO_OFF_OPTION_COUNT;
+    default:
+        return -1;
+    }
+}
+
+int app_choice_current_option(App *app)
+{
+    if (!app) return -1;
+    switch (app->choice_purpose) {
+    case CHOICE_WIFI_NETWORK:
+        for (int i = 0; i < app->wifi.count; i++)
+            if (app->wifi.items[i].active) return i;
+        return 0;
+    case CHOICE_BT_DEVICE:
+        for (int i = 0; i < app->bt.count; i++)
+            if (app->bt.items[i].connected) return i;
+        return 0;
+    case CHOICE_CPU_MODE: {
+        int n = perf_mode_count(&app->perf);
+        for (int i = 0; i < n; i++)
+            if (perf_mode_at(&app->perf, i) == app->perf.mode) return i;
+        return 0;
+    }
+    case CHOICE_GPU_MODE: {
+        int n = gpu_mode_count(&app->gpu);
+        for (int i = 0; i < n; i++)
+            if (gpu_mode_at(&app->gpu, i) == app->gpu.mode) return i;
+        return 0;
+    }
+    case CHOICE_CPU_FREQ: {
+        const PerfCluster *c = perf_cluster_at(&app->perf, app->choice_aux);
+        if (!c || c->freq_count <= 0) return 0;
+        if (c->max_freq >= c->default_max) return 0;
+        int best = 0;
+        for (int k = 0; k < c->freq_count && k < 62; k++) {
+            if (c->freqs[k] == c->max_freq) return k + 1;
+            if (c->freqs[k] <= c->max_freq) best = k;
+        }
+        return best + 1;
+    }
+    case CHOICE_GPU_FREQ: {
+        if (!gpu_has_freq_control(&app->gpu)) return 0;
+        int idx = gpu_freq_current_index(&app->gpu);
+        if (idx == app->gpu.freq_orig_index) return 0;
+        if (idx < 0) idx = 0;
+        if (idx > 61) idx = 61;
+        return idx + 1;
+    }
+    case CHOICE_AUDIO_SINK:
+        for (int i = 0; i < app->audio.sink_count; i++)
+            if (app->audio.sinks[i].is_default) return i;
+        return 0;
+    case CHOICE_AUDIO_SOURCE:
+        for (int i = 0; i < app->audio.source_count; i++)
+            if (app->audio.sources[i].is_default) return i;
+        return 0;
+    case CHOICE_SCX: {
+        int total = scx_flat_count();
+        for (int i = 0; i < total; i++) {
+            int sched = 0, mode = 0;
+            scx_flat_map(i, &sched, &mode);
+            if (sched == app->scx.saved_sched && mode == app->scx.saved_mode)
+                return i;
+        }
+        return 0;
+    }
+    case CHOICE_GAMEPAD_PROFILE: {
+        int cur = gamepad_profile_current_id();
+        return cur >= 0 && cur < GPAD_PROFILE_COUNT ? cur : 0;
+    }
+    case CHOICE_AUTO_SCREEN_OFF:
+        return auto_off_option_index(app->config.auto_screen_off_sec);
+    default:
+        return -1;
+    }
+}
+
+const char *app_choice_option_label(App *app, int index)
+{
+    static char bufs[64][128];
+    if (!app || index < 0 || index >= 64) return "";
+    char *b = bufs[index];
+    b[0] = '\0';
+    switch (app->choice_purpose) {
+    case CHOICE_WIFI_NETWORK:
+        if (index < app->wifi.count)
+            return app->wifi.items[index].ssid[0]
+                       ? app->wifi.items[index].ssid : "(隐藏网络)";
+        break;
+    case CHOICE_BT_DEVICE:
+        if (index < app->bt.count)
+            return app->bt.items[index].name[0]
+                       ? app->bt.items[index].name : app->bt.items[index].address;
+        break;
+    case CHOICE_CPU_MODE: {
+        int mode = perf_mode_at(&app->perf, index);
+        if (mode != PERF_MODE_NONE) return perf_mode_label(mode);
+        break;
+    }
+    case CHOICE_GPU_MODE: {
+        int mode = gpu_mode_at(&app->gpu, index);
+        if (mode != GPU_MODE_NONE) return gpu_mode_label(mode);
+        break;
+    }
+    case CHOICE_CPU_FREQ: {
+        if (index == 0) return "自动（不限制）";
+        const PerfCluster *c = perf_cluster_at(&app->perf, app->choice_aux);
+        int k = index - 1;
+        if (c && k >= 0 && k < c->freq_count)
+            snprintf(b, 128, "%ld MHz", c->freqs[k] / 1000);
+        break;
+    }
+    case CHOICE_GPU_FREQ: {
+        if (index == 0) return "自动（不限制）";
+        int k = index - 1;
+        if (gpu_has_freq_control(&app->gpu) && k >= 0 &&
+            k < gpu_freq_count(&app->gpu)) {
+            if (gpu_freq_is_level(&app->gpu))
+                snprintf(b, 128, i18n_language() == 1 ? "Level %d" : "档位 %d",
+                         k + 1);
+            else
+                snprintf(b, 128, "%ld MHz", gpu_freq_at(&app->gpu, k) / 1000000);
+        }
+        break;
+    }
+    case CHOICE_AUDIO_SINK:
+        if (index < app->audio.sink_count)
+            return app->audio.sinks[index].name;
+        break;
+    case CHOICE_AUDIO_SOURCE:
+        if (index < app->audio.source_count)
+            return app->audio.sources[index].name;
+        break;
+    case CHOICE_SCX: {
+        if (index == 0) return "默认（EEVDF）";
+        int sched = 0, mode = 0;
+        scx_flat_map(index, &sched, &mode);
+        if (sched > 0)
+            snprintf(b, 128, "%s（%s）", scx_sched_label(sched),
+                     scx_mode_label(sched, mode));
+        break;
+    }
+    case CHOICE_GAMEPAD_PROFILE:
+        if (index >= 0 && index < GPAD_PROFILE_COUNT)
+            return gamepad_profile_label(index);
+        break;
+    case CHOICE_AUTO_SCREEN_OFF:
+        if (index >= 0 && index < AUTO_OFF_OPTION_COUNT)
+            snprintf(b, 128, "%s", k_auto_off_labels[index]);
+        break;
+    default:
+        break;
+    }
+    return b;
+}
+
 void app_open_choice(App *app, ChoicePurpose purpose, const char *title)
 {
     app->modal = MODAL_CHOICE;
@@ -4448,6 +5058,14 @@ void app_open_choice(App *app, ChoicePurpose purpose, const char *title)
         for (int i = 0; i < 6; i++) if (vals[i] == app->grid_columns) app->choice_focus = i;
     } else if (purpose == CHOICE_SORT) app->choice_focus = app->sort_mode;
     else if (purpose == CHOICE_FILTER) app->choice_focus = app->filter_mode;
+    else if (purpose == CHOICE_GAMEPAD_PROFILE) {
+        gamepad_profile_refresh_if_stale(1500);
+        int cur = gamepad_profile_current_id();
+        app->choice_focus = cur >= 0 ? cur : 0;
+    } else if (app_choice_index_count(app) >= 0) {
+        int cur = app_choice_current_option(app);
+        app->choice_focus = cur >= 0 ? cur : 0;
+    }
     else if (purpose == CHOICE_LANGUAGE)
         app->choice_focus = app->config.language == 1 ? 1 : 0;
     else if (purpose == CHOICE_TIMEZONE) {
@@ -4498,6 +5116,25 @@ void app_open_choice(App *app, ChoicePurpose purpose, const char *title)
                       : NULL;
         if (g && g->icon_size >= 1 && g->icon_size <= 3)
             app->choice_focus = g->icon_size - 1;
+    }
+    else if (purpose == CHOICE_APP_ICON_SIZE) {
+        app->choice_focus = 0;
+        AppEntry *ae = app_edit_entry(app);
+        if (ae) {
+            if (ae->icon_size >= 1 && ae->icon_size <= 3)
+                app->choice_focus = ae->icon_size - 1;
+            else {
+                /* Auto default: first visible app is 2x2, others 1x1. */
+                int fp = -1;
+                for (int i = 0; i < app->app_filter_count; i++) {
+                    if (app->app_filter[i] == app->app_edit_index) {
+                        fp = i;
+                        break;
+                    }
+                }
+                app->choice_focus = (fp == 0) ? 1 : 0;
+            }
+        }
     }
     snprintf(app->modal_title, sizeof(app->modal_title), "%s", title ? title : "");
     app->choice_top = 0;
@@ -4661,8 +5298,211 @@ void app_close_modal(App *app)
     ui_fade_out_modal(app);
 }
 
+/* Shared action executor used by Settings third-level menus and modal choice
+ * lists alike. */
+static void app_apply_choice_action(App *app, int purpose, int value)
+{
+    if (purpose == CHOICE_WIFI_NETWORK) {
+        app_control_connect(app, value);
+    } else if (purpose == CHOICE_BT_DEVICE) {
+        app_control_connect_bluetooth(app, value);
+    } else if (purpose == CHOICE_CPU_MODE) {
+        int mode = perf_mode_at(&app->perf, value);
+        if (mode != PERF_MODE_NONE) app_control_set_perf(app, mode);
+    } else if (purpose == CHOICE_GPU_MODE) {
+        int mode = gpu_mode_at(&app->gpu, value);
+        if (mode != GPU_MODE_NONE) app_control_set_gpu(app, mode);
+    } else if (purpose == CHOICE_CPU_FREQ) {
+        char err[160] = {0};
+        int ci = app->choice_aux;
+        const PerfCluster *c = perf_cluster_at(&app->perf, ci);
+        if (value <= 0) {
+            perf_restore_cluster_max(&app->perf, ci, err, sizeof(err));
+        } else if (c && value - 1 < c->freq_count) {
+            perf_set_cluster_max(&app->perf, ci, c->freqs[value - 1],
+                                 err, sizeof(err));
+        }
+        if (err[0]) ui_toast(app, err);
+        if (app->config.freq_persist) app_save_tuning_config(app);
+        app_control_refresh(app);
+    } else if (purpose == CHOICE_GPU_FREQ) {
+        char err[160] = {0};
+        if (value <= 0)
+            gpu_restore_max_freq(&app->gpu, err, sizeof(err));
+        else
+            gpu_set_max_freq(&app->gpu, value - 1, err, sizeof(err));
+        if (err[0]) ui_toast(app, err);
+        if (app->config.freq_persist) app_save_tuning_config(app);
+        app_control_refresh(app);
+    } else if (purpose == CHOICE_AUDIO_SINK) {
+        if (value >= 0 && value < app->audio.sink_count) {
+            audio_set_default_sink(app->audio.sinks[value].id);
+            audio_graph_poll(&app->audio);
+            app_control_refresh(app);
+        }
+    } else if (purpose == CHOICE_AUDIO_SOURCE) {
+        if (value >= 0 && value < app->audio.source_count) {
+            audio_set_default_sink(app->audio.sources[value].id);
+            audio_graph_poll(&app->audio);
+            app_control_refresh(app);
+        }
+    } else if (purpose == CHOICE_SCX) {
+        int sched = 0, mode = 0;
+        scx_flat_map(value, &sched, &mode);
+        if (scx_apply_choice(app, sched, mode)) {
+            ui_toast(app, "正在切换 CPU 调度器…");
+            app_control_refresh(app);
+        } else {
+            ui_toast(app, app->scx.error[0] ? app->scx.error
+                                            : "无法切换 CPU 调度器");
+        }
+    } else if (purpose == CHOICE_GAMEPAD_PROFILE) {
+        if (gamepad_profile_switching()) {
+            ui_toast(app, "手柄预设正在切换中…");
+        } else if (gamepad_profile_begin_switch(value)) {
+            audio_play(SND_NAV_STRONG);
+            ui_toast(app, "正在切换手柄预设…");
+        } else {
+            ui_toast(app, "无法启动 armdeck-gamepad-profile");
+        }
+        app_control_refresh(app);
+    } else if (purpose == CHOICE_AUTO_SCREEN_OFF) {
+        if (value >= 0 && value < AUTO_OFF_OPTION_COUNT) {
+            app->config.auto_screen_off_sec = k_auto_off_secs[value];
+            app_save_settings(app);
+            app_auto_off_note_activity(app);
+            ui_update_settings(app);
+        }
+    }
+}
+
+/* Settings third-level menu helpers.  The focused list is backed by the same
+ * dynamic choice model as the modal lists, but rendered inline in Settings. */
+static int app_settings_submenu_ctx_count(App *app)
+{
+    if (!app || app->settings_submenu < 0) return -1;
+    int saved_p = app->choice_purpose;
+    int saved_a = app->choice_aux;
+    app->choice_purpose = app->settings_submenu;
+    app->choice_aux = app->settings_submenu_aux;
+    int n = app_choice_index_count(app);
+    app->choice_purpose = saved_p;
+    app->choice_aux = saved_a;
+    return n;
+}
+
+int app_settings_submenu_count(App *app)
+{
+    return app_settings_submenu_ctx_count(app);
+}
+
+const char *app_settings_submenu_option_label(App *app, int index)
+{
+    if (!app || app->settings_submenu < 0) return "";
+    int saved_p = app->choice_purpose;
+    int saved_a = app->choice_aux;
+    app->choice_purpose = app->settings_submenu;
+    app->choice_aux = app->settings_submenu_aux;
+    const char *label = app_choice_option_label(app, index);
+    app->choice_purpose = saved_p;
+    app->choice_aux = saved_a;
+    return label;
+}
+
+static int app_settings_submenu_current(App *app)
+{
+    if (!app || app->settings_submenu < 0) return -1;
+    int saved_p = app->choice_purpose;
+    int saved_a = app->choice_aux;
+    app->choice_purpose = app->settings_submenu;
+    app->choice_aux = app->settings_submenu_aux;
+    int cur = app_choice_current_option(app);
+    app->choice_purpose = saved_p;
+    app->choice_aux = saved_a;
+    return cur;
+}
+
+static void app_settings_open_submenu(App *app, int purpose, const char *title,
+                                      int aux)
+{
+    if (!app) return;
+    if (purpose == CHOICE_GAMEPAD_PROFILE) gamepad_profile_refresh_if_stale(1500);
+    app->choice_purpose = purpose;
+    app->choice_aux = aux;
+    snprintf(app->settings_submenu_title,
+             sizeof(app->settings_submenu_title), "%s", title ? title : "选择");
+    app->settings_submenu = purpose;
+    app->settings_submenu_aux = aux;
+    int n = app_settings_submenu_ctx_count(app);
+    int cur = app_settings_submenu_current(app);
+    if (cur < 0) cur = 0;
+    if (n > 0 && cur >= n) cur = n - 1;
+    app->settings_submenu_focus = cur;
+    app->settings_on_rail = false;
+    app->settings_adjust_row = -1;
+    app_rebuild(app);
+}
+
+void app_settings_submenu_click(App *app, int index)
+{
+    if (!app || app->settings_submenu < 0) return;
+    int purpose = app->settings_submenu;
+    int aux = app->settings_submenu_aux;
+    int n = app_settings_submenu_ctx_count(app);
+    if (index < 0 || index >= n) return;
+    app->settings_submenu_focus = index;
+    app->settings_submenu = -1;
+    app->settings_submenu_aux = 0;
+    app->settings_on_rail = false;
+    app->settings_adjust_row = -1;
+    int saved_p = app->choice_purpose;
+    int saved_a = app->choice_aux;
+    app->choice_purpose = purpose;
+    app->choice_aux = aux;
+    app_rebuild(app);
+    app_apply_choice_action(app, purpose, index);
+    app->choice_purpose = saved_p;
+    app->choice_aux = saved_a;
+}
+
+void app_settings_submenu_back(App *app)
+{
+    if (!app || app->settings_submenu < 0) return;
+    app->settings_submenu = -1;
+    app->settings_submenu_aux = 0;
+    app->settings_on_rail = false;
+    app->settings_adjust_row = -1;
+    app_rebuild(app);
+    audio_play(SND_BACK);
+}
+
+const char *app_settings_submenu_note(App *app, int index)
+{
+    if (!app || app->settings_submenu < 0) return "";
+    if (app->settings_submenu == CHOICE_WIFI_NETWORK) {
+        if (index >= 0 && index < app->wifi.count &&
+            app->wifi.items[index].active)
+            return "已连接";
+        return "";
+    }
+    if (app->settings_submenu == CHOICE_BT_DEVICE) {
+        if (index >= 0 && index < app->bt.count &&
+            app->bt.items[index].connected)
+            return "已连接";
+        return "";
+    }
+    if (index == app_settings_submenu_current(app)) return "当前";
+    return "";
+}
+
 void app_do_choice(App *app, int index, int value)
 {
+    if (app_choice_index_count(app) >= 0) {
+        int purpose = app->choice_purpose;
+        app_close_modal(app);
+        app_apply_choice_action(app, purpose, value);
+        return;
+    }
     if (app->choice_purpose == CHOICE_AVATAR) {
         int nb = user_avatar_builtin_count();
         if (nb > 62) nb = 62;
@@ -4830,6 +5670,16 @@ void app_do_choice(App *app, int index, int value)
         app_close_modal(app);
         if (app->screen == SCREEN_HOME) app_rebuild(app);
         else ui_update(app);
+    } else if (app->choice_purpose == CHOICE_APP_ICON_SIZE) {
+        AppEntry *ae = app_edit_entry(app);
+        if (ae && value >= 1 && value <= 3) {
+            ae->icon_size = value;
+            apps_save(&app->apps);
+            audio_play(SND_NAV_STRONG);
+            ui_toast(app, "图标大小已更新");
+        }
+        app_close_modal(app);
+        app_rebuild(app);
     } else if (app->choice_purpose == CHOICE_APP_SCALE) {
         app->config.app_scale = (value >= 100 && value <= 200) ? value : 0;
         app_save_settings(app);
@@ -4904,7 +5754,8 @@ void app_do_choice(App *app, int index, int value)
 /* Display settings keep stable internal row ids; this table controls which
  * ones are actually exposed.  Removed rows were dead or kiosk-irrelevant. */
 static const int k_display_rows[] = {
-    0, 1, 2, 3, 4, 7, 8, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24
+    0, 1, 2, 3, 4, 25, 26, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+    22, 23, 24
 };
 
 static bool settings_layout_is_iisu(void)
@@ -4962,37 +5813,219 @@ static bool theme_auto_choice_available(void)
            theme_allowed_index_of(1) >= 0;
 }
 
-int app_settings_category_count(void) { return 8; }
+int app_settings_category_count(void) { return 11; }
 
-int app_settings_rail_count(void) { return 7; }
+int app_settings_rail_count(void) { return 10; }
 
 int app_settings_rail_cat(int index)
 {
-    /* Rail order: 系统 / 用户 / 显示 / 应用 / 游戏目录 / 模拟器 / 手柄. */
-    static const int order[] = { 5, 7, 2, 4, 0, 1, 3 };
-    if (index < 0 || index >= 7) return 5;
+    /* Rail order: 系统 / 网络 / 电源 / 用户 / 显示 / 声音 / 应用 / 游戏目录 / 模拟器 / 手柄. */
+    static const int order[] = { 5, 8, 9, 7, 2, 10, 4, 0, 1, 3 };
+    if (index < 0 || index >= 10) return 5;
     return order[index];
 }
 
 int app_settings_rail_index(int cat)
 {
-    for (int i = 0; i < 7; i++)
+    for (int i = 0; i < 10; i++)
         if (app_settings_rail_cat(i) == cat) return i;
     return 0;
 }
 
 const char *app_settings_category_name(int cat, const char **subtitle)
 {
-    static const char *names[] = {"游戏目录", "模拟器", "显示", "手柄", "应用", "系统", "关于", "用户"};
+    static const char *names[] = {"游戏目录", "模拟器", "显示", "手柄", "应用", "系统",
+                                  "关于", "用户", "网络", "电源", "声音"};
     static const char *subs[] = {
         "游戏目录与扫描工具", "每个平台的启动命令", "主题、网格与界面效果",
         "确认键、互换与手柄测试", "应用启动、返回与后台策略",
-        "时区与系统语言", "版本、组件与操作说明",
-        "头像与账户操作"
+        "时区、系统语言与更新", "版本、组件与操作说明",
+        "头像与账户操作",
+        "Wi-Fi / 蓝牙 / SSH 服务", "性能、风扇、频率与调度器",
+        "主音量、设备与麦克风"
     };
-    if (cat < 0 || cat > 7) cat = 0;
+    if (cat < 0 || cat > 10) cat = 0;
     if (subtitle) *subtitle = subs[cat];
     return names[cat];
+}
+
+/* Shared backend hook used by every Settings entry point (rail click, D-pad
+ * rail switch, touch) to refresh the live data a category displays.  The
+ * actual adjustments live in the control-centre backend. */
+void app_settings_category_entered(App *app, int cat)
+{
+    if (!app) return;
+    app->settings_adjust_row = -1;
+    app->settings_submenu = -1;
+    if (cat != 8) app->settings_scan_pending = 0;
+    if (cat == 3) {
+        gamepad_profile_refresh_if_stale(1000);
+    } else if (cat == 8) {
+        if (!app->bt.available) bluetooth_radio(&app->bt);
+        network_wifi_scan_async(false);
+        bluetooth_scan_async(app->bt.count == 0);
+        ssh_service_active(true);
+    } else if (cat == 10) {
+        audio_graph_poll(&app->audio);
+        if (!app->sysvol.available) system_volume_poll(&app->sysvol);
+    }
+}
+
+/* ── Power category row map (shared by count/info/activate) ─────────────── */
+enum {
+    PWR_ROW_CPU = 0, PWR_ROW_GPU, PWR_ROW_FAN_MODE, PWR_ROW_FAN_SPEED,
+    PWR_ROW_FAN_PERSIST, PWR_ROW_CPU_FREQ, PWR_ROW_GPU_FREQ,
+    PWR_ROW_FREQ_PERSIST, PWR_ROW_SCX, PWR_ROW_POWER_MENU, PWR_ROW_INVALID
+};
+
+static int power_row_desc(App *app, int row, int *arg)
+{
+    if (arg) *arg = 0;
+    if (row < 0) return PWR_ROW_INVALID;
+    if (row < 5) return row;
+    int r = row - 5;
+    bool has_freq = false;
+    for (int i = 0; i < perf_cluster_count(&app->perf); i++) {
+        const PerfCluster *c = perf_cluster_at(&app->perf, i);
+        if (!c || c->freq_count <= 0) continue;
+        has_freq = true;
+        if (r == 0) {
+            if (arg) *arg = i;
+            return PWR_ROW_CPU_FREQ;
+        }
+        r--;
+    }
+    if (gpu_has_freq_control(&app->gpu)) {
+        has_freq = true;
+        if (r == 0) return PWR_ROW_GPU_FREQ;
+        r--;
+    }
+    if (has_freq) {
+        if (r == 0) return PWR_ROW_FREQ_PERSIST;
+        r--;
+    }
+    if (r == 0) return PWR_ROW_SCX;
+    if (r == 1) return PWR_ROW_POWER_MENU;
+    return PWR_ROW_INVALID;
+}
+
+static int power_row_count(App *app)
+{
+    int n = 5;
+    for (int i = 0; i < perf_cluster_count(&app->perf); i++) {
+        const PerfCluster *c = perf_cluster_at(&app->perf, i);
+        if (c && c->freq_count > 0) n++;
+    }
+    bool gpu = gpu_has_freq_control(&app->gpu);
+    if (gpu) n++;
+    if (n > 5 || gpu) n++;
+    return n + 2;
+}
+
+/* Groups consecutive level-2 Settings rows into same-type cards. */
+const char *app_settings_group_title(App *app, int row)
+{
+    if (!app) return "";
+    int cat = app->settings_cat;
+    if (cat == 0) {
+        if (row <= 2) return "目录与媒体";
+        if (row <= 4) return "清理数据";
+        if (row <= 6) return "扫描";
+        return "游戏库统计";
+    }
+    if (cat == 1)
+        return row < app->library.platform_count ? "平台启动命令" : "重置";
+    if (cat == 2) {
+        int r = settings_row_internal(2, row);
+        if (r == 0 || r == 1) return "外观";
+        if (r == 2 || r == 3 || r == 4 || r == 25 || r == 26)
+            return "界面与显示";
+        if (r == 9 || r == 10 || r == 11) return "动效与画面";
+        if (r >= 12 && r <= 15) return "系统与性能";
+        if (r >= 16 && r <= 21) return "玻璃与焦点";
+        if (r >= 22 && r <= 24) return "壁纸";
+        return "";
+    }
+    if (cat == 3) {
+        if (row <= 2) return "按键互换";
+        if (row <= 4) return "检测与连接";
+        return "预设与重置";
+    }
+    if (cat == 4) {
+        if (row <= 1) return "应用管理";
+        if (row <= 4) return "启动策略";
+        return "系统信息";
+    }
+    if (cat == 5)
+        return row <= 3 ? "时间与语言" : "更新与系统";
+    if (cat == 7)
+        return row <= 2 ? "账户与目录" : "锁定与账户";
+    if (cat == 8) {
+        if (row <= 2) return "Wi-Fi";
+        if (row <= 5) return "蓝牙";
+        return "SSH 服务";
+    }
+    if (cat == 9) {
+        int arg = 0;
+        int kr = power_row_desc(app, row, &arg);
+        if (kr == PWR_ROW_CPU || kr == PWR_ROW_GPU) return "性能";
+        if (kr == PWR_ROW_FAN_MODE || kr == PWR_ROW_FAN_SPEED ||
+            kr == PWR_ROW_FAN_PERSIST)
+            return "风扇与散热";
+        if (kr == PWR_ROW_CPU_FREQ || kr == PWR_ROW_GPU_FREQ ||
+            kr == PWR_ROW_FREQ_PERSIST)
+            return "频率";
+        if (kr == PWR_ROW_SCX) return "调度器";
+        if (kr == PWR_ROW_POWER_MENU) return "电源";
+        return "";
+    }
+    if (cat == 10) {
+        if (row <= 1) return "音量";
+        if (row <= 3) return "界面声音";
+        if (row <= 5) return "设备";
+        if (row <= 7) return "麦克风";
+        return "应用程序";
+    }
+    return "";
+}
+
+/* Finish a Settings-triggered Wi-Fi/Bluetooth scan by opening the matching
+ * connection menu with the fresh results. */
+static void app_settings_scan_finished(App *app, int kind)
+{
+    if (!app || app->settings_scan_pending != kind) return;
+    app->settings_scan_pending = 0;
+    if (app->modal != MODAL_NONE || app->screen != SCREEN_SETTINGS ||
+        app->settings_cat != 8 || app->settings_submenu >= 0 ||
+        app->settings_on_rail) {
+        if (app->screen == SCREEN_SETTINGS && app->settings_cat == 8 &&
+            app->modal == MODAL_NONE && app->settings_submenu < 0)
+            ui_update_settings(app);
+        return;
+    }
+    if (kind == 1) {
+        if (!app->wifi.available || !app->wifi.enabled) {
+            ui_toast(app, "Wi-Fi 不可用或已关闭");
+            ui_update_settings(app);
+        } else if (app->wifi.count == 0) {
+            ui_toast(app, "未发现 Wi-Fi 网络");
+            ui_update_settings(app);
+        } else {
+            app_settings_open_submenu(app, CHOICE_WIFI_NETWORK,
+                                      "选择 Wi-Fi 网络", 0);
+        }
+    } else {
+        if (!app->bt.available || !app->bt.enabled) {
+            ui_toast(app, "蓝牙不可用或已关闭");
+            ui_update_settings(app);
+        } else if (app->bt.count == 0) {
+            ui_toast(app, "未发现蓝牙设备");
+            ui_update_settings(app);
+        } else {
+            app_settings_open_submenu(app, CHOICE_BT_DEVICE,
+                                      "选择蓝牙设备", 0);
+        }
+    }
 }
 
 int app_settings_page_size(int cat)
@@ -5000,24 +6033,40 @@ int app_settings_page_size(int cat)
     if (cat == 0) return 11;
     if (cat == 1) return 7;
     if (cat == 2) return display_row_count();
-    if (cat == 3) return 6;
+    if (cat == 3) return 7;
     if (cat == 4) return 9;
     if (cat == 5) return 9;
     if (cat == 7) return 6;
+    if (cat == 8) return 10;
+    if (cat == 9) return 16;
+    if (cat == 10) return 8;
     return 0;
 }
 
 void app_settings_rows(App *app, int *count)
 {
+    if (!count) return;
+    *count = 0;
+    if (!app) return;
     if (app->settings_cat == 0) *count = 11;
     else if (app->settings_cat == 1) *count = app->library.platform_count + 1;
     else if (app->settings_cat == 2) *count = display_row_count();
-    else if (app->settings_cat == 3) *count = 6;
+    else if (app->settings_cat == 3) *count = 7;
     else if (app->settings_cat == 4) *count = 9;
     else if (app->settings_cat == 5) *count = 9;
     else if (app->settings_cat == 7) *count = 6;
-    else *count = 0;
-    if (!count || *count <= 0) return;
+    else if (app->settings_cat == 8) *count = 10;
+    else if (app->settings_cat == 9) *count = power_row_count(app);
+    else if (app->settings_cat == 10) {
+        int apps = app->audio.app_count;
+        if (apps > 24) apps = 24;
+        *count = 8 + apps;
+    }
+    int cap = (int)(sizeof(app->ui.settings_rows) /
+                    sizeof(app->ui.settings_rows[0]));
+    if (*count < 0) *count = 0;
+    if (*count > cap) *count = cap;
+    if (*count <= 0) return;
     if (app->settings_row >= *count) app->settings_row = *count - 1;
     if (app->settings_row < 0) app->settings_row = 0;
 }
@@ -5108,6 +6157,46 @@ void app_platform_core_summary(App *app, const char *platform_id,
     if (!app || !buf || size == 0) return;
     if (!platform_id || !*platform_id) platform_id = "gba";
     settings_core_status(app, platform_id, buf, size);
+}
+
+int app_settings_slider_value(App *app, int row)
+{
+    if (!app) return -1;
+    if (app->settings_cat == 2) {
+        int r = settings_row_internal(2, row);
+        if (r == 25 && system_brightness_available())
+            return system_brightness_get();
+        return -1;
+    }
+    if (app->settings_cat == 9) {
+        int arg = 0;
+        if (power_row_desc(app, row, &arg) == PWR_ROW_FAN_SPEED &&
+            app->fan.available)
+            return app->fan.percent;
+        return -1;
+    }
+    if (app->settings_cat == 10) {
+        if (row == 0)
+            return app->sysvol.available ? app->sysvol.percent : -1;
+        if (row == 3) return app->config.volume;
+        const AudioNode *src = NULL;
+        if (row == 6) {
+            for (int i = 0; i < app->audio.source_count; i++)
+                if (app->audio.sources[i].is_default) {
+                    src = &app->audio.sources[i];
+                    break;
+                }
+            if (!src && app->audio.source_count > 0)
+                src = &app->audio.sources[0];
+            return src ? src->percent : -1;
+        }
+        if (row >= 8) {
+            int ai = row - 8;
+            if (ai >= 0 && ai < app->audio.app_count && ai < 24)
+                return app->audio.apps[ai].percent;
+        }
+    }
+    return -1;
 }
 
 bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
@@ -5247,8 +6336,6 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 break;
             }
             case 6: snprintf(title, title_size, "显示封面侧栏"); snprintf(value, value_size, "%s", app->config.show_cover_panel ? "开启" : "关闭"); *kind = 2; break;
-            case 7: snprintf(title, title_size, "界面音效"); snprintf(value, value_size, "%s", app->config.sound ? "开启" : "关闭"); *kind = 2; break;
-            case 8: snprintf(title, title_size, "界面音效音量"); snprintf(value, value_size, "%d%%", app->config.volume); *kind = 3; break;
             case 9: snprintf(title, title_size, "减少动效"); snprintf(value, value_size, "%s", app->config.reduce_motion ? "开启" : "关闭"); *kind = 2; break;
             case 10: snprintf(title, title_size, "全屏显示"); snprintf(value, value_size, "%s", app->backend.fullscreen ? "开启" : "关闭"); *kind = 2; break;
             case 11: {
@@ -5287,7 +6374,11 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
             case 15: {
                 snprintf(title, title_size, "渲染后端");
                 const char *label = renderer_display_name(app->config.renderer);
-                snprintf(value, value_size, "%s（重启后生效）", label);
+                if (i18n_language() == 1)
+                    snprintf(value, value_size, "%s (restart to apply)",
+                             tr(label));
+                else
+                    snprintf(value, value_size, "%s（重启后生效）", label);
                 *kind = 1;
                 break;
             }
@@ -5353,6 +6444,21 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 snprintf(value, value_size, "%s", "Wii U 风格");
                 *kind = 1;
                 break;
+            case 25:
+                snprintf(title, title_size, "屏幕亮度");
+                if (system_brightness_available())
+                    snprintf(value, value_size, "%d%%", system_brightness_get());
+                else
+                    snprintf(value, value_size, "不可用");
+                *kind = 4;
+                break;
+            case 26: {
+                int idx = auto_off_option_index(app->config.auto_screen_off_sec);
+                snprintf(title, title_size, "自动息屏");
+                snprintf(value, value_size, "%s", k_auto_off_labels[idx]);
+                *kind = 3;
+                break;
+            }
             default: return false;
         }
         return true;
@@ -5512,28 +6618,398 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
         }
         return true;
     }
-    if (app->settings_cat == 3) {
+    if (app->settings_cat == 8) {
         switch (row) {
             case 0:
-                snprintf(title, title_size, "%s / %s 互换",
-                         backend_button_confirm_label(&app->backend),
-                         backend_button_cancel_label(&app->backend));
+                snprintf(title, title_size, "Wi-Fi");
+                if (!app->wifi.available)
+                    snprintf(value, value_size, "%s",
+                             app->wifi.message[0] ? app->wifi.message : "不可用");
+                else
+                    snprintf(value, value_size, "%s",
+                             app->wifi.enabled ? "开启" : "关闭");
+                *kind = 2;
+                break;
+            case 1:
+                snprintf(title, title_size, "Wi-Fi 网络");
+                if (!app->wifi.available)
+                    snprintf(value, value_size, "%s",
+                             app->wifi.message[0] ? app->wifi.message : "不可用");
+                else if (!app->wifi.enabled)
+                    snprintf(value, value_size, "已关闭");
+                else if (app->wifi.current_ssid[0])
+                    snprintf(value, value_size, "%s", app->wifi.current_ssid);
+                else
+                    snprintf(value, value_size, "未连接");
+                *kind = 3;
+                break;
+            case 2:
+                snprintf(title, title_size, "扫描 Wi-Fi");
+                snprintf(value, value_size, "%s",
+                         app->settings_scan_pending == 1 ? "正在扫描…"
+                                                         : "搜索并连接网络");
+                *kind = 1;
+                break;
+            case 3:
+                snprintf(title, title_size, "蓝牙");
+                if (!app->bt.available)
+                    snprintf(value, value_size, "%s",
+                             app->bt.message[0] ? app->bt.message : "不可用");
+                else
+                    snprintf(value, value_size, "%s",
+                             app->bt.enabled ? "开启" : "关闭");
+                *kind = 2;
+                break;
+            case 4: {
+                snprintf(title, title_size, "蓝牙设备");
+                const char *conn = NULL;
+                for (int i = 0; i < app->bt.count; i++)
+                    if (app->bt.items[i].connected) {
+                        conn = app->bt.items[i].name[0] ? app->bt.items[i].name
+                                                       : app->bt.items[i].address;
+                        break;
+                    }
+                if (!app->bt.available)
+                    snprintf(value, value_size, "%s",
+                             app->bt.message[0] ? app->bt.message : "不可用");
+                else if (!app->bt.enabled)
+                    snprintf(value, value_size, "已关闭");
+                else if (conn && *conn)
+                    snprintf(value, value_size, "%s", conn);
+                else if (app->bt.count > 0)
+                    snprintf(value, value_size,
+                             i18n_language() == 1 ? "%d devices" : "%d 个设备",
+                             app->bt.count);
+                else
+                    snprintf(value, value_size, "未发现设备");
+                *kind = 3;
+                break;
+            }
+            case 5:
+                snprintf(title, title_size, "扫描蓝牙");
+                snprintf(value, value_size, "%s",
+                         app->settings_scan_pending == 2 ? "正在扫描…"
+                                                         : "搜索并连接设备");
+                *kind = 1;
+                break;
+            case 6:
+                snprintf(title, title_size, "SSH 用户");
+                snprintf(value, value_size, "%s",
+                         app->config.ssh_user[0] ? app->config.ssh_user
+                                                 : default_ssh_user());
+                *kind = 1;
+                break;
+            case 7:
+                snprintf(title, title_size, "SSH 密码");
+                if (!app->config.ssh_password[0])
+                    snprintf(value, value_size, "%s", "留空（公钥）");
+                else if (strcmp(app->config.ssh_password, "armdeck") == 0)
+                    snprintf(value, value_size, "%s", "默认（armdeck）");
+                else
+                    snprintf(value, value_size, "%s", "已设置");
+                *kind = 1;
+                break;
+            case 8:
+                snprintf(title, title_size, "SSH 端口");
+                snprintf(value, value_size, "%d",
+                         app->config.ssh_port > 0 ? app->config.ssh_port : 22);
+                *kind = 1;
+                break;
+            case 9: {
+                bool running = ssh_service_active(false);
+                snprintf(title, title_size, "%s",
+                         running ? "停止 SSH 服务" : "启动 SSH 服务");
+                snprintf(value, value_size, "%s",
+                         running ? "运行中" : "未运行");
+                *kind = 1;
+                break;
+            }
+            default: return false;
+        }
+        return true;
+    }
+    if (app->settings_cat == 9) {
+        int arg = 0;
+        int kind_row = power_row_desc(app, row, &arg);
+        switch (kind_row) {
+            case PWR_ROW_CPU:
+                snprintf(title, title_size, "CPU 性能模式");
+                if (app->perf.available)
+                    snprintf(value, value_size, "%s",
+                             perf_mode_label(app->perf.mode));
+                else
+                    snprintf(value, value_size, "不可用");
+                *kind = 3;
+                break;
+            case PWR_ROW_GPU:
+                snprintf(title, title_size, "GPU 频率模式");
+                if (app->gpu.available)
+                    snprintf(value, value_size, "%s",
+                             gpu_mode_label(app->gpu.mode));
+                else
+                    snprintf(value, value_size, "不可用");
+                *kind = 3;
+                break;
+            case PWR_ROW_FAN_MODE:
+                snprintf(title, title_size, "风扇模式");
+                if (!app->fan.available)
+                    snprintf(value, value_size, "不可用");
+                else
+                    snprintf(value, value_size, "%s",
+                             app->fan.manual ? "手动" : "自动");
+                *kind = 2;
+                break;
+            case PWR_ROW_FAN_SPEED:
+                snprintf(title, title_size, "风扇转速");
+                if (app->fan.available)
+                    snprintf(value, value_size, "%d%%", app->fan.percent);
+                else
+                    snprintf(value, value_size, "不可用");
+                *kind = 4;
+                break;
+            case PWR_ROW_FAN_PERSIST:
+                snprintf(title, title_size, "风扇持久化");
+                snprintf(value, value_size, "%s",
+                         app->config.fan_persist ? "开启" : "关闭");
+                *kind = 2;
+                break;
+            case PWR_ROW_CPU_FREQ: {
+                const PerfCluster *c = perf_cluster_at(&app->perf, arg);
+                const char *clabel = c && c->label[0] ? c->label : "CPU";
+                if (i18n_language() == 1)
+                    snprintf(title, title_size, "%s max frequency", clabel);
+                else
+                    snprintf(title, title_size, "%s 最高频率", clabel);
+                if (!c || c->freq_count <= 0)
+                    snprintf(value, value_size, "不可用");
+                else if (c->max_freq >= c->default_max)
+                    snprintf(value, value_size, "自动");
+                else
+                    snprintf(value, value_size, "%ld MHz", c->max_freq / 1000);
+                *kind = 3;
+                break;
+            }
+            case PWR_ROW_GPU_FREQ: {
+                snprintf(title, title_size, "GPU 最高频率");
+                if (!gpu_has_freq_control(&app->gpu)) {
+                    snprintf(value, value_size, "不可用");
+                } else {
+                    int gi = gpu_freq_current_index(&app->gpu);
+                    if (gi == app->gpu.freq_orig_index) {
+                        snprintf(value, value_size, "自动");
+                    } else if (gpu_freq_is_level(&app->gpu)) {
+                        snprintf(value, value_size,
+                                 i18n_language() == 1 ? "Level %d/%d"
+                                                      : "档位 %d/%d",
+                                 gi + 1, gpu_freq_count(&app->gpu));
+                    } else {
+                        long hz = gpu_freq_at(&app->gpu, gi);
+                        snprintf(value, value_size, "%ld MHz", hz / 1000000);
+                    }
+                }
+                *kind = 3;
+                break;
+            }
+            case PWR_ROW_FREQ_PERSIST:
+                snprintf(title, title_size, "频率持久化");
+                snprintf(value, value_size, "%s",
+                         app->config.freq_persist ? "开启" : "关闭");
+                *kind = 2;
+                break;
+            case PWR_ROW_SCX:
+                snprintf(title, title_size, "CPU 调度器");
+                if (!app->scx.available)
+                    snprintf(value, value_size, "不可用");
+                else if (app->scx.running)
+                    snprintf(value, value_size, "切换中…");
+                else if (app->scx.saved_sched <= 0)
+                    snprintf(value, value_size, "默认（EEVDF）");
+                else
+                    snprintf(value, value_size, "%s（%s）",
+                             scx_sched_label(app->scx.saved_sched),
+                             scx_mode_label(app->scx.saved_sched,
+                                            app->scx.saved_mode));
+                *kind = 3;
+                break;
+            case PWR_ROW_POWER_MENU:
+                snprintf(title, title_size, "电源菜单");
+                snprintf(value, value_size, "%s", "睡眠 / 重启 / 关机");
+                *kind = 1;
+                break;
+            default: return false;
+        }
+        return true;
+    }
+    if (app->settings_cat == 10) {
+        int apps = app->audio.app_count;
+        if (apps > 24) apps = 24;
+        if (row >= 8 && row < 8 + apps) {
+            const AudioNode *an = &app->audio.apps[row - 8];
+            if (i18n_language() == 1)
+                snprintf(title, title_size, "App volume: %s", an->name);
+            else
+                snprintf(title, title_size, "应用音量：%s", an->name);
+            if (an->muted)
+                snprintf(value, value_size,
+                         i18n_language() == 1 ? "Muted (%d%%)"
+                                              : "静音（%d%%）",
+                         an->percent);
+            else
+                snprintf(value, value_size, "%d%%", an->percent);
+            *kind = 4;
+            return true;
+        }
+        switch (row) {
+            case 0:
+                snprintf(title, title_size, "主音量");
+                if (!app->sysvol.available)
+                    snprintf(value, value_size, "不可用");
+                else if (app->sysvol.muted)
+                    snprintf(value, value_size,
+                             i18n_language() == 1 ? "Muted (%d%%)"
+                                                  : "静音（%d%%）",
+                             app->sysvol.percent);
+                else
+                    snprintf(value, value_size, "%d%%", app->sysvol.percent);
+                *kind = 4;
+                break;
+            case 1:
+                snprintf(title, title_size, "系统静音");
+                snprintf(value, value_size, "%s",
+                         app->sysvol.available
+                             ? (app->sysvol.muted ? "已静音" : "关闭")
+                             : "不可用");
+                *kind = 2;
+                break;
+            case 2:
+                snprintf(title, title_size, "界面音效");
+                snprintf(value, value_size, "%s",
+                         app->config.sound ? "开启" : "关闭");
+                *kind = 2;
+                break;
+            case 3:
+                snprintf(title, title_size, "界面音效音量");
+                snprintf(value, value_size, "%d%%", app->config.volume);
+                *kind = 4;
+                break;
+            case 4: {
+                snprintf(title, title_size, "输出设备");
+                const char *name = NULL;
+                for (int i = 0; i < app->audio.sink_count; i++)
+                    if (app->audio.sinks[i].is_default) {
+                        name = app->audio.sinks[i].name;
+                        break;
+                    }
+                if (!name && app->audio.sink_count > 0)
+                    name = app->audio.sinks[0].name;
+                snprintf(value, value_size, "%s", name ? name : "无");
+                *kind = 3;
+                break;
+            }
+            case 5: {
+                snprintf(title, title_size, "输入设备");
+                const char *name = NULL;
+                for (int i = 0; i < app->audio.source_count; i++)
+                    if (app->audio.sources[i].is_default) {
+                        name = app->audio.sources[i].name;
+                        break;
+                    }
+                if (!name && app->audio.source_count > 0)
+                    name = app->audio.sources[0].name;
+                snprintf(value, value_size, "%s", name ? name : "无");
+                *kind = 3;
+                break;
+            }
+            case 6: {
+                snprintf(title, title_size, "麦克风音量");
+                const AudioNode *src = NULL;
+                for (int i = 0; i < app->audio.source_count; i++)
+                    if (app->audio.sources[i].is_default) {
+                        src = &app->audio.sources[i];
+                        break;
+                    }
+                if (!src && app->audio.source_count > 0)
+                    src = &app->audio.sources[0];
+                if (!src)
+                    snprintf(value, value_size, "不可用");
+                else if (src->muted)
+                    snprintf(value, value_size,
+                             i18n_language() == 1 ? "Muted (%d%%)"
+                                                  : "静音（%d%%）",
+                             src->percent);
+                else
+                    snprintf(value, value_size, "%d%%", src->percent);
+                *kind = 4;
+                break;
+            }
+            case 7: {
+                snprintf(title, title_size, "麦克风静音");
+                const AudioNode *src = NULL;
+                for (int i = 0; i < app->audio.source_count; i++)
+                    if (app->audio.sources[i].is_default) {
+                        src = &app->audio.sources[i];
+                        break;
+                    }
+                if (!src && app->audio.source_count > 0)
+                    src = &app->audio.sources[0];
+                if (!src)
+                    snprintf(value, value_size, "不可用");
+                else
+                    snprintf(value, value_size, "%s",
+                             src->muted ? "已静音" : "关闭");
+                *kind = 2;
+                break;
+            }
+            default: return false;
+        }
+        return true;
+    }
+    if (app->settings_cat == 3) {
+        switch (row) {
+            case 0: {
+                const char *cl = backend_button_confirm_label(&app->backend);
+                const char *cc = backend_button_cancel_label(&app->backend);
+                if (i18n_language() == 1)
+                    snprintf(title, title_size, "Swap %s / %s", cl, cc);
+                else
+                    snprintf(title, title_size, "%s / %s 互换", cl, cc);
                 snprintf(value, value_size, "%s", app->config.swap_ab ? "任天堂式" : "标准");
                 *kind = 2; break;
-            case 1:
-                snprintf(title, title_size, "%s / %s 互换",
-                         backend_button_west_label(&app->backend),
-                         backend_button_north_label(&app->backend));
+            }
+            case 1: {
+                const char *cl = backend_button_west_label(&app->backend);
+                const char *cc = backend_button_north_label(&app->backend);
+                if (i18n_language() == 1)
+                    snprintf(title, title_size, "Swap %s / %s", cl, cc);
+                else
+                    snprintf(title, title_size, "%s / %s 互换", cl, cc);
                 snprintf(value, value_size, "%s", app->config.swap_xy ? "已互换" : "标准");
                 *kind = 2; break;
-            case 2: snprintf(title, title_size, "PS × / ○ 互换"); snprintf(value, value_size, "%s", app->config.swap_ps ? "已互换" : "标准"); *kind = 2; break;
+            }
+            case 2:
+                snprintf(title, title_size, i18n_language() == 1
+                                               ? "Swap PS × / ○"
+                                               : "PS × / ○ 互换");
+                snprintf(value, value_size, "%s", app->config.swap_ps ? "已互换" : "标准");
+                *kind = 2; break;
             case 3: snprintf(title, title_size, "手柄按键检测"); value[0] = '\0'; *kind = 1; break;
             case 4: snprintf(title, title_size, "已连接手柄"); {
                 const char *name = backend_controller_name(&app->backend);
                 snprintf(value, value_size, "%s", name && *name ? name : "未连接");
                 *kind = 1;
             } break;
-            case 5: snprintf(title, title_size, "恢复默认按键"); value[0] = '\0'; *kind = 1; break;
+            case 5: {
+                snprintf(title, title_size, "手柄预设");
+                if (gamepad_profile_switching()) {
+                    snprintf(value, value_size, "正在切换…");
+                } else {
+                    int cur = gamepad_profile_current_id();
+                    snprintf(value, value_size, "%s",
+                             cur >= 0 ? gamepad_profile_label(cur) : "未检测到");
+                }
+                *kind = 1;
+            } break;
+            case 6: snprintf(title, title_size, "恢复默认按键"); value[0] = '\0'; *kind = 1; break;
             default: return false;
         }
         return true;
@@ -5890,6 +7366,12 @@ void app_settings_activate(App *app, int row)
     int kind = 0;
     char t[256], v[512];
     if (!app_settings_row_info(app, row, t, sizeof(t), v, sizeof(v), &kind)) return;
+    if (kind == 4) {
+        app->settings_adjust_row = row;
+        ui_update_settings(app);
+        return;
+    }
+    app->settings_adjust_row = -1;
     if (app->settings_cat == 2) {
         row = settings_row_internal(2, row);
         if (row < 0) return;
@@ -5971,15 +7453,6 @@ void app_settings_activate(App *app, int row)
         else if (row == 4) app_cycle_refresh(app, 1);
         else if (row == 5) app_open_choice(app, CHOICE_COLUMNS, "游戏网格列数");
         else if (row == 6) { app->config.show_cover_panel = !app->config.show_cover_panel; app_save_settings(app); ui_update_settings(app); }
-        else if (row == 7) { app->config.sound = !app->config.sound; app_save_settings(app); ui_update_settings(app); }
-        else if (row == 8) {
-            int v = app->config.volume + 10;
-            if (v > 100) v = 0;
-            app->config.volume = v;
-            audio_set_volume(v);
-            app_save_settings(app);
-            ui_update_settings(app);
-        }
         else if (row == 9) { app->config.reduce_motion = !app->config.reduce_motion; app_save_settings(app); ui_update_settings(app); }
         else if (row == 10) { backend_toggle_fullscreen(&app->backend); ui_update_settings(app); }
         else if (row == 11) app_cycle_render_scale(app, 1);
@@ -6040,6 +7513,181 @@ void app_settings_activate(App *app, int row)
                 ui_toast(app, "已恢复 Wii U 默认壁纸");
             } else {
                 ui_toast(app, "当前已是默认壁纸");
+            }
+        } else if (row == 25) {
+            int cur = system_brightness_get();
+            if (cur < 0) {
+                ui_toast(app, "无法调节屏幕亮度");
+            } else {
+                int next = cur + 10;
+                if (next > 100) next = 10;
+                app_brightness_set(app, next);
+            }
+        } else if (row == 26) {
+            app_settings_open_submenu(app, CHOICE_AUTO_SCREEN_OFF,
+                                      "自动息屏", 0);
+        }
+        return;
+    }
+    if (app->settings_cat == 8) {
+        if (row == 0) {
+            app_control_toggle_wifi(app);
+        } else if (row == 1) {
+            if (!app->wifi.available || !app->wifi.enabled) {
+                ui_toast(app, "Wi-Fi 不可用或已关闭");
+            } else if (app->wifi.count == 0) {
+                app->settings_scan_pending = 1;
+                app_control_scan_wifi(app, true);
+                ui_update_settings(app);
+            } else {
+                app_settings_open_submenu(app, CHOICE_WIFI_NETWORK,
+                                          "选择 Wi-Fi 网络", 0);
+            }
+        } else if (row == 2) {
+            if (!app->wifi.available || !app->wifi.enabled) {
+                ui_toast(app, "Wi-Fi 不可用或已关闭");
+            } else {
+                app->settings_scan_pending = 1;
+                app_control_scan_wifi(app, true);
+                ui_update_settings(app);
+            }
+        } else if (row == 3) {
+            app_control_toggle_bluetooth(app);
+        } else if (row == 4) {
+            if (!app->bt.available || !app->bt.enabled) {
+                ui_toast(app, "蓝牙不可用或已关闭");
+            } else if (app->bt.count == 0) {
+                app->settings_scan_pending = 2;
+                app_control_scan_bluetooth(app, true);
+                ui_update_settings(app);
+            } else {
+                app_settings_open_submenu(app, CHOICE_BT_DEVICE,
+                                          "选择蓝牙设备", 0);
+            }
+        } else if (row == 5) {
+            if (!app->bt.available || !app->bt.enabled) {
+                ui_toast(app, "蓝牙不可用或已关闭");
+            } else {
+                app->settings_scan_pending = 2;
+                app_control_scan_bluetooth(app, true);
+                ui_update_settings(app);
+            }
+        } else if (row == 6) {
+            app_open_text(app, TEXT_SSH_USER, 0, "SSH 用户",
+                          app->config.ssh_user[0] ? app->config.ssh_user
+                                                  : default_ssh_user(),
+                          "用于登录本机 SSH 服务的系统用户（默认当前用户）");
+        } else if (row == 7) {
+            app_open_text(app, TEXT_SSH_PASSWORD, 0, "SSH 密码", "",
+                          "默认密码 armdeck；输入新密码可修改，留空则清除密码并使用公钥登录");
+        } else if (row == 8) {
+            char port[16];
+            snprintf(port, sizeof(port), "%d",
+                     app->config.ssh_port > 0 ? app->config.ssh_port : 22);
+            app_open_text(app, TEXT_SSH_PORT, 0, "SSH 端口", port,
+                          "SSH 服务端口范围 1-65535，默认 22");
+        } else if (row == 9) {
+            if (ssh_service_active(true)) app_ssh_service_stop(app);
+            else app_ssh_service_start(app);
+        }
+        return;
+    }
+    if (app->settings_cat == 9) {
+        int arg = 0;
+        int kind_row = power_row_desc(app, row, &arg);
+        if (kind_row == PWR_ROW_CPU) {
+            if (!app->perf.available) ui_toast(app, "当前系统不支持切换性能模式");
+            else app_settings_open_submenu(app, CHOICE_CPU_MODE,
+                                           "CPU 性能模式", 0);
+        } else if (kind_row == PWR_ROW_GPU) {
+            if (!app->gpu.available) ui_toast(app, "当前系统不支持切换 GPU 性能模式");
+            else app_settings_open_submenu(app, CHOICE_GPU_MODE,
+                                           "GPU 频率模式", 0);
+        } else if (kind_row == PWR_ROW_FAN_MODE) {
+            app_control_toggle_fan(app);
+        } else if (kind_row == PWR_ROW_FAN_SPEED) {
+            if (!app->fan.available) {
+                ui_toast(app, "风扇控制不可用");
+            } else {
+                int cur = app->fan.percent < 30 ? 30 : app->fan.percent;
+                int next = cur + 5;
+                if (next > 100) next = 30;
+                app_control_set_fan(app, next);
+            }
+        } else if (kind_row == PWR_ROW_FAN_PERSIST) {
+            app_control_toggle_fan_persist(app);
+        } else if (kind_row == PWR_ROW_CPU_FREQ) {
+            const PerfCluster *c = perf_cluster_at(&app->perf, arg);
+            char title[64];
+            const char *clabel = c && c->label[0] ? c->label : "CPU";
+            if (i18n_language() == 1)
+                snprintf(title, sizeof(title), "%s max frequency", clabel);
+            else
+                snprintf(title, sizeof(title), "%s 最高频率", clabel);
+            app_settings_open_submenu(app, CHOICE_CPU_FREQ, title, arg);
+        } else if (kind_row == PWR_ROW_GPU_FREQ) {
+            app_settings_open_submenu(app, CHOICE_GPU_FREQ,
+                                      i18n_language() == 1
+                                          ? "GPU max frequency"
+                                          : "GPU 最高频率", 0);
+        } else if (kind_row == PWR_ROW_FREQ_PERSIST) {
+            app->config.freq_persist = !app->config.freq_persist;
+            if (app->config.freq_persist) app_save_tuning_config(app);
+            else {
+                app->config.freq_limits[0] = '\0';
+                config_save(&app->config);
+            }
+            app_control_refresh(app);
+        } else if (kind_row == PWR_ROW_SCX) {
+            if (!app->scx.available) {
+                ui_toast(app, "内核不支持 sched_ext");
+            } else if (app->scx.running) {
+                ui_toast(app, "正在切换 CPU 调度器…");
+            } else {
+                scx_refresh_status(app);
+                app_settings_open_submenu(app, CHOICE_SCX,
+                                          "CPU 调度器", 0);
+            }
+        } else if (kind_row == PWR_ROW_POWER_MENU) {
+            app_open_power_menu(app);
+        }
+        return;
+    }
+    if (app->settings_cat == 10) {
+        if (row == 1) {
+            app_control_toggle_mute(app);
+        } else if (row == 2) {
+            app->config.sound = !app->config.sound;
+            audio_set_enabled(app->config.sound);
+            app_save_settings(app);
+            ui_update_settings(app);
+        } else if (row == 4) {
+            audio_graph_poll(&app->audio);
+            if (app->audio.sink_count == 0)
+                ui_toast(app, "未找到音频输出设备");
+            else
+                app_settings_open_submenu(app, CHOICE_AUDIO_SINK,
+                                          "选择输出设备", 0);
+        } else if (row == 5) {
+            audio_graph_poll(&app->audio);
+            if (app->audio.source_count == 0)
+                ui_toast(app, "未找到音频输入设备");
+            else
+                app_settings_open_submenu(app, CHOICE_AUDIO_SOURCE,
+                                          "选择输入设备", 0);
+        } else if (row == 7) {
+            int id = 0;
+            for (int i = 0; i < app->audio.source_count; i++)
+                if (app->audio.sources[i].is_default) {
+                    id = app->audio.sources[i].id;
+                    break;
+                }
+            if (id <= 0 && app->audio.source_count > 0)
+                id = app->audio.sources[0].id;
+            if (id > 0) {
+                audio_toggle_node_mute(id);
+                audio_graph_poll(&app->audio);
+                app_control_refresh(app);
             }
         }
         return;
@@ -6131,6 +7779,9 @@ void app_settings_activate(App *app, int row)
             app->modal = MODAL_GAMEPAD;
             ui_build_modal(app);
         } else if (row == 5) {
+            app_settings_open_submenu(app, CHOICE_GAMEPAD_PROFILE,
+                                      "手柄预设", 0);
+        } else if (row == 6) {
             app->config.custom_mapping = false;
             app->config.map_confirm = app->config.map_cancel = -1;
             app->config.map_menu1 = app->config.map_menu2 = -1;
@@ -6188,6 +7839,80 @@ void app_settings_adjust(App *app, int row, int dir)
     int kind = 0;
     char t[256], v[512];
     if (!app_settings_row_info(app, row, t, sizeof(t), v, sizeof(v), &kind)) return;
+    if (kind == 4) {
+        if (app->settings_cat == 2) {
+            int r = settings_row_internal(2, row);
+            if (r == 25) {
+                int cur = system_brightness_get();
+                if (cur >= 0) {
+                    int next = cur + dir * 5;
+                    if (next < 1) next = 1;
+                    if (next > 100) next = 100;
+                    app_brightness_set(app, next);
+                }
+            }
+            return;
+        }
+        if (app->settings_cat == 9) {
+            int arg = 0;
+            if (power_row_desc(app, row, &arg) != PWR_ROW_FAN_SPEED) return;
+            if (!app->fan.available) {
+                ui_toast(app, "风扇控制不可用");
+                return;
+            }
+            int next = app->fan.percent + dir * 5;
+            if (next < 5) next = 5;
+            if (next > 100) next = 100;
+            app_control_set_fan(app, next);
+            return;
+        }
+        if (app->settings_cat == 10) {
+            if (row == 0) {
+                if (!app->sysvol.available) system_volume_poll(&app->sysvol);
+                if (!app->sysvol.available) {
+                    ui_toast(app, "系统音量不可用（需要 PipeWire / wpctl）");
+                    return;
+                }
+                app_control_volume(app, dir * 5);
+                return;
+            }
+            if (row == 3) {
+                app->config.volume += dir * 5;
+                if (app->config.volume < 0) app->config.volume = 0;
+                if (app->config.volume > 100) app->config.volume = 100;
+                audio_set_volume(app->config.volume);
+                app_save_settings(app);
+                ui_update_settings(app);
+                return;
+            }
+            const AudioNode *src = NULL;
+            if (row == 6) {
+                for (int i = 0; i < app->audio.source_count; i++)
+                    if (app->audio.sources[i].is_default) {
+                        src = &app->audio.sources[i];
+                        break;
+                    }
+                if (!src && app->audio.source_count > 0)
+                    src = &app->audio.sources[0];
+                if (!src) {
+                    ui_toast(app, "未找到音频输入设备");
+                    return;
+                }
+                app_control_audio_node_step(app, src->id, src->percent, dir * 5);
+                return;
+            }
+            if (row >= 8) {
+                int ai = row - 8;
+                if (ai >= 0 && ai < app->audio.app_count && ai < 24) {
+                    const AudioNode *an = &app->audio.apps[ai];
+                    app_control_audio_node_step(app, an->id, an->percent,
+                                                dir * 5);
+                }
+                return;
+            }
+        }
+        return;
+    }
     if (app->settings_cat == 2) {
         row = settings_row_internal(2, row);
         if (row < 0) return;
@@ -6254,8 +7979,6 @@ void app_settings_adjust(App *app, int row, int dir)
             app->config.scan_on_start = !app->config.scan_on_start;
         else if (app->settings_cat == 2 && row == 6)
             app->config.show_cover_panel = !app->config.show_cover_panel;
-        else if (app->settings_cat == 2 && row == 7)
-            app->config.sound = !app->config.sound;
         else if (app->settings_cat == 2 && row == 9)
             app->config.reduce_motion = !app->config.reduce_motion;
         else if (app->settings_cat == 2 && row == 10) {
@@ -6277,15 +8000,6 @@ void app_settings_adjust(App *app, int row, int dir)
             app->config.swap_ps = !app->config.swap_ps;
         else if (app->settings_cat == 4 && row == 4)
             app->config.low_power = !app->config.low_power;
-        app_save_settings(app);
-        app_rebuild(app);
-        return;
-    }
-    if (app->settings_cat == 2 && row == 8) {
-        app->config.volume += dir * 5;
-        if (app->config.volume < 0) app->config.volume = 0;
-        if (app->config.volume > 100) app->config.volume = 100;
-        audio_set_volume(app->config.volume);
         app_save_settings(app);
         app_rebuild(app);
         return;
@@ -6489,7 +8203,12 @@ void app_menu_labels(App *app, const char **labels, MenuAction *actions, int *co
         labels[n] = "搜索游戏"; actions[n++] = MENU_SEARCH;
         labels[n] = "立即扫描游戏库"; actions[n++] = MENU_SCAN;
         labels[n] = "添加游戏目录"; actions[n++] = MENU_ADD_ROOT;
-        labels[n] = "排序与筛选"; actions[n++] = MENU_SORT;
+        if (app->screen == SCREEN_HOME) {
+            labels[n] = "排序与筛选"; actions[n++] = MENU_SORT;
+        } else {
+            labels[n] = "排序"; actions[n++] = MENU_SORT;
+            labels[n] = "筛选"; actions[n++] = MENU_FILTER;
+        }
         labels[n] = "切换主题"; actions[n++] = MENU_THEME;
         labels[n] = "前端设置"; actions[n++] = MENU_SETTINGS;
         labels[n] = "文件管理器"; actions[n++] = MENU_FILES;
@@ -6834,9 +8553,14 @@ static void app_scan_poll(App *app)
     ui_invalidate_all();
     app_rebuild(app);
     char msg[256];
-    snprintf(msg, sizeof(msg), "%s / %d 个平台 / %d 个游戏",
-             background ? "游戏库已更新" : "扫描完成",
-             app->library.platform_count, app->library.game_count);
+    if (i18n_language() == 1)
+        snprintf(msg, sizeof(msg), "%s / %d platforms / %d games",
+                 background ? "Library updated" : "Scan complete",
+                 app->library.platform_count, app->library.game_count);
+    else
+        snprintf(msg, sizeof(msg), "%s / %d 个平台 / %d 个游戏",
+                 background ? "游戏库已更新" : "扫描完成",
+                 app->library.platform_count, app->library.game_count);
     ui_toast(app, msg);
 }
 
@@ -6992,6 +8716,62 @@ static void finish_text(App *app)
         app_close_modal(app);
         app_do_wifi_connect(app, ssid, password);
         return;
+    } else if (app->text_purpose == TEXT_SSH_USER) {
+        const char *raw = str_trim(app->input_buf);
+        if (!ssh_user_valid(raw)) {
+            ui_toast(app, "SSH 用户名格式无效");
+            return;
+        }
+        struct passwd *pw = getpwnam(raw);
+        if (!pw) {
+            ui_toast(app, "该用户不存在");
+            return;
+        }
+        if (pw->pw_uid != geteuid()) {
+            ui_toast(app, "SSH 用户只能使用当前用户");
+            return;
+        }
+        snprintf(app->config.ssh_user, sizeof(app->config.ssh_user), "%s", raw);
+        app_save_settings(app);
+        app_close_modal(app);
+        ui_update_settings(app);
+    } else if (app->text_purpose == TEXT_SSH_PORT) {
+        const char *raw = str_trim(app->input_buf);
+        char *end = NULL;
+        long port = *raw ? strtol(raw, &end, 10) : 0;
+        if (!*raw || !end || *end || port < 1 || port > 65535) {
+            ui_toast(app, "端口范围应为 1-65535");
+            return;
+        }
+        app->config.ssh_port = (int)port;
+        app_save_settings(app);
+        app_close_modal(app);
+        ui_update_settings(app);
+    } else if (app->text_purpose == TEXT_SSH_PASSWORD) {
+        const char *raw = app->input_buf;
+        if (strlen(raw) >= sizeof(app->config.ssh_password)) {
+            ui_toast(app, "SSH 密码过长");
+            return;
+        }
+        if (raw[0] && strpbrk(raw, "\n\r:")) {
+            ui_toast(app, "SSH 密码不能包含换行或冒号");
+            return;
+        }
+        if (raw[0]) {
+            size_t rl = strlen(raw);
+            if (raw[0] == ' ' || raw[0] == '\t' ||
+                raw[rl - 1] == ' ' || raw[rl - 1] == '\t') {
+                ui_toast(app, "SSH 密码不能以空格开头或结尾");
+                return;
+            }
+        }
+        snprintf(app->config.ssh_password, sizeof(app->config.ssh_password),
+                 "%s", raw);
+        app_save_settings(app);
+        app_close_modal(app);
+        ui_update_settings(app);
+        ui_toast(app, raw[0] ? "SSH 密码已保存，启动 SSH 服务后生效"
+                             : "SSH 密码已留空，可使用公钥登录");
     } else if (app->text_purpose == TEXT_TIMEZONE) {
         const char *raw = str_trim(app->input_buf);
         if (!*raw) {
@@ -7350,6 +9130,10 @@ static void control_volume_adjust_node(App *app, int id, int pct, int delta)
 
 static void control_volume_pane_input(App *app, InputAction action)
 {
+    if (action == IN_Y) {
+        app_control_toggle_mute(app);
+        return;
+    }
     VolRow rows[64];
     int n = app_volume_rows(app, rows, 64);
     if (n < 1) n = 1;
@@ -7482,6 +9266,43 @@ static void control_volume_pane_input(App *app, InputAction action)
     }
 }
 
+static void control_gamepad_pane_input(App *app, InputAction action)
+{
+    if (action == IN_Y) {
+        gamepad_profile_refresh_status();
+        ui_refresh_control_modal(app);
+        return;
+    }
+    if (action == IN_LEFT) {
+        app->control_col = 0;
+        ui_refresh_control_modal(app);
+        return;
+    }
+    if (action == IN_UP || action == IN_DOWN) {
+        int step = action == IN_DOWN ? 1 : -1;
+        int cur = app->control_focus;
+        if (cur < 0 || cur >= GPAD_PROFILE_COUNT) cur = 0;
+        cur = (cur + step + GPAD_PROFILE_COUNT) % GPAD_PROFILE_COUNT;
+        app->control_focus = cur;
+        ui_refresh_control_modal(app);
+        return;
+    }
+    if (action == IN_CONFIRM || action == IN_A) {
+        if (gamepad_profile_switching()) {
+            ui_toast(app, "手柄预设正在切换中…");
+            return;
+        }
+        int id = app->control_focus;
+        if (id < 0 || id >= GPAD_PROFILE_COUNT) id = 0;
+        if (gamepad_profile_begin_switch(id)) {
+            ui_toast(app, "正在切换手柄预设…");
+        } else {
+            ui_toast(app, "无法启动 armdeck-gamepad-profile");
+        }
+        ui_refresh_control_modal(app);
+    }
+}
+
 static void modal_input(App *app, InputAction action, const char *text)
 {
     if (action == IN_FULLSCREEN) { backend_toggle_fullscreen(&app->backend); return; }
@@ -7555,6 +9376,11 @@ static void modal_input(App *app, InputAction action, const char *text)
                     return;
                 }
             }
+        }
+        if (app->control_row == 4 && app->control_col == 1 &&
+            app->control_view == STATUS_WIFI) {
+            control_gamepad_pane_input(app, action);
+            return;
         }
         if (app->control_row == 3 && app->control_col == 1 &&
             app->control_view == STATUS_WIFI) {
@@ -7691,46 +9517,16 @@ static void modal_input(App *app, InputAction action, const char *text)
                 }
                 if (app->power_row == 3) {
                     if (action == IN_LEFT || action == IN_RIGHT) {
-                        int pct = app->fan.percent + (action == IN_RIGHT ? 5 : -5);
-                        if (pct < 5) pct = 5;
-                        if (pct > 100) pct = 100;
-                        char err[160] = {0};
-                        if (!fan_set_percent(&app->fan, pct, err, sizeof(err)) && err[0])
-                            ui_toast(app, err);
-                        if (app->config.fan_persist) {
-                            app->config.fan_percent = app->fan.percent;
-                            app->config.fan_auto = !app->fan.manual;
-                            config_save(&app->config);
-                        }
-                        ui_refresh_control_modal(app);
+                        app_control_set_fan(app, app->fan.percent +
+                                                 (action == IN_RIGHT ? 5 : -5));
                     } else if (action == IN_CONFIRM || action == IN_A) {
-                        char err[160] = {0};
-                        if (app->fan.manual) {
-                            if (!fan_set_auto(&app->fan, err, sizeof(err)) && err[0])
-                                ui_toast(app, err);
-                        } else if (!fan_set_percent(&app->fan, app->fan.percent >= 5 ?
-                                                   app->fan.percent : 30, err, sizeof(err)) && err[0]) {
-                            ui_toast(app, err);
-                        }
-                        if (app->config.fan_persist) {
-                            app->config.fan_percent = app->fan.percent;
-                            app->config.fan_auto = !app->fan.manual;
-                            config_save(&app->config);
-                        }
-                        ui_refresh_control_modal(app);
+                        app_control_toggle_fan(app);
                     }
                     return;
                 }
                 if (app->power_row == 4) {
-                    if (action == IN_CONFIRM || action == IN_A) {
-                        app->config.fan_persist = !app->config.fan_persist;
-                        if (app->config.fan_persist) {
-                            app->config.fan_percent = app->fan.percent;
-                            app->config.fan_auto = !app->fan.manual;
-                        }
-                        config_save(&app->config);
-                        ui_refresh_control_modal(app);
-                    }
+                    if (action == IN_CONFIRM || action == IN_A)
+                        app_control_toggle_fan_persist(app);
                     return;
                 }
                 if (app->power_row == 5) {
@@ -7847,10 +9643,16 @@ static void modal_input(App *app, InputAction action, const char *text)
             }
             else if (action == IN_UP || action == IN_DOWN) {
                 if (app->control_col == 0) {
-                    /* 左侧四行：Wi-Fi / 蓝牙 / 电源 / 音量。 */
+                    /* 左侧五行：Wi-Fi / 蓝牙 / 电源 / 音量 / 手柄。 */
                     int step = action == IN_DOWN ? 1 : -1;
-                    app->control_row = (app->control_row + step + 4) % 4;
+                    app->control_row =
+                        (app->control_row + step + 5) % 5;
                     app->control_focus = 0;
+                    if (app->control_row == 4) {
+                        gamepad_profile_refresh_if_stale(1000);
+                        int cur = gamepad_profile_current_id();
+                        if (cur >= 0) app->control_focus = cur;
+                    }
                     if (app->control_row < 2) {
                         app->control_radio = app->control_row;
                         app->control_expanded = true;
@@ -7880,10 +9682,10 @@ static void modal_input(App *app, InputAction action, const char *text)
                 } else if (app->control_row == 2) {
                     app_open_power_menu(app);
                 } else if (app->control_row == 3) {
-                    if (system_volume_toggle_mute(&app->sysvol)) {
-                        system_volume_poll(&app->sysvol);
-                        ui_refresh_control_modal(app);
-                    }
+                    app_control_toggle_mute(app);
+                } else if (app->control_row == 4) {
+                    gamepad_profile_refresh_status();
+                    ui_refresh_control_modal(app);
                 }
             }
         }
@@ -7963,11 +9765,20 @@ static void modal_input(App *app, InputAction action, const char *text)
         } else if (app->choice_purpose == CHOICE_UI_SCALE) {
             int max = app_ui_scale_max(app);
             n = app_ui_scale_values(values, 16, max);
-        } else if (app->choice_purpose == CHOICE_ICON_SIZE) {
+        } else if (app->choice_purpose == CHOICE_ICON_SIZE ||
+                   app->choice_purpose == CHOICE_APP_ICON_SIZE) {
             n = 3;
             values[0] = 1;
             values[1] = 2;
             values[2] = 3;
+        } else if (app->choice_purpose == CHOICE_GAMEPAD_PROFILE) {
+            n = GPAD_PROFILE_COUNT;
+            for (int i = 0; i < n; i++) values[i] = i;
+        } else if (app_choice_index_count(app) >= 0) {
+            n = app_choice_index_count(app);
+            if (n > 64) n = 64;
+            if (n < 1) n = 1;
+            for (int i = 0; i < n; i++) values[i] = i;
         } else if (app->choice_purpose == CHOICE_APP_SCALE ||
                    app->choice_purpose == CHOICE_APP_SCALE_ITEM) {
             int steps[16];
@@ -8236,11 +10047,13 @@ static void dialog_cmd_dispatch(App *app, char *cmd)
     int row = atoi(cmd + 4);
     if (row < 0) return;
     switch (app->modal) {
-    case MODAL_APP:
-        if (row > 10) return;
+    case MODAL_APP: {
+        int nrows = app->app_edit_from_home ? 14 : 13;
+        if (row >= nrows) return;
         app->app_edit_row = row;
         ui_update_modal_app(app);
         break;
+    }
     case MODAL_POWER:
         if (row > 3) return;
         app->power_focus = row;
@@ -8274,9 +10087,10 @@ static void dialog_cmd_dispatch(App *app, char *cmd)
         ui_refresh_modal(app);
         break;
     case MODAL_OOBE_DATE:
+        if (row > 4) return;
         app->oobe_date_field = row;
         ui_refresh_modal(app);
-        break;
+        return;
     default:
         return;
     }
@@ -8793,7 +10607,7 @@ static void modal_app_input(App *app, InputAction action)
     }
     AppEntry *a = &app->apps.apps[app->app_edit_index];
     bool from_home = app->app_edit_from_home;
-    int nrows = from_home ? 13 : 12;
+    int nrows = from_home ? 14 : 13;
     int del_row = nrows - 1;
     if (action == IN_UP) {
         if (app->app_edit_row > 0) app->app_edit_row--;
@@ -8865,6 +10679,9 @@ static void modal_app_input(App *app, InputAction action)
             case 10:
                 app_open_choice(app, CHOICE_APP_SCALE_ITEM, "第三方应用缩放");
                 break;
+            case 11:
+                app_open_choice(app, CHOICE_APP_ICON_SIZE, "图标大小");
+                break;
         }
         return;
     }
@@ -8893,6 +10710,27 @@ static void modal_app_input(App *app, InputAction action)
         }
         else if (cfg_row == 10) {
             app_cycle_entry_scale(a, d);
+            apps_save(&app->apps);
+            audio_play(SND_NAV);
+            ui_update_modal_app(app);
+            return;
+        }
+        else if (cfg_row == 11) {
+            int cur = a->icon_size;
+            if (cur < 1 || cur > 3) {
+                int fp = -1;
+                for (int i = 0; i < app->app_filter_count; i++) {
+                    if (app->app_filter[i] == app->app_edit_index) {
+                        fp = i;
+                        break;
+                    }
+                }
+                cur = (fp == 0) ? 2 : 1;
+            }
+            cur += d;
+            if (cur < 1) cur = 3;
+            if (cur > 3) cur = 1;
+            a->icon_size = cur;
             apps_save(&app->apps);
             audio_play(SND_NAV);
             ui_update_modal_app(app);
@@ -8944,18 +10782,46 @@ static void input_settings(App *app, InputAction action)
         }
         return;
     }
+    if (app->settings_submenu >= 0) {
+        int n = app_settings_submenu_count(app);
+        if (n < 1) n = 1;
+        int f = app->settings_submenu_focus;
+        if (f < 0) f = 0;
+        if (f >= n) f = n - 1;
+        if (action == IN_UP) {
+            f = (f - 1 + n) % n;
+            app->settings_submenu_focus = f;
+            ui_update_settings(app);
+            audio_play(SND_NAV);
+        } else if (action == IN_DOWN) {
+            f = (f + 1) % n;
+            app->settings_submenu_focus = f;
+            ui_update_settings(app);
+            audio_play(SND_NAV);
+        } else if (action == IN_CONFIRM || action == IN_A) {
+            app_settings_submenu_click(app, f);
+            audio_play(SND_NAV_STRONG);
+        } else if (action == IN_CANCEL || action == IN_B) {
+            app_settings_submenu_back(app);
+        } else if (action == IN_START || action == IN_Y) {
+            app_open_tool_menu(app);
+        }
+        return;
+    }
     int cats = app_settings_rail_count();
     int total = 0;
     app_settings_rows(app, &total);
     bool themed_settings = ui_settings_layout_active(app);
 
     if (app->settings_on_rail) {
+        app->settings_adjust_row = -1;
         if (action == IN_UP || action == IN_DOWN) {
             int idx = app_settings_rail_index(app->settings_cat);
             idx = (idx + (action == IN_DOWN ? 1 : -1) + cats) % cats;
             app->settings_cat = app_settings_rail_cat(idx);
             app->settings_row = 0;
             app->settings_page = 0;
+            app_settings_category_entered(app, app->settings_cat);
             app_rebuild(app);
             audio_play(SND_NAV);
         }
@@ -8988,28 +10854,60 @@ static void input_settings(App *app, InputAction action)
         return;
     }
 
+    int row_kind = 0;
+    {
+        char t[128], v[256];
+        if (app_settings_row_info(app, app->settings_row, t, sizeof(t), v,
+                                  sizeof(v), &row_kind))
+            ;
+        else
+            row_kind = 0;
+    }
     if (action == IN_UP) {
+        app->settings_adjust_row = -1;
         if (app->settings_row > 0) {
             app->settings_row--;
             ui_update_settings(app);
             audio_play(SND_NAV);
         }
     } else if (action == IN_DOWN) {
+        app->settings_adjust_row = -1;
         if (app->settings_row + 1 < total) {
             app->settings_row++;
             ui_update_settings(app);
             audio_play(SND_NAV);
         }
-    } else if (action == IN_LEFT) {
-        app->settings_on_rail = true;
-        ui_update_settings(app);
-        audio_play(SND_NAV);
-    } else if (action == IN_RIGHT) {
-        /* 右侧内容区不再用左右键修改值。 */
+    } else if (action == IN_LEFT || action == IN_RIGHT) {
+        if (row_kind == 4) {
+            app->settings_adjust_row = app->settings_row;
+            app_settings_adjust(app, app->settings_row,
+                                action == IN_RIGHT ? 1 : -1);
+            ui_update_settings(app);
+            audio_play(SND_NAV);
+        } else if (action == IN_LEFT) {
+            app->settings_adjust_row = -1;
+            app->settings_on_rail = true;
+            ui_update_settings(app);
+            audio_play(SND_NAV);
+        }
     } else if (action == IN_CONFIRM || action == IN_A) {
-        app_settings_activate(app, app->settings_row);
+        if (row_kind == 4) {
+            app->settings_adjust_row =
+                app->settings_adjust_row == app->settings_row
+                    ? -1 : app->settings_row;
+            ui_update_settings(app);
+        } else {
+            app->settings_adjust_row = -1;
+            app_settings_activate(app, app->settings_row);
+        }
         audio_play(SND_NAV_STRONG);
     } else if (action == IN_CANCEL || action == IN_B) {
+        if (app->settings_adjust_row >= 0) {
+            app->settings_adjust_row = -1;
+            ui_update_settings(app);
+            audio_play(SND_BACK);
+            return;
+        }
         app->settings_on_rail = true;
         ui_update_settings(app);
         audio_play(SND_BACK);
@@ -9273,11 +11171,12 @@ static void app_trace(const char *fmt, ...)
 
 void app_input(App *app, InputAction action, const char *text)
 {
-    if (action == IN_NONE) return;
-    if (app && lock_screen_is_active(app) &&
+    if (!app || action == IN_NONE) return;
+    if (app && lock_screen_is_active(app) && app->modal != MODAL_POWER &&
         action != IN_VOLUME_UP && action != IN_VOLUME_DOWN &&
         action != IN_VOLUME_MUTE)
         return;
+    if (!lock_screen_is_active(app)) app_auto_off_note_activity(app);
     taiji_debug_log("app_input action=%d modal=%d closing=%d screen=%d guard=%lld tick=%u",
                     (int)action, (int)app->modal, app->modal_closing,
                     (int)app->screen, (long long)g_modal_cancel_guard_ms,
@@ -9563,6 +11462,9 @@ static void app_test_tokens(App *app, const char *tokens)
                 lock_screen_start_crt(app);
             }
             else if (strcmp(tok, "lockwake") == 0) lock_screen_wake(app);
+            else if (strcmp(tok, "autooff") == 0) app_auto_screen_off_begin(app);
+            else if (strcmp(tok, "idleexpire") == 0)
+                lv_timer_create(test_idle_expire_cb, 500, app);
             else if (strncmp(tok, "lockbtn:", 8) == 0) {
                 int b = lock_screen_raw_button_from_name(tok + 8);
                 if (b >= 0) {
@@ -9641,6 +11543,20 @@ static void test_toast_timer_cb(lv_timer_t *t)
     if (!app) return;
     ui_toast(app, "测试提示：主题已更新");
     app_rebuild(app);
+}
+
+/* Test-only: force the idle deadline to expire after the UI settles, so the
+ * normal auto screen-off timeout path can be exercised without waiting. */
+static void test_idle_expire_cb(lv_timer_t *t)
+{
+    App *app = lv_timer_get_user_data(t);
+    lv_timer_delete(t);
+    if (!app) return;
+    int sec = app->config.auto_screen_off_sec > 0
+                  ? app->config.auto_screen_off_sec : 300;
+    app->idle_last_activity_ms = lv_tick_get() - (uint32_t)sec * 1000u;
+    app->idle_last_mouse_ms = app->backend.mouse_last;
+    app->auto_off_pending = false;
 }
 
 /* Test-only: while TAIJI_TEST_APP_EDITOR_ROW is set, drive the editor to the
@@ -9821,6 +11737,7 @@ void app_run(App *app)
     perf_poll(&app->perf);
     gpu_poll(&app->gpu);
     fan_poll(&app->fan);
+    gamepad_profile_refresh_status();
 
     /* Kiosk / fullscreen session startup is kept in the application layer so the
      * SDL display backend itself stays unchanged. */
@@ -9960,6 +11877,10 @@ void app_run(App *app)
     if (!getenv("TAIJI_NO_PREBUILD"))
         (void)0; /* prebuild disabled for memory */
     power_lock_startup(app);
+    app->idle_last_activity_ms = lv_tick_get();
+    app->idle_last_mouse_ms = app->backend.mouse_last;
+    app->auto_off_pending = false;
+    app->auto_off_pending_since = 0;
     if (app->exit_code == 0) app->backend.running = true;
     const char *shot_path = getenv("TAIJI_SCREENSHOT");
     uint32_t shot_start = lv_tick_get();
@@ -9995,6 +11916,7 @@ void app_run(App *app)
     while (app->backend.running) {
         backend_poll(&app->backend);
         power_lock_tick(app);
+        app_auto_screen_off_tick(app);
         external_osk_poll(app);
         control_cmd_poll(app);
         dialog_cmd_poll(app);
@@ -10118,9 +12040,13 @@ void app_run(App *app)
             if (!lock_busy) app_files_poll(app);
             if (!lock_busy) {
                 int scx_ev = scx_poll(app);
-                if (scx_ev & SCX_POLL_CHANGED) {
+                if (scx_ev & (SCX_POLL_CHANGED | SCX_POLL_OK | SCX_POLL_FAIL)) {
                     if (app->modal == MODAL_CONTROL && !app->control_closing)
                         ui_refresh_control_modal(app);
+                    else if (app->screen == SCREEN_SETTINGS &&
+                             app->modal == MODAL_NONE &&
+                             app->settings_cat == 9)
+                        ui_update_settings(app);
                 }
                 if (scx_ev & SCX_POLL_OK) {
                     if (!app->scx.last_startup) {
@@ -10174,15 +12100,18 @@ void app_run(App *app)
                 bool changed = false;
                 int old_count = app->control_radio == 1 ? app->bt.count
                                                         : app->wifi.count;
+                bool wifi_taken = false, bt_taken = false;
                 WifiState ws;
                 if (network_wifi_scan_take(&ws)) {
                     wifi_preserve_order(&ws, &app->wifi);
                     app->wifi = ws;
+                    wifi_taken = true;
                     changed = true;
                 }
                 BtState bs;
                 if (bluetooth_scan_take(&bs)) {
                     bt_preserve_order(&bs, &app->bt);
+                    bt_taken = true;
                     if (memcmp(&app->bt, &bs, sizeof(bs)) != 0) {
                         app->bt = bs;
                         changed = true;
@@ -10195,30 +12124,50 @@ void app_run(App *app)
                     changed = true;
                 }
                 if (changed) {
-                    int count = app->control_radio == 1 ?
+                    int count = app->control_row == 1 ?
                         app->bt.count : app->wifi.count;
-                    if (app->control_focus >= count)
+                    if (app->control_row < 2 && app->control_focus >= count)
                         app->control_focus = count > 0 ? count - 1 : 0;
                     /* Do not rebuild the device list while the user is
                      * navigating it: a background Wi-Fi scan would reorder
                      * rows and yank the scroll position around. */
                     if (app->modal == MODAL_CONTROL && !app->modal_closing &&
-                        app->control_view == STATUS_WIFI &&
-                        app->control_col == 0)
-                        ui_refresh_control_modal(app);
-                    else if (app->modal == MODAL_CONTROL && !app->modal_closing &&
-                             app->control_view == STATUS_WIFI &&
-                             app->control_col == 1 && app->control_row < 2 &&
-                             old_count == 0 && count > 0)
-                        /* The list was empty when the user entered it; fill
-                         * the overlay now that the async scan has results,
-                         * without rebuilding the hidden in-app modal. */
-                        app_control_overlay_update(app);
+                        app->control_view == STATUS_WIFI) {
+                        if (app->control_col == 0 || app->control_row >= 2)
+                            ui_refresh_control_modal(app);
+                        else if (old_count == 0 && count > 0)
+                            /* The list was empty when the user entered it; fill
+                             * the overlay now that the async scan has results,
+                             * without rebuilding the hidden in-app modal. */
+                            app_control_overlay_update(app);
+                    } else if (app->screen == SCREEN_SETTINGS &&
+                               app->modal == MODAL_NONE &&
+                               app->settings_cat == 8) {
+                        bool live_submenu =
+                            app->settings_submenu == CHOICE_WIFI_NETWORK ||
+                            app->settings_submenu == CHOICE_BT_DEVICE;
+                        if (live_submenu) {
+                            int n = app_settings_submenu_count(app);
+                            if (n <= 0)
+                                app->settings_submenu_focus = 0;
+                            else if (app->settings_submenu_focus >= n)
+                                app->settings_submenu_focus = n - 1;
+                            if (app->settings_submenu_focus < 0)
+                                app->settings_submenu_focus = 0;
+                            app_rebuild(app);
+                        } else {
+                            ui_update_settings(app);
+                        }
+                    }
                     ui_update_status(app);
                 }
                 static bool last_wifi_scanning, last_bt_scanning;
                 bool wifi_scanning = network_wifi_scanning();
                 bool bt_scanning = bluetooth_scanning();
+                if (wifi_taken && !wifi_scanning)
+                    app_settings_scan_finished(app, 1);
+                if (bt_taken && !bt_scanning)
+                    app_settings_scan_finished(app, 2);
                 if (app->modal == MODAL_CONTROL && !app->modal_closing &&
                     app->control_view == STATUS_WIFI &&
                     (wifi_scanning != last_wifi_scanning ||
@@ -10279,10 +12228,41 @@ void app_run(App *app)
                 ui_gamepad_poll(app);
             }
         }
+        {
+            static uint32_t last_gpad_poll = 0;
+            if (lv_tick_get() - last_gpad_poll > 120) {
+                last_gpad_poll = lv_tick_get();
+                char gmsg[192];
+                bool gstatus = gamepad_profile_poll_status();
+                int gres = gamepad_profile_tick(gmsg, sizeof(gmsg));
+                if (gres != 0) {
+                    ui_toast(app, gmsg[0] ? gmsg : "手柄预设切换完成");
+                    if (app->modal == MODAL_CONTROL) {
+                        ui_refresh_control_modal(app);
+                    } else if (app->modal == MODAL_CHOICE &&
+                               app->choice_purpose == CHOICE_GAMEPAD_PROFILE) {
+                        ui_refresh_modal(app);
+                    } else if (app->screen == SCREEN_SETTINGS &&
+                               app->modal == MODAL_NONE) {
+                        ui_update_settings(app);
+                    }
+                } else if (gstatus) {
+                    if (app->modal == MODAL_CONTROL) {
+                        ui_refresh_control_modal(app);
+                    } else if (app->modal == MODAL_CHOICE &&
+                               app->choice_purpose == CHOICE_GAMEPAD_PROFILE) {
+                        ui_refresh_modal(app);
+                    } else if (app->screen == SCREEN_SETTINGS &&
+                               app->modal == MODAL_NONE) {
+                        ui_update_settings(app);
+                    }
+                }
+            }
+        }
         if (lv_tick_get() - last_power_poll > 200) {
             last_power_poll = lv_tick_get();
             char power_path[512];
-            if (!app->ui_suspended && !lock_screen_is_active(app) &&
+            if (!app->ui_suspended &&
                 power_request_pending(power_path, sizeof(power_path))) {
                 unlink(power_path);
                 if (app->modal != MODAL_POWER) app_open_power_menu(app);
@@ -10410,7 +12390,10 @@ void app_run(App *app)
                     session_request_clear("brightness_request");
                     int delta = bdata ? atoi(bdata) : 0;
                     free(bdata);
-                    if (delta) app_brightness_step(app, delta);
+                    if (delta) {
+                        app_brightness_step(app, delta);
+                        app_auto_off_note_activity(app);
+                    }
                 }
             }
         }
@@ -10421,6 +12404,9 @@ void app_run(App *app)
             ui_update_status(app);
             if (app->modal == MODAL_CONTROL && app->control_view == STATUS_VOLUME)
                 ui_update_volume_modal(app);
+            else if (app->screen == SCREEN_SETTINGS &&
+                     app->modal == MODAL_NONE && app->settings_cat == 10)
+                ui_update_settings(app);
         }
         if (app->control_osd && app->modal == MODAL_CONTROL &&
             app->control_view == STATUS_VOLUME && !app->modal_closing &&
@@ -10453,7 +12439,7 @@ void app_run(App *app)
             app_rebuild(app);
             ui_update_app_badge(app);
         }
-        if (app->config.theme_auto && !lock_screen_is_active(app) &&
+        if (!app->oobe && app->config.theme_auto && !lock_screen_is_active(app) &&
             lv_tick_get() - app->theme_auto_check > 15000) {
             app->theme_auto_check = lv_tick_get();
             if (app->modal == MODAL_NONE && !app->ui_suspended) {
@@ -10463,6 +12449,9 @@ void app_run(App *app)
                     theme_set_preset(preset);
                     if (app->config.layout_name[0])
                         theme_apply_layout(app->config.layout_name);
+                    /* Fonts may be recreated by the new theme; drop cached
+                     * page trees that still point at the old lv_font_t's. */
+                    ui_invalidate_all();
                     app_rebuild(app);
                 }
             }
@@ -10832,6 +12821,7 @@ void app_run(App *app)
     apps_save(&app->apps);
     app_store_free(app);
     external_osk_close(app);
+    gamepad_profile_shutdown();
     audio_shutdown();
     backend_shutdown(&app->backend);
 }

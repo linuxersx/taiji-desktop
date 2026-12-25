@@ -675,6 +675,11 @@ static bool scx_valid_sched(int idx)
     return idx >= 0 && idx < SCX_SCHED_COUNT;
 }
 
+bool scx_apply_choice(App *app, int sched, int mode)
+{
+    return scx_apply_async(app, sched, mode, false);
+}
+
 void scx_control_open(App *app)
 {
     if (!app) return;

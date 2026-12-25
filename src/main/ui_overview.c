@@ -358,7 +358,7 @@ static void pzoom_start_shrink(App *app)
     lv_anim_set_var(&an, &g_pzoom);
     lv_anim_set_exec_cb(&an, pzoom_exec);
     lv_anim_set_values(&an, 0, 1000);
-    lv_anim_set_duration(&an, 320);
+    lv_anim_set_duration(&an, theme_anim_ms(320));
     lv_anim_set_path_cb(&an, lv_anim_path_ease_out);
     lv_anim_set_user_data(&an, &g_pzoom);
     lv_anim_set_completed_cb(&an, pzoom_done);
@@ -414,7 +414,7 @@ static void overview_close_animate(App *app, int index)
     lv_anim_set_var(&a, card);
     lv_anim_set_exec_cb(&a, close_anim_exec);
     lv_anim_set_values(&a, 0, 1000);
-    lv_anim_set_duration(&a, 220);
+    lv_anim_set_duration(&a, theme_anim_ms(220));
     lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
     lv_anim_set_user_data(&a, ctx);
     lv_anim_set_completed_cb(&a, close_anim_completed);
@@ -544,7 +544,7 @@ static void overview_zoom_anim(lv_obj_t *card, int start)
     lv_anim_set_var(&a, card);
     lv_anim_set_exec_cb(&a, ov_zoom_exec);
     lv_anim_set_values(&a, start, 256);
-    lv_anim_set_duration(&a, 320);
+    lv_anim_set_duration(&a, theme_anim_ms(320));
     lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
     lv_anim_set_user_data(&a, card);
     lv_anim_set_completed_cb(&a, ov_zoom_done);
@@ -714,7 +714,7 @@ static void overview_zoom_begin(App *app)
         lv_anim_set_var(&an, g_zoom_overlay);
         lv_anim_set_exec_cb(&an, zoom_rect_exec);
         lv_anim_set_values(&an, 0, 1000);
-        lv_anim_set_duration(&an, 320);
+        lv_anim_set_duration(&an, theme_anim_ms(320));
         lv_anim_set_path_cb(&an, lv_anim_path_ease_out);
         lv_anim_set_user_data(&an, z);
         lv_anim_set_completed_cb(&an, zoom_rect_done);
@@ -803,7 +803,7 @@ bool ui_overview_task_zoom_begin(App *app, int index)
             lv_anim_set_var(&an, &g_pzoom);
             lv_anim_set_exec_cb(&an, pzoom_exec);
             lv_anim_set_values(&an, 0, 1000);
-            lv_anim_set_duration(&an, 320);
+            lv_anim_set_duration(&an, theme_anim_ms(320));
             lv_anim_set_path_cb(&an, lv_anim_path_ease_in_out);
             lv_anim_set_user_data(&an, &g_pzoom);
             lv_anim_set_completed_cb(&an, pzoom_done);
@@ -866,7 +866,7 @@ bool ui_overview_task_zoom_begin(App *app, int index)
     lv_anim_set_var(&an, box);
     lv_anim_set_exec_cb(&an, zoom_rect_exec);
     lv_anim_set_values(&an, 0, 1000);
-    lv_anim_set_duration(&an, 320);
+    lv_anim_set_duration(&an, theme_anim_ms(320));
     lv_anim_set_path_cb(&an, lv_anim_path_ease_in_out);
     lv_anim_set_user_data(&an, ctx);
     lv_anim_set_completed_cb(&an, task_open_zoom_done);
@@ -1321,7 +1321,7 @@ void ui_build_overview(App *app)
                 lv_anim_set_var(&an, &g_slide);
                 lv_anim_set_exec_cb(&an, pslide_exec);
                 lv_anim_set_values(&an, 0, 1000);
-                lv_anim_set_duration(&an, 320);
+                lv_anim_set_duration(&an, theme_anim_ms(320));
                 lv_anim_set_path_cb(&an, lv_anim_path_ease_out);
                 lv_anim_set_user_data(&an, &g_slide);
                 lv_anim_set_completed_cb(&an, pslide_done);
@@ -1342,7 +1342,7 @@ void ui_build_overview(App *app)
                 lv_anim_set_var(&ca, c);
                 lv_anim_set_exec_cb(&ca, slide_exec);
                 lv_anim_set_values(&ca, off, 0);
-                lv_anim_set_duration(&ca, 320);
+                lv_anim_set_duration(&ca, theme_anim_ms(320));
                 lv_anim_set_path_cb(&ca, lv_anim_path_ease_out);
                 if (is_main) {
                     lv_anim_set_user_data(&ca, main_card);
@@ -1407,7 +1407,7 @@ void ui_build_overview(App *app)
                 lv_anim_set_var(&fa, stage);
                 lv_anim_set_exec_cb(&fa, fade_exec);
                 lv_anim_set_values(&fa, 0, 255);
-                lv_anim_set_duration(&fa, 180);
+                lv_anim_set_duration(&fa, theme_anim_ms(180));
                 lv_anim_set_path_cb(&fa, lv_anim_path_ease_out);
                 lv_anim_start(&fa);
                 if (main_card) ui_report_focus_widget(main_card);

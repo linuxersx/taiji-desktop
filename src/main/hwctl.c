@@ -8,11 +8,14 @@
 #include <fcntl.h>
 #include <linux/magic.h>
 #include <linux/stat.h>
+#include <pwd.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #ifndef SYSFS_MAGIC
@@ -277,6 +280,266 @@ static int cmd_amdgpu(int argc, char **argv)
     return 1;
 }
 
+
+/* ── SSH service management ─────────────────────────────────────────────── */
+#define TAIJI_SSH_DROPIN "/etc/ssh/sshd_config.d/10-taiji-ssh.conf"
+
+static int ssh_user_ok(const char *user)
+{
+    if (!user || !*user || strlen(user) > 32) return 0;
+    if (user[0] == '-') return 0;
+    for (const unsigned char *p = (const unsigned char *)user; *p; p++) {
+        unsigned char c = *p;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-'))
+            return 0;
+    }
+    return 1;
+}
+
+static int run_wait(char *const argv[])
+{
+    pid_t pid = fork();
+    if (pid < 0) return 1;
+    if (pid == 0) {
+        int nullfd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+        if (nullfd >= 0) {
+            dup2(nullfd, STDOUT_FILENO);
+            if (nullfd > 2) close(nullfd);
+        }
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return 1;
+    }
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 1;
+}
+
+static int read_ssh_password(char *out, size_t cap)
+{
+    size_t len = 0;
+    for (;;) {
+        char c;
+        ssize_t n = read(STDIN_FILENO, &c, 1);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return 1;
+        }
+        if (n == 0 || c == '\n') break;
+        if ((unsigned char)c < 0x20 || c == 0x7f || c == ':')
+            return 1;
+        if (len + 1 >= cap || len >= 128) return 1;
+        out[len++] = c;
+    }
+    out[len] = '\0';
+    return 0;
+}
+
+static int ssh_write_dropin_raw(const char *buf, size_t len)
+{
+    const char *tmp = "/etc/ssh/sshd_config.d/.10-taiji-ssh.conf.tmp";
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW,
+                  0644);
+    if (fd < 0) return 1;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, buf + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            unlink(tmp);
+            return 1;
+        }
+        off += (size_t)w;
+    }
+    if (fchmod(fd, 0644) != 0 || close(fd) != 0) {
+        unlink(tmp);
+        return 1;
+    }
+    if (rename(tmp, TAIJI_SSH_DROPIN) != 0) {
+        unlink(tmp);
+        return 1;
+    }
+    return 0;
+}
+
+static int ssh_write_dropin(const char *user, long port, int has_password)
+{
+    char buf[512];
+    int n = snprintf(buf, sizeof(buf),
+                     "# Managed by Taiji Settings (Network -> SSH service)\n"
+                     "Port %ld\n"
+                     "PubkeyAuthentication yes\n"
+                     "PasswordAuthentication %s\n"
+                     "PermitRootLogin %s\n"
+                     "AllowUsers %s\n",
+                     port,
+                     has_password ? "yes" : "no",
+                     strcmp(user, "root") == 0 ? "yes" : "no",
+                     user);
+    if (n <= 0 || (size_t)n >= sizeof(buf)) return 1;
+    return ssh_write_dropin_raw(buf, (size_t)n);
+}
+
+static char *ssh_read_dropin(size_t *out_len)
+{
+    if (out_len) *out_len = 0;
+    FILE *f = fopen(TAIJI_SSH_DROPIN, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long sz = ftell(f);
+    if (sz < 0 || sz > 65536) { fclose(f); return NULL; }
+    rewind(f);
+    char *data = malloc((size_t)sz + 1);
+    if (!data) { fclose(f); return NULL; }
+    size_t got = fread(data, 1, (size_t)sz, f);
+    fclose(f);
+    if (got != (size_t)sz) { free(data); return NULL; }
+    data[got] = '\0';
+    if (out_len) *out_len = got;
+    return data;
+}
+
+static int ssh_set_password(const char *user, const char *password)
+{
+    int pfd[2];
+    if (pipe(pfd) != 0) return 1;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return 1;
+    }
+    if (pid == 0) {
+        close(pfd[1]);
+        dup2(pfd[0], STDIN_FILENO);
+        if (pfd[0] > 2) close(pfd[0]);
+        execl("/usr/bin/chpasswd", "chpasswd", (char *)NULL);
+        _exit(127);
+    }
+    close(pfd[0]);
+    char line[512];
+    int len = snprintf(line, sizeof(line), "%s:%s\n", user, password);
+    int ok = len > 0 && (size_t)len < sizeof(line);
+    size_t off = 0;
+    while (ok && off < (size_t)len) {
+        ssize_t w = write(pfd[1], line + off, (size_t)len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            ok = 0;
+            break;
+        }
+        off += (size_t)w;
+    }
+    memset(line, 0, sizeof(line));
+    close(pfd[1]);
+    int status = 0;
+    pid_t wr;
+    do {
+        wr = waitpid(pid, &status, 0);
+    } while (wr < 0 && errno == EINTR);
+    return ok && wr == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : 1;
+}
+
+static int cmd_ssh_service(int argc, char **argv)
+{
+    long port;
+    if (argc != 4) {
+        fprintf(stderr, "参数错误\n");
+        return 2;
+    }
+    const char *user = argv[2];
+    struct passwd *pw = ssh_user_ok(user) ? getpwnam(user) : NULL;
+    if (!pw) {
+        fprintf(stderr, "SSH 用户不存在\n");
+        return 2;
+    }
+    const char *pk_uid = getenv("PKEXEC_UID");
+    if (pk_uid && *pk_uid) {
+        char *end = NULL;
+        long caller = strtol(pk_uid, &end, 10);
+        if (!end || *end || caller < 0) {
+            fprintf(stderr, "无法确认调用用户\n");
+            return 2;
+        }
+        if (caller != 0 && pw->pw_uid != (uid_t)caller) {
+            fprintf(stderr, "只能配置当前用户的 SSH 登录\n");
+            return 2;
+        }
+    }
+    if (!safe_int(argv[3], 1, 65535, &port)) {
+        fprintf(stderr, "SSH 端口无效\n");
+        return 2;
+    }
+    char password[160];
+    if (read_ssh_password(password, sizeof(password)) != 0) {
+        fprintf(stderr, "SSH 密码无效\n");
+        return 2;
+    }
+    int rc = 1;
+    bool wrote_dropin = false;
+    size_t backup_len = 0;
+    char *backup = ssh_read_dropin(&backup_len);
+    if (ssh_write_dropin(user, port, password[0] != '\0') != 0) {
+        fprintf(stderr, "写入 SSH 配置失败\n");
+        goto done;
+    }
+    wrote_dropin = true;
+    char *test_argv[] = {"/usr/bin/sshd", "-t", NULL};
+    if (run_wait(test_argv) != 0) {
+        fprintf(stderr, "SSH 配置校验失败\n");
+        goto done;
+    }
+    if (password[0] && ssh_set_password(user, password) != 0) {
+        fprintf(stderr, "设置 SSH 密码失败\n");
+        goto done;
+    }
+    /* Start/restart on demand only; never enable at boot. */
+    char *restart_argv[] = {"/usr/bin/systemctl", "restart", "sshd.service", NULL};
+    if (run_wait(restart_argv) != 0) {
+        fprintf(stderr, "启动 SSH 服务失败\n");
+        goto done;
+    }
+    char *active_argv[] = {"/usr/bin/systemctl", "is-active", "--quiet",
+                           "sshd.service", NULL};
+    if (run_wait(active_argv) != 0) {
+        fprintf(stderr, "SSH 服务未能保持运行\n");
+        goto done;
+    }
+    rc = 0;
+done:
+    if (rc != 0 && wrote_dropin) {
+        if (backup) ssh_write_dropin_raw(backup, backup_len);
+        else unlink(TAIJI_SSH_DROPIN);
+    }
+    free(backup);
+    memset(password, 0, sizeof(password));
+    return rc;
+}
+
+static int cmd_ssh_stop(int argc, char **argv)
+{
+    (void)argv;
+    if (argc != 2) {
+        fprintf(stderr, "参数错误\n");
+        return 2;
+    }
+    char *stop_argv[] = {"/usr/bin/systemctl", "stop", "sshd.service", NULL};
+    if (run_wait(stop_argv) != 0) {
+        fprintf(stderr, "停止 SSH 服务失败\n");
+        return 1;
+    }
+    char *active_argv[] = {"/usr/bin/systemctl", "is-active", "--quiet",
+                           "sshd.service", NULL};
+    if (run_wait(active_argv) == 0) {
+        fprintf(stderr, "SSH 服务仍在运行\n");
+        return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -293,6 +556,8 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "ged")) return cmd_ged(argc, argv);
     if (!strcmp(argv[1], "platform-profile")) return cmd_platform_profile(argc, argv);
     if (!strcmp(argv[1], "amdgpu")) return cmd_amdgpu(argc, argv);
+    if (!strcmp(argv[1], "ssh-service")) return cmd_ssh_service(argc, argv);
+    if (!strcmp(argv[1], "ssh-stop")) return cmd_ssh_stop(argc, argv);
     fprintf(stderr, "taiji-hwctl: unknown operation\n");
     return 2;
 }

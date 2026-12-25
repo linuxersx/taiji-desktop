@@ -19,6 +19,7 @@
 #include "audio.h"
 #include "external_osk.h"
 #include "power_lock_client.h"
+#include "screen_power.h"
 #include "util.h"
 #include "../present/present_glass.h"
 #include "../present/present_page.h"
@@ -751,6 +752,7 @@ static void lock_restore_ui(App *app)
 static void lock_finish_unlock(App *app)
 {
     LockScreen *lk = &app->lock;
+    screen_power_wake();
     lock_screen_clear_crt(app);
     lock_restore_ui(app);
     lk->state = LOCK_STATE_POST_UNLOCK;
@@ -776,6 +778,7 @@ void lock_screen_start_unlock_fade(App *app)
 {
     LockScreen *lk = &app->lock;
     if (!app || lk->state == LOCK_STATE_IDLE) return;
+    screen_power_wake();
     lock_screen_clear_crt(app);
     lk->unlock_waiting_db = false;
     lk->press_pending = false;
@@ -966,6 +969,7 @@ void lock_screen_request_lock(App *app)
 void lock_screen_wake(App *app)
 {
     if (!app) return;
+    screen_power_wake();
     LockScreen *lk = &app->lock;
     if (lk->state != LOCK_STATE_LOCKED) return;
     lock_screen_clear_crt(app);
@@ -988,6 +992,9 @@ void lock_screen_handle_raw_button(App *app, int raw_button, bool down)
     if (!app) return;
     LockScreen *lk = &app->lock;
     if (lk->state == LOCK_STATE_IDLE) return;
+    /* The system power menu sits above the lock screen and owns all buttons;
+     * do not count its navigation presses as unlock gestures. */
+    if (app->modal == MODAL_POWER) return;
     if (lk->crt_playing || lk->crt_hold) return;
     if (!lock_raw_allowed(raw_button)) return;
     bool was = lock_is_held(lk, raw_button);

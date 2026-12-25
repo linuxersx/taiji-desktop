@@ -46,7 +46,7 @@
 #define CTRL_W 960
 #define CTRL_H 740
 #define CTRL_MARGIN 24
-#define CTRL_ROWS 4
+#define CTRL_ROWS 5
 #define CTRL_LIST_MAX 24
 #define CTRL_LIST_ROW_H 85
 #define CTRL_CARD_X 28
@@ -118,6 +118,7 @@ static int g_theme_preset = -1;
 static int g_ui_lang = -1;
 static char g_last_state_sig[8192];
 static void build_ui(void);
+static void build_gamepad_pane(void);
 static void control_rebuild_layout(void);
 static void hide_panel(void);
 static lv_obj_t *g_list_obj;
@@ -135,7 +136,7 @@ static int g_focus;
 static int g_col;
 static int g_item_focus;
 static int g_item_first;
-static char g_state[4][64];
+static char g_state[CTRL_ROWS][64];
 
 /* Parsed header. */
 static int g_wifi_conn, g_bt_conn, g_batt, g_vol;
@@ -152,6 +153,26 @@ static int g_gpu_avail, g_gpu_mode, g_gpu_count;
 static int g_power_module, g_power_row, g_adv_open, g_adv_focus;
 static int g_freq_persist;
 static int g_vol_avail, g_vol_muted;
+/* Gamepad preset state, parsed from the app (which only talks to the unified
+ * armdeck-gamepad-profile CLI). */
+static const char *const GPAD_LABELS[5] = {
+    "自动（按机型布局）", "Steam Deck 控制器", "Switch Pro 控制器",
+    "Xbox 360 控制器", "DualSense Edge"
+};
+static const char *const GPAD_SHORT[5] = {
+    "自动", "Steam Deck", "Switch Pro", "Xbox 360", "DualSense"
+};
+static const char *const GPAD_DESC[5] = {
+    "按本机 DTB 布局自动选择",
+    "Valve Steam Deck 控制器（陀螺仪）",
+    "Nintendo Switch Pro（陀螺仪）",
+    "Xbox 360 控制器（无陀螺仪）",
+    "DualSense Edge（陀螺仪）"
+};
+static int g_gpad_current = -1;
+static int g_gpad_switching;
+static char g_gpad_status[192];
+static char g_gpad_msg[192];
 
 /* CPU scheduler (sched_ext / SCX) sub-page state, parsed from the app. */
 static int g_scx_available, g_scx_pane, g_scx_sched_focus, g_scx_mode_focus;
@@ -714,6 +735,17 @@ static lv_obj_t *pane_label_right(lv_obj_t *parent, const char *text,
 
 /* Wrapped text height in design units (the reverse of SC) for sub-panes that
  * grow with larger fonts. */
+/* Single-line text width in panel design units (the inverse of SC). */
+static int text_width_design(const char *text, lv_font_t *font)
+{
+    if (!text || !*text || !font) return 0;
+    lv_point_t sz = {0, 0};
+    lv_txt_get_size(&sz, text, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    if (g_ui_scale > 0.01f)
+        return (int)ceil((double)sz.x / (double)g_ui_scale);
+    return (int)sz.x;
+}
+
 static int wrapped_h_design(const char *text, lv_font_t *font, int w_design,
                             int min_h_design)
 {
@@ -1101,6 +1133,13 @@ static void update_ui(void)
         snprintf(g_state[3], sizeof(g_state[3]), "%s", tr("静音"));
     else
         snprintf(g_state[3], sizeof(g_state[3]), "%d%%", g_vol);
+    if (g_gpad_switching)
+        snprintf(g_state[4], sizeof(g_state[4]), "%s", tr("切换中…"));
+    else if (g_gpad_current >= 0 && g_gpad_current < 5)
+        snprintf(g_state[4], sizeof(g_state[4]), "%s",
+                 tr(GPAD_SHORT[g_gpad_current]));
+    else
+        snprintf(g_state[4], sizeof(g_state[4]), "%s", tr("未检测到"));
 
     if (g_flat && g_title_hint && lv_obj_is_valid(g_title_hint)) {
         const char *hint;
@@ -1110,9 +1149,12 @@ static void update_ui(void)
         } else if (g_focus == 2) {
             hint = g_col == 1 ? "A 应用  B 返回  X 调节  Y 菜单"
                               : "A 进入  B 返回  X 调节  Y 菜单";
-        } else {
+        } else if (g_focus == 3) {
             hint = g_col == 1 ? "A 选择  B 返回  X 调节  Y 静音"
                               : "A 进入  B 返回  X 调节  Y 静音";
+        } else {
+            hint = g_col == 1 ? "A 切换  B 返回  Y 刷新"
+                              : "A 进入  B 返回  Y 刷新";
         }
         char thint[192], phint[224];
         snprintf(thint, sizeof(thint), "%s", tr(hint));
@@ -1156,6 +1198,8 @@ static int g_dev_rows_n;
 static lv_obj_t *g_vol_rows[64];
 static bool g_vol_row_sub[64];
 static int g_vol_rows_n;
+static lv_obj_t *g_gpad_rows[5];
+static int g_gpad_rows_n;
 static lv_obj_t *g_pill_nodes[2][4];
 static lv_obj_t *g_power_labels[2];
 static lv_obj_t *g_power_mark[4]; /* brightness, fan, persist, adv */
@@ -1226,12 +1270,7 @@ static void build_device_pane(void)
     }
 
     int row_w = cw - 16;
-    int meta_w = cw * 48 / 100;
-    if (meta_w > 180) meta_w = 180;
-    if (meta_w < 84) meta_w = 84;
-    int meta_x = row_w - meta_w - 14;
     int name_x = g_iisu ? 74 : 50;
-    int name_w = meta_x - name_x - 8;
     lv_obj_t *focus_row = NULL;
     for (int i = 0; i < g_dev_count; i++) {
         int idx = g_item_first + i;
@@ -1272,22 +1311,36 @@ static void build_device_pane(void)
                        g_font_small, connected ? uik.ok : uik.text,
                        14, iy, 34, 36);
         }
-        lv_obj_t *nm = pane_label(row, g_dev_name[i], g_font_small,
-                                 uik.text,
-                                 name_x, ty, name_w, 40);
-        lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
         char meta[64] = "";
         if (is_bt) {
             if (connected) snprintf(meta, sizeof(meta), "已连接");
             else if (g_dev_flags[i] & 2) snprintf(meta, sizeof(meta), "已配对");
         } else {
-            if (connected && g_dev_signal[i] > 0)
-                snprintf(meta, sizeof(meta), "%d%%  已连接", g_dev_signal[i]);
-            else if (connected) snprintf(meta, sizeof(meta), "已连接");
-            else if (g_dev_signal[i] > 0)
+            /* Wi-Fi rows keep only the signal strength on the right.  The
+             * connected state is already shown by the green row rim and
+             * signal colour; repeating "已连接" pushed the signal text left
+             * and stole a large part of the SSID line on 3:2 / 4:3 panels. */
+            if (g_dev_signal[i] > 0)
                 snprintf(meta, sizeof(meta), "%d%%", g_dev_signal[i]);
+            else if (connected) snprintf(meta, sizeof(meta), "已连接");
         }
-        if (meta[0]) {
+        /* Reserve only the actual width of the right-hand signal/status text
+         * plus a small gap.  The old fixed 48 % meta column truncated even
+         * short SSIDs to a few characters on narrow (3:2 / 4:3) panels. */
+        int meta_w = meta[0] ? text_width_design(tr(meta), g_font_small) + 2 : 0;
+        int right_pad = 14;
+        int name_gap = 8;
+        int max_meta_w = row_w - right_pad - name_x - name_gap - 28;
+        if (max_meta_w < 0) max_meta_w = 0;
+        if (meta_w > max_meta_w) meta_w = max_meta_w;
+        int meta_x = row_w - right_pad - meta_w;
+        int name_w = meta_x - name_x - (meta_w > 0 ? name_gap : 0);
+        if (name_w < 20) name_w = 20;
+        lv_obj_t *nm = pane_label(row, g_dev_name[i], g_font_small,
+                                 uik.text,
+                                 name_x, ty, name_w, 40);
+        lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
+        if (meta[0] && meta_w > 0) {
             lv_obj_t *m = pane_label_right(row, meta, g_font_small,
                                            connected ? uik.ok : uik.text,
                                            meta_x, ty, meta_w, 40);
@@ -1685,6 +1738,104 @@ static void build_volume_pane(void)
     }
 }
 
+static void build_gamepad_pane(void)
+{
+    int pad = 14;
+    int cw = g_pane_w - pad * 2;
+    int y = 2;
+    pane_label(g_detail, "手柄", g_font_name, uik.text, pad, y, 150, 48);
+
+    lv_obj_t *rf = pane_box(g_detail, pad + cw - 104, y + 4, 104, 40, 20,
+                            uik.pill, 225);
+    lv_obj_set_style_border_width(rf, 1, 0);
+    lv_obj_set_style_border_color(rf, lv_color_hex(uik.line), 0);
+    lv_obj_set_style_border_opa(rf, 28, 0);
+    lv_obj_add_flag(rf, LV_OBJ_FLAG_CLICKABLE);
+    add_tap(rf, "gpadrefresh", -1, -1);
+    lv_obj_t *rl = pane_label(rf, LV_SYMBOL_REFRESH " 刷新", g_font_tiny,
+                              uik.text, 0, 5, 104, 30);
+    lv_obj_set_style_text_align(rl, LV_TEXT_ALIGN_CENTER, 0);
+    y += 54;
+
+    char cur[96];
+    if (g_gpad_switching)
+        snprintf(cur, sizeof(cur), "%s", tr("正在切换手柄预设…"));
+    else if (g_gpad_current >= 0 && g_gpad_current < 5)
+        snprintf(cur, sizeof(cur), "%s", tr(GPAD_LABELS[g_gpad_current]));
+    else
+        snprintf(cur, sizeof(cur), "%s", tr("未检测到手柄后端"));
+    int status_h = g_gpad_status[0] ? 30 : 0;
+    int card_h = 10 + 42 + (status_h ? 2 + status_h : 0) + 6;
+    lv_obj_t *card = pane_box(g_detail, pad, y, cw, card_h, 16, uik.row, 44);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(uik.line), 0);
+    lv_obj_set_style_border_opa(card, 22, 0);
+    pane_label(card, "当前预设", g_font_small, uik.subtext, 14, 2, 150, 40);
+    lv_obj_t *cv = pane_label_right(card, cur, g_font_small,
+                                    g_gpad_switching ? uik.accent2 : uik.text,
+                                    150, 2, cw - 164, 40);
+    lv_label_set_long_mode(cv, LV_LABEL_LONG_DOT);
+    if (g_gpad_status[0]) {
+        lv_obj_t *st = pane_label(card, g_gpad_status, g_font_tiny, uik.subtext,
+                                  14, 44, cw - 28, status_h);
+        lv_label_set_long_mode(st, LV_LABEL_LONG_DOT);
+    }
+    y += card_h + 8;
+
+    if (g_gpad_msg[0]) {
+        int msg_h = wrapped_h_design(g_gpad_msg, g_font_tiny, cw, 32);
+        bool is_err = strncmp(g_gpad_msg, "error", 5) == 0;
+        lv_obj_t *ml = pane_label(g_detail, g_gpad_msg, g_font_tiny,
+                                  is_err ? uik.warn : uik.accent2,
+                                  pad, y, cw, msg_h);
+        lv_label_set_long_mode(ml, LV_LABEL_LONG_WRAP);
+        y += msg_h + 4;
+    }
+
+    g_gpad_rows_n = 0;
+    memset(g_gpad_rows, 0, sizeof(g_gpad_rows));
+    int rh = 72, rg = 8;
+    for (int i = 0; i < 5; i++) {
+        bool focused = g_col == 1 && g_item_focus == i;
+        bool current = g_gpad_current == i;
+        lv_obj_t *row = pane_box(g_detail, pad, y, cw, rh, 14, uik.row,
+                                 focused ? 58 : 38);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(uik.line), 0);
+        lv_obj_set_style_border_opa(row, focused ? 34 : 20, 0);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        add_tap(row, "gprofile %d", i, i);
+        g_gpad_rows[i] = row;
+        g_gpad_rows_n = i + 1;
+        if (focused) {
+            g_focus_obj = row;
+            g_focus_radius = 14;
+        }
+        int tx = 14;
+        if (current) {
+            pane_label(row, LV_SYMBOL_OK, g_font_small, uik.ok, 12, 16, 28, 36);
+            tx = 42;
+        }
+        lv_obj_t *lab = pane_label(row, GPAD_LABELS[i], g_font_name, uik.text,
+                                   tx, 3, cw - tx - 18, 40);
+        lv_label_set_long_mode(lab, LV_LABEL_LONG_DOT);
+        lv_obj_t *ds = pane_label(row, GPAD_DESC[i], g_font_tiny, uik.subtext,
+                                  tx, 38, cw - tx - 18, 30);
+        lv_label_set_long_mode(ds, LV_LABEL_LONG_DOT);
+        y += rh + rg;
+    }
+    if (!g_flat) {
+        char thint[128], phint[160];
+        snprintf(thint, sizeof(thint), "%s", tr("A 切换   B 返回"));
+        pad_hints_apply(pad_hints_read_family(), thint, phint, sizeof(phint));
+        lv_obj_t *hint = pane_label(g_detail, phint, g_font_tiny, uik.text,
+                                    pad, y + 2, cw, 32);
+        (void)hint;
+    }
+    lv_obj_update_layout(g_detail);
+    if (g_col == 1 && g_focus_obj) detail_ensure_visible(g_focus_obj);
+}
+
 static void build_scx_pane(void)
 {
     int pad = 14;
@@ -1853,6 +2004,21 @@ static void update_focus_only(void)
                 lv_obj_scroll_to_view(g_focus_obj, LV_ANIM_OFF);
                 scroll_pending = true;
             }
+        } else if (g_focus == 4) {
+            for (int i = 0; i < g_gpad_rows_n; i++) {
+                if (!g_gpad_rows[i]) continue;
+                bool focused = g_item_focus == i;
+                lv_obj_set_style_border_opa(g_gpad_rows[i], focused ? 34 : 20, 0);
+                lv_obj_set_style_bg_opa(g_gpad_rows[i], focused ? 58 : 38, 0);
+                if (focused) {
+                    g_focus_obj = g_gpad_rows[i];
+                    g_focus_radius = 14;
+                }
+            }
+            if (g_focus_obj) {
+                detail_ensure_visible(g_focus_obj);
+                scroll_pending = g_focus_scroll_pending;
+            }
         } else if (g_focus == 3) {
             for (int i = 0; i < g_vol_rows_n; i++) {
                 bool focused = g_item_focus == i;
@@ -1963,6 +2129,8 @@ static void build_detail(void)
     memset(g_scx_rows, 0, sizeof(g_scx_rows));
     g_scx_rows_n = 0;
     g_scx_mark = NULL;
+    memset(g_gpad_rows, 0, sizeof(g_gpad_rows));
+    g_gpad_rows_n = 0;
     g_tap_count = 0;
     lv_obj_clean(g_detail);
     for (int i = 0; i < CTRL_ROWS; i++)
@@ -1975,6 +2143,7 @@ static void build_detail(void)
         if (g_scx_pane > 0) build_scx_pane();
         else build_power_pane();
     }
+    else if (g_focus == 4) build_gamepad_pane();
     else if (g_focus == 3) build_volume_pane();
     else build_device_pane();
 
@@ -2108,6 +2277,12 @@ static int overlay_theme_preset(const Config *cfg)
 
 static bool refresh_theme(void)
 {
+    /* The app pushes state several times per second; reading config.ini from
+     * disk on every header is unnecessary.  Poll it at most once a second. */
+    static uint32_t last_theme_poll;
+    uint32_t now = lv_tick_get();
+    if (last_theme_poll && now - last_theme_poll < 1000) return false;
+    last_theme_poll = now ? now : 1;
     Config cfg;
     config_init(&cfg);
     config_load(&cfg);
@@ -2238,6 +2413,12 @@ static void parse_state(const char *s)
             g_wifi_enabled = n > 51 ? atoi_field(f, n, 51, 1) : 1;
             g_bt_avail = n > 52 ? atoi_field(f, n, 52, 1) : 1;
             g_bt_enabled = n > 53 ? atoi_field(f, n, 53, 1) : 1;
+            g_gpad_current = n > 54 ? atoi_field(f, n, 54, -1) : -1;
+            g_gpad_switching = n > 55 ? atoi_field(f, n, 55, 0) : 0;
+            if (n > 56) copy_field(g_gpad_status, sizeof(g_gpad_status), f[56]);
+            else g_gpad_status[0] = '\0';
+            if (n > 57) copy_field(g_gpad_msg, sizeof(g_gpad_msg), f[57]);
+            else g_gpad_msg[0] = '\0';
         } else if (type == 'X' && n >= 6) {
             int idx = atoi_field(f, n, 2, -1);
             if (idx < 0 || idx >= 8) continue;
@@ -2513,9 +2694,8 @@ static void compute_ui_scale(void)
             double old_sx = (double)ow * 0.60 / (double)CTRL_W;
             double old_sy = (double)oh * 0.68 / (double)CTRL_H;
             double old_sc = old_sx < old_sy ? old_sx : old_sy;
-            double fs = (oh <= 360) ? 0.85 : (oh <= 520) ? 1.0 :
-                        (oh <= 800) ? 1.2 : (oh <= 1100) ? 1.5 :
-                        (oh <= 1600) ? 2.0 : 2.6;
+            double fs = 1.5 * (double)oh / 1080.0;
+            if (fs < 0.70) fs = 0.70;
             double target = 0.6616 * fs;
             /* Still fit the sheet on screen with its top/right margins. */
             double max_w = (double)ow / (double)(CTRL_W + CTRL_MARGIN + 8);
@@ -2687,22 +2867,29 @@ static void build_ui(void)
                                  LV_OPA_TRANSP);
         lv_obj_set_style_border_width(rail, 0, 0);
 
-        static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量"};
+        static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量", "手柄"};
         static const char *syms[CTRL_ROWS] = {
             LV_SYMBOL_WIFI, LV_SYMBOL_BLUETOOTH, LV_SYMBOL_CHARGE,
-            LV_SYMBOL_VOLUME_MAX
+            LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_GPS
         };
         static const uint32_t gcol1[CTRL_ROWS] = {
-            0xFF5CD6FF, 0xFF7BA8FF, 0xFF5CE3B0, 0xFFFFC46B
+            0xFF5CD6FF, 0xFF7BA8FF, 0xFF5CE3B0, 0xFFFFC46B, 0xFFFF6F91
         };
         static const uint32_t gcol2[CTRL_ROWS] = {
-            0xFF4D8BFF, 0xFFB27BFF, 0xFF4DB8FF, 0xFFFF86B7
+            0xFF4D8BFF, 0xFFB27BFF, 0xFF4DB8FF, 0xFFFF86B7, 0xFFB07BFF
         };
         uint32_t card_base = light ? 0xFFFFFFFFu : 0xFF1B2744u;
         uint32_t card_col = ctrl_tint_panel(card_base, g_glass_tint, light);
-        int rp = 0, rg = 18, rh = 132;
+        int rp = 0, rg = 14, rh = 132;
         int rw = left_w;
         int rail_h = Hd - top - pad;
+        int max_rh = (rail_h - (CTRL_ROWS - 1) * rg) / CTRL_ROWS;
+        if (rh > max_rh) rh = max_rh;
+        if (rh < 84) {
+            rg = 8;
+            rh = (rail_h - (CTRL_ROWS - 1) * rg) / CTRL_ROWS;
+        }
+        if (rh < 64) rh = 64;
         int rows_total = CTRL_ROWS * rh + (CTRL_ROWS - 1) * rg;
         int rows_y0 = (rail_h - rows_total) / 2;
         if (rows_y0 < 0) rows_y0 = 0;
@@ -2725,15 +2912,20 @@ static void build_ui(void)
             lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
             g_cards[i] = c;
-            int bsz = 72;
+            int bsz = rh - 56;
+            if (bsz < 44) bsz = 44;
+            if (bsz > 72) bsz = 72;
             (void)uik_gradient_badge(c, SC(14), SC((rh - bsz) / 2), SC(bsz),
-                                     gcol1[i], gcol2[i], syms[i], sym_font(38));
+                                     gcol1[i], gcol2[i], syms[i],
+                                     sym_font(bsz / 2 + 2));
             int tx = 98;
+            int ny = (rh - 86) / 2;
             lv_obj_t *nm = uik_label(c, tr(names[i]), g_font_name, PAL.text,
-                                     SC(tx), SC(24), SC(rw - tx - 16), SC(46));
+                                     SC(tx), SC(ny), SC(rw - tx - 16), SC(46));
             lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
             lv_obj_t *val = uik_label(c, "", g_font_small, PAL.text2,
-                                      SC(tx), SC(78), SC(rw - tx - 16), SC(40));
+                                      SC(tx), SC(ny + 52), SC(rw - tx - 16),
+                                      SC(40));
             lv_label_set_long_mode(val, LV_LABEL_LONG_DOT);
             g_values[i] = val;
             add_tap(c, "row %d", i, i);
@@ -2825,17 +3017,24 @@ static void build_ui(void)
                                  SC(1), SC(Hd - top - pad), 0, PAL.border, 150);
         (void)vsep;
 
-        static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量"};
+        static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量", "手柄"};
         static const char *syms[CTRL_ROWS] = {
             LV_SYMBOL_WIFI, LV_SYMBOL_BLUETOOTH, LV_SYMBOL_CHARGE,
-            LV_SYMBOL_VOLUME_MAX
+            LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_GPS
         };
         uint32_t colors[CTRL_ROWS] = {
-            uik.accent, uik.accent, uik.ok, uik.accent
+            uik.accent, uik.accent, uik.ok, uik.accent, uik.accent2
         };
         int rp = 4, rg = 14, rh = 128;
         int rw = left_w - rp * 2;
         int rail_h = Hd - top - pad;
+        int max_rh = (rail_h - (CTRL_ROWS - 1) * rg) / CTRL_ROWS;
+        if (rh > max_rh) rh = max_rh;
+        if (rh < 84) {
+            rg = 8;
+            rh = (rail_h - (CTRL_ROWS - 1) * rg) / CTRL_ROWS;
+        }
+        if (rh < 64) rh = 64;
         int rows_total = CTRL_ROWS * rh + (CTRL_ROWS - 1) * rg;
         int rows_y0 = (rail_h - rows_total) / 2;
         if (rows_y0 < rp) rows_y0 = rp;
@@ -2850,15 +3049,19 @@ static void build_ui(void)
             lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
             g_cards[i] = c;
-            int bsz = 56;
+            int bsz = rh - 56;
+            if (bsz < 40) bsz = 40;
+            if (bsz > 56) bsz = 56;
             (void)uik_badge(c, SC(8), SC((rh - bsz) / 2), SC(bsz),
-                            colors[i], syms[i], sym_font(36));
+                            colors[i], syms[i], sym_font(bsz - 20));
             int tx = 72;
+            int ny = (rh - 88) / 2;
             lv_obj_t *nm = uik_label(c, tr(names[i]), g_font_name, PAL.text,
-                                     SC(tx), SC(22), SC(rw - tx - 4), SC(46));
+                                     SC(tx), SC(ny), SC(rw - tx - 4), SC(46));
             lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
             lv_obj_t *val = uik_label(c, "", g_font_small, PAL.text2,
-                                      SC(tx), SC(74), SC(rw - tx - 4), SC(40));
+                                      SC(tx), SC(ny + 50), SC(rw - tx - 4),
+                                      SC(40));
             lv_label_set_long_mode(val, LV_LABEL_LONG_DOT);
             g_values[i] = val;
             add_tap(c, "row %d", i, i);
@@ -2896,33 +3099,47 @@ static void build_ui(void)
     lv_obj_set_style_text_color(g_title, lv_color_hex(uik.text), 0);
     lv_obj_set_pos(g_title, SC(32), SC(18));
 
-    static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量"};
+    static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量", "手柄"};
     static const char *syms[CTRL_ROWS] = {
         LV_SYMBOL_WIFI, LV_SYMBOL_BLUETOOTH, LV_SYMBOL_CHARGE,
-        LV_SYMBOL_VOLUME_MAX
+        LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_GPS
     };
     uint32_t colors[CTRL_ROWS] = {
-        uik.accent, uik.accent, uik.ok, uik.accent
+        uik.accent, uik.accent, uik.ok, uik.accent, uik.accent2
     };
+    int cg = 12;
+    int ch = (CTRL_H - CTRL_CARD_Y - 18 - (CTRL_ROWS - 1) * cg) / CTRL_ROWS;
+    if (ch > CTRL_CARD_H) ch = CTRL_CARD_H;
+    if (ch < 82) {
+        cg = 8;
+        ch = (CTRL_H - CTRL_CARD_Y - 12 - (CTRL_ROWS - 1) * cg) / CTRL_ROWS;
+    }
+    if (ch < 70) ch = 70;
     for (int i = 0; i < CTRL_ROWS; i++) {
+        int cy = CTRL_CARD_Y + i * (ch + cg);
         lv_obj_t *c = uik_glass_card(panel, SC(CTRL_CARD_X),
-            SC(CTRL_CARD_Y + i * (CTRL_CARD_H + CTRL_CARD_GAP)),
-            SC(CTRL_CARD_W), SC(CTRL_CARD_H));
+            SC(cy), SC(CTRL_CARD_W), SC(ch));
         g_cards[i] = c;
 
-        (void)uik_badge(c, SC(16), SC((CTRL_CARD_H - 64) / 2), SC(64),
-                        colors[i], syms[i], sym_font(40));
+        int bsz = ch - 50;
+        if (bsz < 44) bsz = 44;
+        if (bsz > 64) bsz = 64;
+        (void)uik_badge(c, SC(16), SC((ch - bsz) / 2), SC(bsz),
+                        colors[i], syms[i], sym_font(bsz / 2 + 8));
 
         lv_obj_t *name = uik_label(c, tr(names[i]), g_font_name, uik.text,
-                                   SC(88), SC(20), SC(CTRL_CARD_W - 120),
+                                   SC(88), SC(18), SC(CTRL_CARD_W - 120),
                                    SC(42));
         (void)name;
 
+        int vy = ch - 48;
+        if (vy < 56) vy = 56;
         lv_obj_t *val = uik_label(c, "", g_font_small, uik.subtext,
-                                  SC(88), SC(72), SC(196), SC(36));
+                                  SC(88), SC(vy), SC(196), SC(36));
         g_values[i] = val;
 
-        (void)uik_chevron(c, SC(CTRL_CARD_W - 48), SC(52), sym_font(16));
+        (void)uik_chevron(c, SC(CTRL_CARD_W - 48), SC((ch - 32) / 2),
+                          sym_font(16));
         add_tap(c, "row %d", i, i);
     }
 

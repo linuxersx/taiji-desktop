@@ -2700,20 +2700,6 @@ static bool files_iisu_layout(void)
     return st->layout[0] && strcmp(st->layout, "iisu_home") == 0;
 }
 
-/* Both iiSU and Switch use the translucent wallpaper-backed shell for the
- * file manager rail and the MTP/share cards; Desktop keeps its flat panels. */
-static bool files_glass_layout(void)
-{
-    const ThemeStyle *st = theme_style();
-    if (!st) return false;
-    const char *engine = st->layout_ui.home_engine;
-    if (engine && *engine)
-        return strcmp(engine, "iisu") == 0 || strcmp(engine, "switch") == 0;
-    const char *id = st->layout;
-    return id && (strcmp(id, "iisu_home") == 0 ||
-                  strcmp(id, "switch_home") == 0);
-}
-
 static void files_apply_glass_panel(App *app, lv_obj_t *panel, int radius,
                                     bool shadow)
 {
@@ -2744,19 +2730,13 @@ static void files_build_sidebar(App *app, int x, int y, int w, int h, bool overl
      * shadow); the rows keep their original icon/section layout. */
     int pr = 18;
     lv_obj_t *panel = ui_comp_card(app->ui.root, x, y, w, h, pr);
-    bool glass = files_glass_layout();
-    if (glass) {
-        /* Translucent tinted panel following the user's glass opacity / tint /
-         * outline settings, shared by iiSU and Switch layouts. */
+    if (ui_flat_mode()) {
+        /* Translucent flat rail for Switch/iiSU layouts. */
         files_apply_glass_panel(app, panel, 28, true);
     } else {
-        if (ui_flat_mode()) {
-            lv_obj_set_style_bg_color(panel, lv_color_hex(PAL.card), 0);
-            lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
-            lv_obj_set_style_radius(panel, 28, 0);
-        } else {
-            lv_obj_set_style_bg_opa(panel, overlay ? 245 : LV_OPA_TRANSP, 0);
-        }
+        /* Game Desktop: keep the presenter glass surface from ui_comp_card
+         * visible instead of covering it with an opaque/tinted fill. */
+        lv_obj_set_style_bg_opa(panel, LV_OPA_TRANSP, 0);
         lv_obj_set_style_border_width(panel, 1, 0);
         lv_obj_set_style_border_color(panel, lv_color_hex(PAL.border), 0);
         lv_obj_set_style_border_opa(panel, overlay ? 170 : 255, 0);
@@ -2925,7 +2905,7 @@ static void files_build_mtp_panel(App *app, int x, int y, int w, int h)
      * backdrop + translucent rim, not an opaque legacy panel. */
     lv_obj_t *panel = ui_comp_card(app->ui.root, x, y, w, card_h, 18);
     if (!panel) return;
-    if (files_glass_layout())
+    if (ui_flat_mode())
         files_apply_glass_panel(app, panel, 28, true);
 
     int title_h = ui_text_height(FONT_XL);

@@ -331,7 +331,10 @@ const char *user_avatar_ui_path(void)
     avatar_cache_dir(dir, sizeof(dir));
     mkdir_p(dir);
     char name[192];
-    snprintf(name, sizeof(name), "avatar-%lld-%lld-%lld.png",
+    /* v2: previous builds could write stale decoded pixels into this cache
+     * (LVGL image cache hit on the unchanged AccountsService path), so use a
+     * fresh filename suffix to invalidate those entries. */
+    snprintf(name, sizeof(name), "avatar-%lld-%lld-%lld-v2.png",
              (long long)st.st_mtime, ns, (long long)st.st_size);
     char path[PATH_MAX];
     snprintf(path, sizeof(path), "%s/%s", dir, name);

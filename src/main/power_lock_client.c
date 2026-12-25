@@ -46,6 +46,7 @@ typedef struct {
     uint32_t last_bus_try;
     uint32_t crt_epoch;     /* AckLock deferred until CRT off animation ends */
     uint32_t file_lock_wait_ms;
+    bool pending_idle;      /* in-flight Lock requested by auto screen-off */
 } PowerLockClient;
 
 static PowerLockClient P;
@@ -266,6 +267,8 @@ static void plc_on_lock_reply(GObject *source, GAsyncResult *res,
 {
     App *app = (App *)user_data;
     GError *err = NULL;
+    bool idle_req = P.pending_idle;
+    P.pending_idle = false;
     GVariant *rep = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source),
                                                   res, &err);
     if (rep) {
@@ -280,9 +283,22 @@ static void plc_on_lock_reply(GObject *source, GAsyncResult *res,
             snprintf(P.st.ack, sizeof(P.st.ack), "none");
             P.st.awake = true;
             P.have_state = true;
-            P.crt_epoch = 0;
-            lock_screen_enter_epoch(app, (uint32_t)epoch);
-            plc_send_ack(app, (uint32_t)epoch);
+            bool crt_active = P.crt_epoch == (uint32_t)epoch &&
+                              (lock_screen_crt_playing(app) ||
+                               app->lock.crt_hold);
+            if (!crt_active) P.crt_epoch = 0;
+            bool same_visible = lock_screen_ui_visible(app) &&
+                                lock_screen_epoch(app) == (uint32_t)epoch;
+            if (!same_visible)
+                lock_screen_enter_epoch(app, (uint32_t)epoch);
+            if (crt_active) {
+                /* LockRequested already started the CRT collapse; AckLock is
+                 * sent once the animation finishes. */
+            } else if (idle_req && lock_screen_start_crt(app)) {
+                P.crt_epoch = (uint32_t)epoch;
+            } else {
+                plc_send_ack(app, (uint32_t)epoch);
+            }
         }
     } else if (err) {
         plc_log("Lock request failed: %s", err->message ? err->message : "error");
@@ -304,14 +320,17 @@ static void plc_send_lock(App *app, const char *reason)
                            PLC_TIMEOUT_MS, NULL, plc_on_lock_reply, app);
 }
 
-void power_lock_request_lock(struct App *app, const char *reason)
+bool power_lock_request_lock(struct App *app, const char *reason)
 {
-    if (!app) return;
+    if (!app) return false;
     if (P.conn && P.service_owned) {
-        plc_send_lock(app, reason ? reason : "taiji-user");
-        return;
+        const char *why = (reason && *reason) ? reason : "taiji-user";
+        P.pending_idle = strcmp(why, "idle") == 0;
+        plc_send_lock(app, why);
+        return true;
     }
     lock_screen_enter_epoch(app, 0);
+    return false;
 }
 
 static void plc_handle_file_lock(App *app)
@@ -426,14 +445,25 @@ static void plc_on_signal(GDBusConnection *conn, const gchar *sender,
         snprintf(P.st.ack, sizeof(P.st.ack), "none");
         P.st.awake = true;
         P.have_state = true;
-        P.crt_epoch = 0;
+        bool crt_active = P.crt_epoch == (uint32_t)epoch &&
+                          (lock_screen_crt_playing(app) ||
+                           app->lock.crt_hold);
+        if (!crt_active) P.crt_epoch = 0;
         plc_log("LockRequested epoch=%u reason=%s", epoch,
                 reason && *reason ? reason : "unknown");
         lock_screen_enter_epoch(app, (uint32_t)epoch);
         bool sleep_like = reason &&
-            (strcmp(reason, "power-key") == 0 || strcmp(reason, "sleep") == 0);
-        if (sleep_like && lock_screen_start_crt(app)) {
-            P.crt_epoch = (uint32_t)epoch;
+            (strcmp(reason, "power-key") == 0 ||
+             strcmp(reason, "sleep") == 0 ||
+             strcmp(reason, "idle") == 0);
+        if (sleep_like) {
+            if (crt_active) {
+                /* Method reply arrived first and already started the CRT. */
+            } else if (lock_screen_start_crt(app)) {
+                P.crt_epoch = (uint32_t)epoch;
+            } else {
+                plc_send_ack(app, (uint32_t)epoch);
+            }
         } else {
             plc_send_ack(app, (uint32_t)epoch);
         }

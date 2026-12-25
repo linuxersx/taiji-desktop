@@ -195,22 +195,8 @@ static const char *installed_version(FlatpakInstalled *list, int count, const ch
 
 static const char *flatpak_category(const char *id, const char *summary)
 {
-    if (strcasestr(id, "game") || strcasestr(summary, "game") ||
-        strcasestr(summary, "游戏")) return "games";
-    if (strcasestr(id, "code") || strcasestr(id, "studio") ||
-        strcasestr(id, "ide") || strcasestr(summary, "develop") ||
-        strcasestr(summary, "开发")) return "development";
-    if (strcasestr(id, "player") || strcasestr(id, "video") ||
-        strcasestr(id, "audio") || strcasestr(summary, "video") ||
-        strcasestr(summary, "music") || strcasestr(summary, "音")) return "media";
-    if (strcasestr(id, "browser") || strcasestr(id, "chat") ||
-        strcasestr(id, "mail") || strcasestr(summary, "network") ||
-        strcasestr(summary, "web")) return "network";
-    if (strcasestr(id, "system") || strcasestr(summary, "system") ||
-        strcasestr(summary, "系统")) return "system";
-    if (strcasestr(id, "desktop") || strcasestr(summary, "desktop"))
-        return "desktop";
-    return "utility";
+    if (strcasestr(id, "studio")) return "development";
+    return store_category_from_text(id, NULL, summary, NULL);
 }
 
 static void find_icon(const char *id, char *out, size_t n)

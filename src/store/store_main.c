@@ -48,9 +48,9 @@ static int store_effective_scale(StoreApp *app, int w, int h)
 
 static float store_font_base(int h)
 {
-    return (h <= 360) ? 0.85f : (h <= 520) ? 1.0f :
-           (h <= 800) ? 1.2f : (h <= 1100) ? 1.5f :
-           (h <= 1600) ? 2.0f : 2.6f;
+    float fs = 1.5f * (float)h / 1080.0f;
+    if (fs < 0.70f) fs = 0.70f;
+    return fs;
 }
 
 static void on_input(void *userdata, InputAction action, const char *text)
