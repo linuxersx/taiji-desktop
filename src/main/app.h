@@ -391,15 +391,21 @@ typedef struct {
 
 #define ARMDECK_UPDATE_MAX_CANDIDATES 32
 #define ARMDECK_UPDATE_DEFAULT_DIR "/home/armdeck/armdeckupd"
+#define ARMDECK_UPDATE_PATH_MAX 2048
 
 typedef struct {
-    char path[512];
+    char path[ARMDECK_UPDATE_PATH_MAX];
+    char url[ARMDECK_UPDATE_PATH_MAX];
     char mode[32];
     char version[80];
     char layout[32];
+    char sha256[65];
+    char notes[512];
     char error[192];
+    long long size;
     bool valid;
     bool disabled;
+    bool online;
     bool has_script;
     bool requires_usb;
 } ArmdeckUpdateCandidate;
@@ -537,28 +543,37 @@ typedef struct App {
     volatile bool armdeck_update_scan_done;
     bool armdeck_update_scan_ok;
     int armdeck_update_scan_rc;
-    char armdeck_update_scan_source[512];
-    char armdeck_update_error[192];
+    char armdeck_update_scan_source[ARMDECK_UPDATE_PATH_MAX];
+    char armdeck_update_error[256];
     char armdeck_update_status_state[48];
     char armdeck_update_status_mode[32];
     char armdeck_update_status_version[80];
-    char armdeck_update_status_message[192];
+    char armdeck_update_status_message[256];
+    char armdeck_update_status_error[256];
+    int armdeck_update_status_progress;
     bool armdeck_update_status_reboot_required;
     bool armdeck_update_status_requires_recovery;
     bool armdeck_update_installing;
     volatile bool armdeck_update_install_done;
     bool armdeck_update_install_ok;
+    bool armdeck_update_install_online;
     int armdeck_update_install_code;
-    char armdeck_update_install_msg[256];
+    char armdeck_update_install_msg[320];
     char armdeck_update_install_mode[32];
     char armdeck_update_install_version[80];
     char armdeck_update_install_slot[16];
-    char armdeck_update_install_path[512];
+    char armdeck_update_install_path[ARMDECK_UPDATE_PATH_MAX];
     bool armdeck_update_install_reboot_required;
     bool armdeck_update_install_requires_recovery;
-    char armdeck_update_pending_path[512];
+    char armdeck_update_pending_path[ARMDECK_UPDATE_PATH_MAX];
     char armdeck_update_pending_mode[32];
     char armdeck_update_pending_version[80];
+    bool armdeck_update_pending_online;
+    bool armdeck_update_status_poll_running;
+    bool armdeck_update_status_thread_created;
+    volatile bool armdeck_update_status_poll_stop;
+    pthread_t armdeck_update_status_thread;
+    uint32_t armdeck_update_ui_ms;
     bool dirty;
     /* Set for the app_rebuild() issued by app_goto_screen(): the rebuild is a
      * navigation, so a cached page view may be reused.  Any other rebuild is
@@ -647,7 +662,7 @@ typedef struct App {
     int confirm_focus;
     int roots_focus;
     char modal_title[160];
-    char modal_body[1024];
+    char modal_body[2048];
     char modal_hint[512];
     char input_buf[2048];
     int input_cursor;
@@ -854,7 +869,9 @@ void app_update_restart_session(App *app);
 void app_update_poll(App *app);
 bool app_armdeck_update_available(void);
 void app_armdeck_update_scan_start(App *app, const char *source);
-void app_armdeck_update_install_start(App *app, const char *path);
+void app_armdeck_update_install_start(App *app, const char *path,
+                                      const char *mode, const char *version,
+                                      bool online);
 void app_armdeck_update_reboot_start(App *app);
 void app_settings_open_submenu(App *app, int purpose, const char *title, int aux);
 size_t app_armdeck_update_submenu_note(App *app, int index, char *out,

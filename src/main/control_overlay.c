@@ -1811,16 +1811,20 @@ static void build_gamepad_pane(void)
             g_focus_obj = row;
             g_focus_radius = 14;
         }
-        int tx = 14;
-        if (current) {
-            pane_label(row, LV_SYMBOL_OK, g_font_small, uik.ok, 12, 16, 28, 36);
-            tx = 42;
-        }
+        int bd = 44;
+        int bx = 12;
+        int by = (rh - bd) / 2;
+        uik_pad_profile_badge(row, SC(bx), SC(by), SC(bd), i, g_font_tiny);
+        int tx = bx + bd + 12;
+        int right = current ? 46 : 18;
+        if (current)
+            pane_label(row, LV_SYMBOL_OK, g_font_small, uik.ok,
+                       cw - 34, 16, 28, 36);
         lv_obj_t *lab = pane_label(row, GPAD_LABELS[i], g_font_name, uik.text,
-                                   tx, 3, cw - tx - 18, 40);
+                                   tx, 3, cw - tx - right, 40);
         lv_label_set_long_mode(lab, LV_LABEL_LONG_DOT);
         lv_obj_t *ds = pane_label(row, GPAD_DESC[i], g_font_tiny, uik.subtext,
-                                  tx, 38, cw - tx - 18, 30);
+                                  tx, 38, cw - tx - right, 30);
         lv_label_set_long_mode(ds, LV_LABEL_LONG_DOT);
         y += rh + rg;
     }

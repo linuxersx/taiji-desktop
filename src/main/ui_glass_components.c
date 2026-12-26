@@ -215,6 +215,8 @@ UiPadKind ui_pad_kind(const char *controller_name)
         if (strcmp(ov, "xbox") == 0) return UI_PAD_XBOX;
         if (strcmp(ov, "ps") == 0) return UI_PAD_PS;
         if (strcmp(ov, "switch") == 0) return UI_PAD_SWITCH;
+        if (strcmp(ov, "steam") == 0 || strcmp(ov, "deck") == 0)
+            return UI_PAD_STEAM;
         if (strcmp(ov, "generic") == 0) return UI_PAD_GENERIC;
     }
     if (!controller_name || !controller_name[0]) return UI_PAD_GENERIC;
@@ -238,6 +240,9 @@ UiPadKind ui_pad_kind(const char *controller_name)
         strstr(low, "joy-con") || strstr(low, "joycon") ||
         strstr(low, "pro controller"))
         return UI_PAD_SWITCH;
+    if (strstr(low, "steam") || strstr(low, "valve") ||
+        strstr(low, "deck"))
+        return UI_PAD_STEAM;
     return UI_PAD_GENERIC;
 }
 
@@ -257,6 +262,9 @@ lv_obj_t *ui_comp_pad_badge(lv_obj_t *parent, int x, int y, int d,
     } else if (kind == UI_PAD_SWITCH) {
         top = 0xFFB30E16; bottom = 0xFFFF3C3C;
         file = "images/pad_switch.png";
+    } else if (kind == UI_PAD_STEAM) {
+        top = 0xFF102A43; bottom = 0xFF1B6FA8;
+        file = "images/pad_steam.png";
     }
     lv_obj_t *b = phys_obj(parent, x, y, d, d, d / 2, top);
     lv_obj_set_style_bg_grad_color(b, lv_color_hex(bottom), 0);
@@ -323,6 +331,14 @@ static void key_badge_colors(const char *key, uint32_t *top, uint32_t *bottom)
             case 'B': *top = 0xFF9A7500; *bottom = 0xFFF0C532; break;
             case 'X': *top = 0xFF1D4C97; *bottom = 0xFF2F7BD6; break;
             case 'Y': *top = 0xFF0B7A25; *bottom = 0xFF38C24E; break;
+            default: break;
+        }
+    } else if (kind == UI_PAD_STEAM) {
+        switch (k) {
+            case 'A': *top = 0xFF0B7A25; *bottom = 0xFF38C24E; break;
+            case 'B': *top = 0xFFA51018; *bottom = 0xFFF0444C; break;
+            case 'X': *top = 0xFF1D4C97; *bottom = 0xFF2F7BD6; break;
+            case 'Y': *top = 0xFF9A7500; *bottom = 0xFFF0C532; break;
             default: break;
         }
     }
@@ -497,6 +513,7 @@ void ui_comp_bar_content(lv_obj_t *bar, const UiCompBarContent *c,
     if (pad_kind == UI_PAD_PS) glow = 0x3E8BFF;
     else if (pad_kind == UI_PAD_XBOX) glow = 0x3FCF55;
     else if (pad_kind == UI_PAD_SWITCH) glow = 0xFF4A52;
+    else if (pad_kind == UI_PAD_STEAM) glow = 0x1A9FFF;
     int halo_pad = bs >= 30 ? 3 : 2;
     lv_obj_t *halo = lv_obj_create(bar);
     lv_obj_remove_style_all(halo);

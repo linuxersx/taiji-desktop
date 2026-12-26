@@ -112,6 +112,30 @@ static bool armdeck_update_path_valid(const char *path)
     return false;
 }
 
+static bool armdeck_update_url_valid(const char *url)
+{
+    if (!url || !*url) return false;
+    size_t len = strlen(url);
+    if (len < 9 || len >= 2048) return false;
+    const char *host = NULL;
+    if (strncmp(url, "https://", 8) == 0) host = url + 8;
+    else if (strncmp(url, "http://", 7) == 0) host = url + 7;
+    else return false;
+    if (!host || !*host || *host == '/') return false;
+    for (const unsigned char *p = (const unsigned char *)url; *p; p++) {
+        if (*p <= 0x20 || *p >= 0x7f) return false;
+    }
+    return true;
+}
+
+static bool armdeck_update_target_valid(const char *arg)
+{
+    if (!arg) return false;
+    if (strncmp(arg, "http://", 7) == 0 || strncmp(arg, "https://", 8) == 0)
+        return armdeck_update_url_valid(arg);
+    return armdeck_update_path_valid(arg);
+}
+
 static int run_armdeck_update(const char *subcmd, const char *path,
                               int *out_code)
 {
@@ -156,6 +180,57 @@ static int run_armdeck_update(const char *subcmd, const char *path,
                  subcmd, rc);
     else
         snprintf(logbuf, sizeof(logbuf), "armdeck-update %s ok", subcmd);
+    log_line(logbuf);
+    return rc < 0 ? 1 : rc;
+}
+
+static int run_armdeck_update_online(const char *mode, const char *version,
+                                     int *out_code)
+{
+    if (out_code) *out_code = 1;
+    if (access(ARMDECK_UPDATE_BIN, X_OK) != 0) {
+        fprintf(stderr, "未找到 %s\n", ARMDECK_UPDATE_BIN);
+        return 1;
+    }
+    if (mode && *mode) {
+        if (strlen(mode) > 31 || !safe_version(mode)) {
+            fprintf(stderr, "无效的更新模式\n");
+            return 2;
+        }
+    }
+    if (version && *version) {
+        if (!safe_version(version)) {
+            fprintf(stderr, "无效的版本号\n");
+            return 2;
+        }
+    }
+    char logbuf[640];
+    snprintf(logbuf, sizeof(logbuf), "armdeck-update install --online mode=%s version=%s",
+             mode && *mode ? mode : "(auto)",
+             version && *version ? version : "(auto)");
+    log_line(logbuf);
+    char *argv[12];
+    int k = 0;
+    argv[k++] = (char *)ARMDECK_UPDATE_BIN;
+    argv[k++] = (char *)"install";
+    argv[k++] = (char *)"--online";
+    if (mode && *mode) {
+        argv[k++] = (char *)"--mode";
+        argv[k++] = (char *)mode;
+    }
+    if (version && *version) {
+        argv[k++] = (char *)"--version";
+        argv[k++] = (char *)version;
+    }
+    argv[k++] = (char *)"--json";
+    argv[k] = NULL;
+    int rc = run_fixed(ARMDECK_UPDATE_BIN, argv);
+    if (out_code) *out_code = rc;
+    if (rc != 0)
+        snprintf(logbuf, sizeof(logbuf),
+                 "armdeck-update install --online failed rc=%d", rc);
+    else
+        snprintf(logbuf, sizeof(logbuf), "armdeck-update install --online ok");
     log_line(logbuf);
     return rc < 0 ? 1 : rc;
 }
@@ -310,8 +385,8 @@ int main(int argc, char **argv)
             return run_armdeck_update(sub, NULL, NULL);
         if (strcmp(sub, "check") == 0 && argc == 4) {
             const char *src = argv[3];
-            if (strcmp(src, "auto") == 0)
-                return run_armdeck_update(sub, "auto", NULL);
+            if (strcmp(src, "auto") == 0 || strcmp(src, "online") == 0)
+                return run_armdeck_update(sub, src, NULL);
             if (!armdeck_update_path_valid(src)) {
                 fprintf(stderr, "无效的离线更新路径\n");
                 log_line("armdeck-update check rejected path");
@@ -320,14 +395,21 @@ int main(int argc, char **argv)
             return run_armdeck_update(sub, src, NULL);
         }
         if (strcmp(sub, "install") == 0 && argc == 4) {
-            if (!armdeck_update_path_valid(argv[3])) {
-                fprintf(stderr, "无效的离线更新路径\n");
-                log_line("armdeck-update install rejected path");
+            if (!armdeck_update_target_valid(argv[3])) {
+                fprintf(stderr, "无效的更新路径或 URL\n");
+                log_line("armdeck-update install rejected target");
                 return 2;
             }
             return run_armdeck_update(sub, argv[3], NULL);
         }
-        fprintf(stderr, "用法: taiji-update-helper armdeck <status|check auto|check 路径|install 路径|reboot>\n");
+        if (strcmp(sub, "install-online") == 0 &&
+            (argc == 3 || argc == 4 || argc == 5)) {
+            const char *mode = argc >= 4 && argv[3][0] ? argv[3] : NULL;
+            const char *version = argc >= 5 && argv[4][0] ? argv[4] : NULL;
+            return run_armdeck_update_online(mode, version, NULL);
+        }
+        fprintf(stderr,
+                "用法: taiji-update-helper armdeck <status|check auto|check online|check 路径|install 路径|install URL|install-online [模式 版本]|reboot>\n");
         return 2;
     }
     fprintf(stderr, "用法: taiji-update-helper <install 项目 版本 sha256|restart|armdeck ...>\n");

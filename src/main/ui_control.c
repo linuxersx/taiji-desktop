@@ -3,6 +3,7 @@
 #include "i18n.h"
 #include "theme.h"
 #include "ui_glass_backdrop.h"
+#include "ui_kit.h"
 #include "system_brightness.h"
 #include "gamepad_profile.h"
 #include "util.h"
@@ -1141,22 +1142,28 @@ static void control_gamepad_pane(App *app, lv_obj_t *panel, int x, int y,
             ui_set_focus_ring(row, true, PAL.accent);
             focus_row = row;
         }
-        int tx = 10;
+        int bd = row_h >= 52 ? 34 : (row_h >= 44 ? 28 : 24);
+        int bx = 10;
+        int by = (row_h - bd) / 2;
+        uik_pad_profile_badge(row, ui_scale_x(bx), ui_scale_y(by),
+                              ui_scale_x(bd), i,
+                              compact ? FONT_XS : FONT_SM);
+        int tx = bx + bd + 10;
+        int right = selected ? 34 : 14;
         if (selected) {
             ui_label(row, LV_SYMBOL_OK, FONT_XS, PAL.success,
-                     10, (row_h - 18) / 2, 18, 18);
-            tx = 32;
+                     w - 30, (row_h - 18) / 2, 18, 18);
         }
         bool show_d = show_desc;
         int ly = show_d ? 4 : (row_h - 20) / 2;
         lv_obj_t *lab = ui_label(row, gamepad_profile_label(i),
                                  compact ? FONT_XS : FONT_SM, PAL.text,
-                                 tx, ly, w - tx - 24, 20);
+                                 tx, ly, w - tx - right, 20);
         lv_label_set_long_mode(lab, LV_LABEL_LONG_DOT);
         if (show_d) {
             lv_obj_t *ds = ui_label(row, gamepad_profile_desc(i),
                                     FONT_XS, PAL.text, tx, 26,
-                                    w - tx - 24, 18);
+                                    w - tx - right, 18);
             lv_label_set_long_mode(ds, LV_LABEL_LONG_DOT);
         }
     }

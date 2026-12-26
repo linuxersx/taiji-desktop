@@ -70,6 +70,7 @@ typedef enum {
     UI_PAD_PS,
     UI_PAD_XBOX,
     UI_PAD_SWITCH,
+    UI_PAD_STEAM,
 } UiPadKind;
 
 UiPadKind ui_pad_kind(const char *controller_name);

@@ -120,7 +120,7 @@ static struct {
     bool valid;
     DlgSelKind sel_kind;
     char title[128];
-    char body[512];
+    char body[2048];
     char footer[128];
     char input[512];
     char progress[512];

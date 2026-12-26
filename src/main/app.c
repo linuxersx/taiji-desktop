@@ -5023,9 +5023,15 @@ const char *app_choice_option_label(App *app, int index)
             snprintf(b, 128, "%s", k_auto_off_labels[index]);
         break;
     case CHOICE_ARMDECK_UPDATES:
-        if (index >= 0 && index < app->armdeck_update_count &&
-            app->armdeck_updates[index].path[0])
-            return app->armdeck_updates[index].path;
+        if (index >= 0 && index < app->armdeck_update_count) {
+            const char *p = app->armdeck_updates[index].path;
+            if (!p[0]) p = app->armdeck_updates[index].url;
+            const char *base = strrchr(p, '/');
+            base = (base && base[1]) ? base + 1 : p;
+            size_t n = strcspn(base, "?#");
+            snprintf(b, 128, "%.*s", (int)n, base);
+            return b;
+        }
         break;
     default:
         break;
@@ -5307,6 +5313,60 @@ void app_close_modal(App *app)
     ui_fade_out_modal(app);
 }
 
+static void armdeck_size_text(long long bytes, char *out, size_t out_size)
+{
+    if (!out || out_size == 0) return;
+    if (bytes <= 0) {
+        snprintf(out, out_size, "%s", "-");
+    } else if (bytes >= 1073741824LL) {
+        snprintf(out, out_size, "%.1f GiB", (double)bytes / 1073741824.0);
+    } else if (bytes >= 1048576LL) {
+        snprintf(out, out_size, "%.1f MiB", (double)bytes / 1048576.0);
+    } else if (bytes >= 1024LL) {
+        snprintf(out, out_size, "%.1f KiB", (double)bytes / 1024.0);
+    } else {
+        snprintf(out, out_size, "%lld B", bytes);
+    }
+}
+
+static void armdeck_status_text(App *app, char *out, size_t out_size)
+{
+    if (!out || out_size == 0) return;
+    out[0] = '\0';
+    if (!app) return;
+    const char *state = app->armdeck_update_status_state;
+    const char *msg = app->armdeck_update_status_message;
+    const char *err = app->armdeck_update_status_error;
+    int prog = app->armdeck_update_status_progress;
+    if (state[0] && strcmp(state, "error") == 0) {
+        snprintf(out, out_size, "%s", err[0] ? err : (msg[0] ? msg : "更新失败"));
+        return;
+    }
+    if (msg[0]) {
+        if (prog > 0 && prog < 100)
+            snprintf(out, out_size, "%s %d%%", msg, prog);
+        else
+            snprintf(out, out_size, "%s", msg);
+        return;
+    }
+    if (strcmp(state, "downloading") == 0)
+        snprintf(out, out_size, "正在下载更新包 %d%%", prog);
+    else if (strcmp(state, "verifying") == 0)
+        snprintf(out, out_size, "正在校验更新包 %d%%", prog);
+    else if (strcmp(state, "staging") == 0)
+        snprintf(out, out_size, "正在写入更新 %d%%", prog);
+    else if (strcmp(state, "staged") == 0)
+        snprintf(out, out_size, "已暂存，等待重启");
+    else if (strcmp(state, "checking") == 0)
+        snprintf(out, out_size, "正在检查更新...");
+    else if (strcmp(state, "update_pending") == 0)
+        snprintf(out, out_size, "待恢复更新");
+    else if (strcmp(state, "idle") == 0)
+        snprintf(out, out_size, "空闲");
+    else if (state[0])
+        snprintf(out, out_size, "%s", state);
+}
+
 /* Shared action executor used by Settings third-level menus and modal choice
  * lists alike. */
 static void app_apply_choice_action(App *app, int purpose, int value)
@@ -5386,40 +5446,73 @@ static void app_apply_choice_action(App *app, int purpose, int value)
         if (value < 0 || value >= app->armdeck_update_count) return;
         ArmdeckUpdateCandidate *c = &app->armdeck_updates[value];
         if (!c->valid) {
-            char msg[320];
-            snprintf(msg, sizeof(msg), "离线更新包无效：%s",
+            char msg[512];
+            snprintf(msg, sizeof(msg), "%s：%s",
+                     c->online ? "在线更新不可用" : "离线更新包无效",
                      c->error[0] ? c->error : "未知错误");
             ui_toast(app, msg);
             return;
         }
+        const char *target = (c->online && c->url[0]) ? c->url : c->path;
+        if (!target[0]) {
+            ui_toast(app, c->online ? "在线更新地址为空" : "离线更新路径为空");
+            return;
+        }
         snprintf(app->armdeck_update_pending_path,
-                 sizeof(app->armdeck_update_pending_path), "%s", c->path);
+                 sizeof(app->armdeck_update_pending_path), "%s", target);
         snprintf(app->armdeck_update_pending_mode,
                  sizeof(app->armdeck_update_pending_mode), "%s", c->mode);
         snprintf(app->armdeck_update_pending_version,
                  sizeof(app->armdeck_update_pending_version), "%s",
                  c->version);
-        char body[800];
+        app->armdeck_update_pending_online = c->online;
+        char body[1800];
         const char *mode = c->mode[0] ? c->mode : "-";
         const char *ver = c->version[0] ? c->version : "-";
-        if (strcmp(mode, "armdecksys") == 0) {
+        char sz[32];
+        armdeck_size_text(c->size, sz, sizeof(sz));
+        const char *notes = c->notes[0] ? c->notes : "-";
+        if (c->online) {
+            if (strcmp(mode, "armdecksys") == 0) {
+                snprintf(body, sizeof(body),
+                         "在线更新\nURL：%s\n模式：%s\n版本：%s\n大小：%s\n说明：%s\n\n"
+                         "将下载、校验并暂存系统在线更新，重启后进入 Recovery 自动完成 A/B 写入与切槽。",
+                         target, mode, ver, sz, notes);
+            } else if (strcmp(mode, "esp") == 0) {
+                snprintf(body, sizeof(body),
+                         "在线更新\nURL：%s\n模式：%s\n版本：%s\n大小：%s\n说明：%s\n\n"
+                         "将下载、校验并更新 ESP 分区中的启动文件。",
+                         target, mode, ver, sz, notes);
+            } else if (strcmp(mode, "image") == 0) {
+                snprintf(body, sizeof(body),
+                         "在线更新\nURL：%s\n模式：%s\n版本：%s\n大小：%s\n说明：%s\n\n"
+                         "整卡更新当前暂未开放，安装将由后端返回错误。",
+                         target, mode, ver, sz, notes);
+            } else {
+                snprintf(body, sizeof(body),
+                         "在线更新\nURL：%s\n模式：%s\n版本：%s\n大小：%s\n说明：%s\n\n"
+                         "确认下载并安装此在线更新？",
+                         target, mode, ver, sz, notes);
+            }
+        } else if (strcmp(mode, "armdecksys") == 0) {
             snprintf(body, sizeof(body),
                      "路径：%s\n模式：%s\n版本：%s\n\n"
                      "将暂存系统离线更新，重启后进入 Recovery 自动完成 A/B 写入与切槽。",
-                     c->path, mode, ver);
+                     target, mode, ver);
         } else if (strcmp(mode, "esp") == 0) {
             snprintf(body, sizeof(body),
                      "路径：%s\n模式：%s\n版本：%s\n\n将更新 ESP 分区中的启动文件。",
-                     c->path, mode, ver);
+                     target, mode, ver);
         } else {
             snprintf(body, sizeof(body),
                      "路径：%s\n模式：%s\n版本：%s\n\n确认安装此离线更新？",
-                     c->path, mode, ver);
+                     target, mode, ver);
         }
-        char tbody[900];
+        char tbody[1900];
         const char *tb = tr(body);
         snprintf(tbody, sizeof(tbody), "%s", tb ? tb : body);
-        const char *title = tr("安装 ArmDeck 离线更新？");
+        const char *title = tr(c->online ? "安装 ArmDeck 在线更新？"
+                                         : "安装 ArmDeck 离线更新？");
         app_open_confirm(app, CONFIRM_ARMDECK_UPDATE_INSTALL, 0, title, tbody);
     }
 }
@@ -5531,19 +5624,9 @@ size_t app_armdeck_update_submenu_note(App *app, int index, char *out,
     out[0] = '\0';
     if (!app || index < 0 || index >= app->armdeck_update_count) return 0;
     const ArmdeckUpdateCandidate *c = &app->armdeck_updates[index];
-    char tmp[320];
-    if (!c->valid) {
-        snprintf(tmp, sizeof(tmp), "无效：%s",
-                 c->error[0] ? c->error : "未知错误");
-    } else {
-        snprintf(tmp, sizeof(tmp), "%s %s %s%s",
-                 c->mode[0] ? c->mode : "-",
-                 c->version[0] ? c->version : "-",
-                 c->disabled ? "已禁用" : "有效",
-                 c->requires_usb ? " 需要 USB" : "");
-    }
-    const char *t = tr(tmp);
-    snprintf(out, out_size, "%s", t ? t : tmp);
+    const char *state = (c->valid && !c->disabled) ? "有效" : "无效";
+    const char *t = tr(state);
+    snprintf(out, out_size, "%s", t ? t : state);
     return strlen(out);
 }
 
@@ -5551,7 +5634,7 @@ const char *app_settings_submenu_note(App *app, int index)
 {
     if (!app || app->settings_submenu < 0) return "";
     if (app->settings_submenu == CHOICE_ARMDECK_UPDATES) {
-        static char notes[ARMDECK_UPDATE_MAX_CANDIDATES][384];
+        static char notes[ARMDECK_UPDATE_MAX_CANDIDATES][1024];
         if (index < 0 || index >= ARMDECK_UPDATE_MAX_CANDIDATES) return "";
         notes[index][0] = '\0';
         app_armdeck_update_submenu_note(app, index, notes[index],
@@ -6114,7 +6197,7 @@ int app_settings_page_size(int cat)
     if (cat == 2) return display_row_count();
     if (cat == 3) return 7;
     if (cat == 4) return 9;
-    if (cat == 5) return app_armdeck_update_available() ? 11 : 9;
+    if (cat == 5) return app_armdeck_update_available() ? 12 : 9;
     if (cat == 7) return 6;
     if (cat == 8) return 10;
     if (cat == 9) return 16;
@@ -6133,7 +6216,7 @@ void app_settings_rows(App *app, int *count)
     else if (app->settings_cat == 3) *count = 7;
     else if (app->settings_cat == 4) *count = 9;
     else if (app->settings_cat == 5)
-        *count = app_armdeck_update_available() ? 11 : 9;
+        *count = app_armdeck_update_available() ? 12 : 9;
     else if (app->settings_cat == 7) *count = 6;
     else if (app->settings_cat == 8) *count = 10;
     else if (app->settings_cat == 9) *count = power_row_count(app);
@@ -6627,7 +6710,7 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 else if (app->armdeck_update_installing || app->update_installing)
                     snprintf(value, value_size, "正在安装...");
                 else if (app_armdeck_update_available())
-                    snprintf(value, value_size, "ArmDeck 离线更新");
+                    snprintf(value, value_size, "ArmDeck 系统更新");
                 else
                     snprintf(value, value_size, "检查全部组件");
                 *kind = 1;
@@ -6652,45 +6735,65 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 snprintf(value, value_size, "恢复默认设置并重走初始设置");
                 *kind = 1;
                 break;
-            case 9:
+            case 9: {
                 if (!app_armdeck_update_available()) return false;
-                snprintf(title, title_size, "ArmDeck 离线更新");
+                snprintf(title, title_size, "ArmDeck 系统更新");
                 if (app->armdeck_update_scanning)
                     snprintf(value, value_size, "正在扫描...");
-                else if (app->armdeck_update_installing)
-                    snprintf(value, value_size, "正在准备更新...");
-                else if (app->armdeck_update_count > 0)
-                    snprintf(value, value_size, "%d 个离线包",
+                else if (app->armdeck_update_installing) {
+                    char st[256];
+                    armdeck_status_text(app, st, sizeof(st));
+                    snprintf(value, value_size, "%s",
+                             st[0] ? st : "正在准备更新...");
+                } else if (app->armdeck_update_count > 0)
+                    snprintf(value, value_size, "%d 个更新包",
                              app->armdeck_update_count);
                 else if (app->armdeck_update_scan_rc != 0 &&
                          !app->armdeck_update_scan_ok &&
                          app->armdeck_update_error[0])
                     snprintf(value, value_size, "扫描失败");
                 else if (app->armdeck_update_status_state[0]) {
-                    if (strcmp(app->armdeck_update_status_state,
-                               "update_pending") == 0)
-                        snprintf(value, value_size, "待恢复更新");
-                    else if (strcmp(app->armdeck_update_status_state,
-                                    "idle") == 0)
-                        snprintf(value, value_size, "空闲");
-                    else
-                        snprintf(value, value_size, "%s",
-                                 app->armdeck_update_status_state);
+                    char st[256];
+                    armdeck_status_text(app, st, sizeof(st));
+                    snprintf(value, value_size, "%s", st);
                 } else
                     snprintf(value, value_size, "扫描默认目录");
                 *kind = 1;
                 break;
+            }
             case 10:
                 if (!app_armdeck_update_available()) return false;
                 snprintf(title, title_size, "指定离线包路径");
                 if (app->armdeck_update_scan_source[0] &&
-                    strcmp(app->armdeck_update_scan_source, "auto") != 0)
+                    strcmp(app->armdeck_update_scan_source, "auto") != 0 &&
+                    strcmp(app->armdeck_update_scan_source, "online") != 0)
                     snprintf(value, value_size, "%s",
                              app->armdeck_update_scan_source);
                 else
                     snprintf(value, value_size, "输入文件或目录");
                 *kind = 1;
                 break;
+            case 11: {
+                if (!app_armdeck_update_available()) return false;
+                snprintf(title, title_size, "ArmDeck 在线更新");
+                if (app->armdeck_update_scanning)
+                    snprintf(value, value_size, "正在检查在线更新...");
+                else if (app->armdeck_update_installing) {
+                    char st[256];
+                    armdeck_status_text(app, st, sizeof(st));
+                    snprintf(value, value_size, "%s",
+                             st[0] ? st : "正在准备更新...");
+                } else if (app->armdeck_update_status_state[0] &&
+                           strcmp(app->armdeck_update_status_state,
+                                  "idle") != 0) {
+                    char st[256];
+                    armdeck_status_text(app, st, sizeof(st));
+                    snprintf(value, value_size, "%s", st);
+                } else
+                    snprintf(value, value_size, "检查在线更新源");
+                *kind = 1;
+                break;
+            }
             default: return false;
         }
         return true;
@@ -7833,7 +7936,7 @@ void app_settings_activate(App *app, int row)
                                       : "正在检查更新...");
                 else if (app->armdeck_update_count > 0)
                     app_settings_open_submenu(app, CHOICE_ARMDECK_UPDATES,
-                                              "选择离线更新包", 0);
+                                              "选择更新包", 0);
                 else
                     app_armdeck_update_scan_start(app, "auto");
             }
@@ -7841,12 +7944,23 @@ void app_settings_activate(App *app, int row)
             if (app_armdeck_update_available()) {
                 const char *init =
                     (app->armdeck_update_scan_source[0] &&
-                     strcmp(app->armdeck_update_scan_source, "auto") != 0)
+                     strcmp(app->armdeck_update_scan_source, "auto") != 0 &&
+                     strcmp(app->armdeck_update_scan_source, "online") != 0)
                         ? app->armdeck_update_scan_source
                         : "";
                 app_open_text(app, TEXT_ARMDECK_UPDATE_PATH, 0,
                               "指定离线包路径", init,
                               "输入离线包文件或目录的绝对路径，例如 /home/armdeck/armdeckupd/。");
+            }
+        } else if (row == 11) {
+            if (app_armdeck_update_available()) {
+                if (app->armdeck_update_scanning ||
+                    app->armdeck_update_installing)
+                    ui_toast(app, app->armdeck_update_installing
+                                      ? "正在安装更新..."
+                                      : "正在检查更新...");
+                else
+                    app_armdeck_update_scan_start(app, "online");
             }
         } else if (row == 5) {
             app->settings_about = true;
@@ -9027,7 +9141,11 @@ static void run_confirm(App *app)
     }
     if (app->confirm_purpose == CONFIRM_ARMDECK_UPDATE_INSTALL) {
         app_close_modal(app);
-        app_armdeck_update_install_start(app, app->armdeck_update_pending_path);
+        app_armdeck_update_install_start(
+            app, app->armdeck_update_pending_path,
+            app->armdeck_update_pending_mode,
+            app->armdeck_update_pending_version,
+            app->armdeck_update_pending_online);
         return;
     }
     if (app->confirm_purpose == CONFIRM_ARMDECK_UPDATE_REBOOT) {
@@ -13011,6 +13129,12 @@ void app_free(App *app)
     if (app->desktop_scan_running) {
         pthread_join(app->desktop_scan_thread, NULL);
         app->desktop_scan_running = false;
+    }
+    if (app->armdeck_update_status_thread_created) {
+        app->armdeck_update_status_poll_stop = true;
+        pthread_join(app->armdeck_update_status_thread, NULL);
+        app->armdeck_update_status_thread_created = false;
+        app->armdeck_update_status_poll_running = false;
     }
     library_free(&app->scan_result);
     library_free(&app->library);

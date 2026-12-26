@@ -79,6 +79,11 @@ lv_obj_t *uik_badge(lv_obj_t *parent, int x, int y, int size, uint32_t color,
 lv_obj_t *uik_gradient_badge(lv_obj_t *parent, int x, int y, int size,
                              uint32_t c1, uint32_t c2, const char *symbol,
                              const lv_font_t *font);
+/* Round brand badge for controller presets: 0 auto, 1 Steam Deck,
+ * 2 Switch Pro, 3 Xbox 360, 4 DualSense.  Uses the shared vendor glyphs
+ * (assets/images/pad_*.png); auto uses a generic gamepad symbol. */
+lv_obj_t *uik_pad_profile_badge(lv_obj_t *parent, int x, int y, int size,
+                                int profile_id, const lv_font_t *symbol_font);
 lv_obj_t *uik_chevron(lv_obj_t *parent, int x, int y, const lv_font_t *font);
 
 lv_obj_t *uik_list(lv_obj_t *parent, int x, int y, int w, int h);

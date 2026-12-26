@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ui_kit.h"
+#include "util.h"
+
+#include <stdlib.h>
 
 UikTokens uik = {
     .bg = 0x0A0F18,
@@ -227,6 +230,61 @@ lv_obj_t *uik_gradient_badge(lv_obj_t *parent, int x, int y, int size,
     if (symbol && *symbol) {
         int lh = lv_font_get_line_height(font);
         lv_obj_t *l = uik_label(b, symbol, font, 0xFFFFFF, 0, 0, size, lh);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(l, LV_ALIGN_CENTER, 0, 0);
+    }
+    return b;
+}
+
+lv_obj_t *uik_pad_profile_badge(lv_obj_t *parent, int x, int y, int size,
+                                int profile_id, const lv_font_t *symbol_font)
+{
+    if (!parent || size <= 0) return NULL;
+    uint32_t top = 0xFF4E3A7A, bottom = 0xFF9B6BE6;
+    const char *glyph = NULL;
+    const char *symbol = LV_SYMBOL_GPS;
+    if (profile_id == 1) {
+        top = 0xFF102A43; bottom = 0xFF1B6FA8; glyph = "images/pad_steam.png";
+    } else if (profile_id == 2) {
+        top = 0xFFB30E16; bottom = 0xFFFF3C3C; glyph = "images/pad_switch.png";
+    } else if (profile_id == 3) {
+        top = 0xFF0B6B0B; bottom = 0xFF3FAE33; glyph = "images/pad_xbox.png";
+    } else if (profile_id == 4) {
+        top = 0xFF1D4C97; bottom = 0xFF2F7BD6; glyph = "images/pad_ps.png";
+    }
+    int r = size / 2;
+    lv_obj_t *b = uik_box(parent, x, y, size, size, r, top, 255);
+    lv_obj_set_style_bg_grad_color(b, lv_color_hex(bottom), 0);
+    lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(b, 110, 0);
+    lv_obj_set_style_shadow_width(b, size / 4, 0);
+    lv_obj_set_style_shadow_color(b, lv_color_hex(uik.shadow), 0);
+    lv_obj_set_style_shadow_opa(b, 90, 0);
+    if (glyph) {
+        char *path = asset_path(glyph);
+        char *src = path ? xasprintf("A:%s", path) : NULL;
+        free(path);
+        if (src) {
+            int isz = size * 64 / 100;
+            if (isz < 8) isz = 8;
+            lv_obj_t *img = lv_image_create(b);
+            lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_remove_style_all(img);
+            lv_image_set_src(img, src);
+            lv_obj_set_style_image_recolor(img, lv_color_hex(0xFFFFFF), 0);
+            lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
+            lv_image_set_scale(img, (uint32_t)(256u * (uint32_t)isz / 160u));
+            lv_obj_align(img, LV_ALIGN_CENTER, 0, 0);
+            free(src);
+            return b;
+        }
+    }
+    if (symbol_font) {
+        int lh = lv_font_get_line_height(symbol_font);
+        lv_obj_t *l = uik_label(b, symbol, symbol_font, 0xFFFFFF, 0, 0,
+                                size, lh);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_align(l, LV_ALIGN_CENTER, 0, 0);
     }
