@@ -162,6 +162,7 @@ typedef enum {
     TEXT_SSH_USER,      /* Network -> SSH service fields */
     TEXT_SSH_PORT,
     TEXT_SSH_PASSWORD,  /* stored via config, masked in UI */
+    TEXT_ARMDECK_UPDATE_PATH, /* manual offline update file/directory */
 } TextPurpose;
 
 typedef enum {
@@ -194,6 +195,7 @@ typedef enum {
     CHOICE_CORE,
     CHOICE_AVATAR,
     CHOICE_AUTO_SCREEN_OFF,
+    CHOICE_ARMDECK_UPDATES,
 } ChoicePurpose;
 
 typedef enum {
@@ -226,6 +228,9 @@ typedef enum {
     CONFIRM_RESET_TAIJI,
     CONFIRM_UPDATE_INSTALL,
     CONFIRM_UPDATE_RESTART,
+    CONFIRM_ARMDECK_UPDATE_INSTALL,
+    CONFIRM_ARMDECK_UPDATE_REBOOT,
+    CONFIRM_ARMDECK_UPDATE_INFO,
     CONFIRM_CLEAR_MEDIA,
     CONFIRM_PRUNE_LIBRARY,
     CONFIRM_LOGOUT,
@@ -384,6 +389,21 @@ typedef struct {
     char error[128];
 } UpdateComponent;
 
+#define ARMDECK_UPDATE_MAX_CANDIDATES 32
+#define ARMDECK_UPDATE_DEFAULT_DIR "/home/armdeck/armdeckupd"
+
+typedef struct {
+    char path[512];
+    char mode[32];
+    char version[80];
+    char layout[32];
+    char error[192];
+    bool valid;
+    bool disabled;
+    bool has_script;
+    bool requires_usb;
+} ArmdeckUpdateCandidate;
+
 typedef struct App {
     Backend backend;
     Config config;
@@ -510,6 +530,35 @@ typedef struct App {
     volatile bool update_install_done;
     bool update_install_ok;
     char update_install_msg[192];
+    /* ArmDeck offline update state (armdeck-update helper). */
+    ArmdeckUpdateCandidate armdeck_updates[ARMDECK_UPDATE_MAX_CANDIDATES];
+    int armdeck_update_count;
+    bool armdeck_update_scanning;
+    volatile bool armdeck_update_scan_done;
+    bool armdeck_update_scan_ok;
+    int armdeck_update_scan_rc;
+    char armdeck_update_scan_source[512];
+    char armdeck_update_error[192];
+    char armdeck_update_status_state[48];
+    char armdeck_update_status_mode[32];
+    char armdeck_update_status_version[80];
+    char armdeck_update_status_message[192];
+    bool armdeck_update_status_reboot_required;
+    bool armdeck_update_status_requires_recovery;
+    bool armdeck_update_installing;
+    volatile bool armdeck_update_install_done;
+    bool armdeck_update_install_ok;
+    int armdeck_update_install_code;
+    char armdeck_update_install_msg[256];
+    char armdeck_update_install_mode[32];
+    char armdeck_update_install_version[80];
+    char armdeck_update_install_slot[16];
+    char armdeck_update_install_path[512];
+    bool armdeck_update_install_reboot_required;
+    bool armdeck_update_install_requires_recovery;
+    char armdeck_update_pending_path[512];
+    char armdeck_update_pending_mode[32];
+    char armdeck_update_pending_version[80];
     bool dirty;
     /* Set for the app_rebuild() issued by app_goto_screen(): the rebuild is a
      * navigation, so a cached page view may be reused.  Any other rebuild is
@@ -803,6 +852,13 @@ void app_update_check_start(App *app);
 void app_update_install_start(App *app);
 void app_update_restart_session(App *app);
 void app_update_poll(App *app);
+bool app_armdeck_update_available(void);
+void app_armdeck_update_scan_start(App *app, const char *source);
+void app_armdeck_update_install_start(App *app, const char *path);
+void app_armdeck_update_reboot_start(App *app);
+void app_settings_open_submenu(App *app, int purpose, const char *title, int aux);
+size_t app_armdeck_update_submenu_note(App *app, int index, char *out,
+                                      size_t out_size);
 /* Open the built-in directory picker to add a ROM folder (or fall back to the
  * path text prompt if the picker binary is unavailable). */
 void app_open_rom_dir_picker(App *app);

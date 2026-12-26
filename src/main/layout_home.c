@@ -97,7 +97,9 @@ typedef struct {
     lv_obj_t *batt_fill;
     lv_obj_t *batt_bolt;
     lv_obj_t *wifi_img;
+    lv_obj_t *wifi_slash;
     lv_obj_t *bt_img;
+    lv_obj_t *bt_slash;
     int batt_fill_maxw;
     char last_clock[16];
     int last_batt;
@@ -205,6 +207,73 @@ static void sw_open_search(App *app)
     ui_build_modal(app);
 }
 
+enum {
+    LH_LINK_OFF = 0,
+    LH_LINK_IDLE = 1,
+    LH_LINK_ON = 2,
+};
+
+static int lh_wifi_link_state(const App *app)
+{
+    if (!app || !app->wifi.available || !app->wifi.enabled)
+        return LH_LINK_OFF;
+    bool connected = app->sys.wifi >= 0
+                         ? app->sys.wifi == 1
+                         : app->wifi.current_ssid[0] != '\0';
+    return connected ? LH_LINK_ON : LH_LINK_IDLE;
+}
+
+static int lh_bt_link_state(const App *app)
+{
+    if (!app || !app->bt.available || !app->bt.enabled)
+        return LH_LINK_OFF;
+    for (int i = 0; i < app->bt.count; i++)
+        if (app->bt.items[i].connected) return LH_LINK_ON;
+    return LH_LINK_IDLE;
+}
+
+static void lh_link_icon_look(lv_obj_t *img, uint32_t color, lv_opa_t opa)
+{
+    if (!img || !lv_obj_is_valid(img)) return;
+    lv_obj_set_style_image_recolor(img, lv_color_hex(color), 0);
+    lv_obj_set_style_image_opa(img, opa, 0);
+}
+
+static void lh_link_slash_show(lv_obj_t *slash, bool off)
+{
+    if (!slash || !lv_obj_is_valid(slash)) return;
+    if (off) lv_obj_remove_flag(slash, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(slash, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void sw_apply_link_icons(App *app)
+{
+    int ws = lh_wifi_link_state(app);
+    if (ws != S.last_wifi) {
+        S.last_wifi = ws;
+        HomeColors c;
+        lh_colors(&c);
+        uint32_t col = ws == LH_LINK_ON ? c.text : c.muted;
+        lv_opa_t opa = ws == LH_LINK_ON ? 230
+                                        : (ws == LH_LINK_IDLE ? 140 : 110);
+        lh_link_icon_look(S.wifi_img, col, opa);
+        lh_link_icon_look(S.wifi_slash, col, opa);
+        lh_link_slash_show(S.wifi_slash, ws == LH_LINK_OFF);
+    }
+    int bs = lh_bt_link_state(app);
+    if (bs != S.last_bt) {
+        S.last_bt = bs;
+        HomeColors c;
+        lh_colors(&c);
+        uint32_t col = bs == LH_LINK_ON ? 0xFF3B9CFF : c.muted;
+        lv_opa_t opa = bs == LH_LINK_ON ? 255
+                                        : (bs == LH_LINK_IDLE ? 140 : 110);
+        lh_link_icon_look(S.bt_img, col, opa);
+        lh_link_icon_look(S.bt_slash, col, opa);
+        lh_link_slash_show(S.bt_slash, bs == LH_LINK_OFF);
+    }
+}
+
 static void sw_update_status(App *app)
 {
     if (!app || !S.clock || !lv_obj_is_valid(S.clock)) return;
@@ -259,32 +328,7 @@ static void sw_update_status(App *app)
             }
         }
     }
-    int wifi = app->sys.wifi;
-    if (wifi != S.last_wifi) {
-        S.last_wifi = wifi;
-        if (S.wifi_img && lv_obj_is_valid(S.wifi_img)) {
-            HomeColors c;
-            lh_colors(&c);
-            lv_obj_set_style_image_recolor(S.wifi_img,
-                                           lv_color_hex(wifi == 1 ? c.text : c.muted), 0);
-            lv_obj_set_style_image_opa(S.wifi_img, wifi == 1 ? 200 : 110, 0);
-        }
-    }
-    bool bt_on = false;
-    for (int i = 0; i < app->bt.count; i++) {
-        if (app->bt.items[i].connected) { bt_on = true; break; }
-    }
-    int bt = bt_on ? 1 : 0;
-    if (bt != S.last_bt) {
-        S.last_bt = bt;
-        if (S.bt_img && lv_obj_is_valid(S.bt_img)) {
-            HomeColors c;
-            lh_colors(&c);
-            lv_obj_set_style_image_recolor(S.bt_img,
-                                           lv_color_hex(bt_on ? 0xFF3B9CFF : c.muted), 0);
-            lv_obj_set_style_image_opa(S.bt_img, bt_on ? 255 : 110, 0);
-        }
-    }
+    sw_apply_link_icons(app);
 }
 
 static void sw_card_clicked(lv_event_t *e)
@@ -654,7 +698,8 @@ static void sw_build(App *app, lv_obj_t *root_unused)
 
     memset(S.dock_objs, 0, sizeof(S.dock_objs));
     S.clock = S.batt_label = S.batt_icon = S.batt_fill = NULL;
-    S.batt_bolt = S.wifi_img = S.bt_img = NULL;
+    S.batt_bolt = S.wifi_img = S.wifi_slash = NULL;
+    S.bt_img = S.bt_slash = NULL;
     S.batt_fill_maxw = 0;
     S.last_clock[0] = '\0';
     S.last_batt = -999;
@@ -728,9 +773,15 @@ static void sw_build(App *app, lv_obj_t *root_unused)
     rx -= lh_px(8 * U) + bt_sz;
     S.bt_img = lh_icon(root, rx, sy + (stat_h - bt_sz) / 2, bt_sz,
                        ICON_BLUETOOTH, c.muted, 150);
+    S.bt_slash = lh_icon(root, rx, sy + (stat_h - bt_sz) / 2, bt_sz,
+                         ICON_SLASH, c.muted, 150);
+    if (S.bt_slash) lv_obj_add_flag(S.bt_slash, LV_OBJ_FLAG_HIDDEN);
     rx -= lh_px(6 * U) + wifi_sz;
     S.wifi_img = lh_icon(root, rx, sy + (stat_h - wifi_sz) / 2, wifi_sz,
                          ICON_WIFI, c.text, 230);
+    S.wifi_slash = lh_icon(root, rx, sy + (stat_h - wifi_sz) / 2, wifi_sz,
+                           ICON_SLASH, c.text, 230);
+    if (S.wifi_slash) lv_obj_add_flag(S.wifi_slash, LV_OBJ_FLAG_HIDDEN);
     rx -= lh_px(14 * U) + clk_w;
     S.clock = lh_label(root, clock_s, FONT_LG, c.text, 255, rx, sy, clk_w,
                        stat_h, LV_TEXT_ALIGN_RIGHT);
@@ -1212,7 +1263,8 @@ static void sw_destroy(App *app)
     (void)app;
     memset(S.dock_objs, 0, sizeof(S.dock_objs));
     S.clock = S.batt_label = S.batt_icon = S.batt_fill = NULL;
-    S.batt_bolt = S.wifi_img = S.bt_img = NULL;
+    S.batt_bolt = S.wifi_img = S.wifi_slash = NULL;
+    S.bt_img = S.bt_slash = NULL;
 }
 
 
@@ -1408,7 +1460,13 @@ typedef struct {
     lv_obj_t *batt_label;
     lv_obj_t *batt_icon;
     lv_obj_t *batt_fill;
+    lv_obj_t *wifi_icon;
+    lv_obj_t *wifi_slash;
+    lv_obj_t *bt_icon;
+    lv_obj_t *bt_slash;
     int batt_fill_maxw;
+    int last_wifi_state;
+    int last_bt_state;
     char last_clock[16];
     char last_date[16];
     int last_batt;
@@ -2287,6 +2345,34 @@ static void ii_open_search(App *app)
     ui_build_modal(app);
 }
 
+static void ii_apply_link_icons(App *app)
+{
+    int ws = lh_wifi_link_state(app);
+    if (ws != I.last_wifi_state) {
+        I.last_wifi_state = ws;
+        IiSkin k;
+        ii_skin(&k, app);
+        uint32_t col = ws == LH_LINK_ON ? k.text : k.muted;
+        lv_opa_t opa = ws == LH_LINK_ON ? 245
+                                        : (ws == LH_LINK_IDLE ? 145 : 110);
+        lh_link_icon_look(I.wifi_icon, col, opa);
+        lh_link_icon_look(I.wifi_slash, col, opa);
+        lh_link_slash_show(I.wifi_slash, ws == LH_LINK_OFF);
+    }
+    int bs = lh_bt_link_state(app);
+    if (bs != I.last_bt_state) {
+        I.last_bt_state = bs;
+        IiSkin k;
+        ii_skin(&k, app);
+        uint32_t col = bs == LH_LINK_ON ? k.accent : k.muted;
+        lv_opa_t opa = bs == LH_LINK_ON ? 255
+                                        : (bs == LH_LINK_IDLE ? 145 : 110);
+        lh_link_icon_look(I.bt_icon, col, opa);
+        lh_link_icon_look(I.bt_slash, col, opa);
+        lh_link_slash_show(I.bt_slash, bs == LH_LINK_OFF);
+    }
+}
+
 static void ii_update_status(App *app)
 {
     if (!app || !I.clock || !lv_obj_is_valid(I.clock)) return;
@@ -2343,6 +2429,7 @@ static void ii_update_status(App *app)
             lv_obj_set_style_bg_opa(I.batt_fill, bopa, 0);
         }
     }
+    ii_apply_link_icons(app);
 }
 
 static void ii_draw_backdrop(lv_obj_t *root, int W, int H, float U,
@@ -5809,6 +5896,8 @@ static void ii_build_home(App *app, lv_obj_t *root_unused)
     I.title_is_dock = false;
     I.title_w = I.title_h = I.title_pad = 0;
     I.clock = I.date_label = I.batt_label = I.batt_icon = I.batt_fill = NULL;
+    I.wifi_icon = I.wifi_slash = I.bt_icon = I.bt_slash = NULL;
+    I.last_wifi_state = I.last_bt_state = -999;
     I.batt_fill_maxw = 0;
     I.last_clock[0] = '\0';
     I.last_date[0] = '\0';
@@ -5892,6 +5981,10 @@ static void ii_build_home(App *app, lv_obj_t *root_unused)
     if (c_clock < 16) c_clock = 16;
     int c_bat = lh_px(44 * U);
     if (c_bat < 20) c_bat = 20;
+    int c_radio = lh_px(31 * U);
+    if (c_radio < 16) c_radio = 16;
+    int radio_gap = lh_px(5 * U);
+    if (radio_gap < 3) radio_gap = 3;
     int right_pad = lh_px(18 * U);
     int sep_w = ui_text_width("|", 1, FONT_MD, 0) + lh_px(18 * U);
     char lbtok[24], rbtok[24], r2tok[24];
@@ -5910,7 +6003,8 @@ static void ii_build_home(App *app, lv_obj_t *root_unused)
                lh_px(22 * U);
     if (r2_w < lh_px(34 * U)) r2_w = lh_px(34 * U);
     int right_w = right_pad * 2 + c_clock + lh_px(8 * U) + fclk + sep_w +
-                  fdate + lh_px(14 * U) + c_bat + lh_px(6 * U) + fpct;
+                  fdate + lh_px(10 * U) + c_radio + radio_gap + c_radio +
+                  lh_px(10 * U) + c_bat + lh_px(6 * U) + fpct;
     if (right_w > W / 3) right_w = W / 3;
     int right_x = avatar_x - gap - right_w;
     int left_x = pad;
@@ -5978,7 +6072,16 @@ static void ii_build_home(App *app, lv_obj_t *root_unused)
     cx += sepw + lh_px(16 * U);
     I.date_label = lh_label(root, date_s, FONT_MD, k.text, 225, cx, top_y,
                             fdate, top_h, LV_TEXT_ALIGN_LEFT);
-    cx += fdate + lh_px(14 * U);
+    cx += fdate + lh_px(10 * U);
+    int rcy = cy - c_radio / 2;
+    I.wifi_icon = lh_icon(root, cx, rcy, c_radio, ICON_WIFI, k.muted, 140);
+    I.wifi_slash = lh_icon(root, cx, rcy, c_radio, ICON_SLASH, k.muted, 140);
+    if (I.wifi_slash) lv_obj_add_flag(I.wifi_slash, LV_OBJ_FLAG_HIDDEN);
+    cx += c_radio + radio_gap;
+    I.bt_icon = lh_icon(root, cx, rcy, c_radio, ICON_BLUETOOTH, k.muted, 140);
+    I.bt_slash = lh_icon(root, cx, rcy, c_radio, ICON_SLASH, k.muted, 140);
+    if (I.bt_slash) lv_obj_add_flag(I.bt_slash, LV_OBJ_FLAG_HIDDEN);
+    cx += c_radio + lh_px(10 * U);
     int bsz = c_bat;
     int byy = cy - bsz / 2;
     lv_obj_t *bw = lh_box(root, cx, byy, bsz, bsz, 0, 0, LV_OPA_TRANSP);
@@ -7024,6 +7127,8 @@ static void ii_build_apps(App *app)
     I.title_w = I.title_h = I.title_pad = 0;
     I.title_is_dock = false;
     I.clock = I.date_label = I.batt_label = I.batt_icon = I.batt_fill = NULL;
+    I.wifi_icon = I.wifi_slash = I.bt_icon = I.bt_slash = NULL;
+    I.last_wifi_state = I.last_bt_state = -999;
     I.batt_fill_maxw = 0;
     I.last_clock[0] = '\0';
     I.last_date[0] = '\0';
@@ -7069,6 +7174,10 @@ static void ii_build_apps(App *app)
     if (c_clock < 16) c_clock = 16;
     int c_bat = lh_px(44 * U);
     if (c_bat < 20) c_bat = 20;
+    int c_radio = lh_px(31 * U);
+    if (c_radio < 16) c_radio = 16;
+    int radio_gap = lh_px(5 * U);
+    if (radio_gap < 3) radio_gap = 3;
     int right_pad = lh_px(18 * U);
     int sep_w = ui_text_width("|", 1, FONT_MD, 0) + lh_px(18 * U);
     char lbtok[24], rbtok[24], r2tok[24];
@@ -7087,7 +7196,8 @@ static void ii_build_apps(App *app)
                lh_px(22 * U);
     if (r2_w < lh_px(34 * U)) r2_w = lh_px(34 * U);
     int right_w = right_pad * 2 + c_clock + lh_px(8 * U) + fclk + sep_w +
-                  fdate + lh_px(14 * U) + c_bat + lh_px(6 * U) + fpct;
+                  fdate + lh_px(10 * U) + c_radio + radio_gap + c_radio +
+                  lh_px(10 * U) + c_bat + lh_px(6 * U) + fpct;
     if (right_w > W / 3) right_w = W / 3;
     int right_x = avatar_x - gap - right_w;
     int left_x = pad;
@@ -7163,7 +7273,16 @@ static void ii_build_apps(App *app)
     cx += sepw + lh_px(16 * U);
     I.date_label = lh_label(root, date_s, FONT_MD, k.text, 225, cx, top_y,
                             fdate, top_h, LV_TEXT_ALIGN_LEFT);
-    cx += fdate + lh_px(14 * U);
+    cx += fdate + lh_px(10 * U);
+    int rcy = cy - c_radio / 2;
+    I.wifi_icon = lh_icon(root, cx, rcy, c_radio, ICON_WIFI, k.muted, 140);
+    I.wifi_slash = lh_icon(root, cx, rcy, c_radio, ICON_SLASH, k.muted, 140);
+    if (I.wifi_slash) lv_obj_add_flag(I.wifi_slash, LV_OBJ_FLAG_HIDDEN);
+    cx += c_radio + radio_gap;
+    I.bt_icon = lh_icon(root, cx, rcy, c_radio, ICON_BLUETOOTH, k.muted, 140);
+    I.bt_slash = lh_icon(root, cx, rcy, c_radio, ICON_SLASH, k.muted, 140);
+    if (I.bt_slash) lv_obj_add_flag(I.bt_slash, LV_OBJ_FLAG_HIDDEN);
+    cx += c_radio + lh_px(10 * U);
     int bsz = c_bat;
     int byy = cy - bsz / 2;
     lv_obj_t *bw = lh_box(root, cx, byy, bsz, bsz, 0, 0, LV_OPA_TRANSP);
@@ -7799,6 +7918,8 @@ static void ii_build_gallery(App *app)
     I.title_w = I.title_h = I.title_pad = 0;
     I.title_is_dock = false;
     I.clock = I.date_label = I.batt_label = I.batt_icon = I.batt_fill = NULL;
+    I.wifi_icon = I.wifi_slash = I.bt_icon = I.bt_slash = NULL;
+    I.last_wifi_state = I.last_bt_state = -999;
     I.batt_fill_maxw = 0;
     I.last_clock[0] = '\0';
     I.last_date[0] = '\0';
@@ -7844,6 +7965,10 @@ static void ii_build_gallery(App *app)
     if (c_clock < 16) c_clock = 16;
     int c_bat = lh_px(44 * U);
     if (c_bat < 20) c_bat = 20;
+    int c_radio = lh_px(31 * U);
+    if (c_radio < 16) c_radio = 16;
+    int radio_gap = lh_px(5 * U);
+    if (radio_gap < 3) radio_gap = 3;
     int right_pad = lh_px(18 * U);
     int sep_w = ui_text_width("|", 1, FONT_MD, 0) + lh_px(18 * U);
     char r2tok[24];
@@ -7854,7 +7979,8 @@ static void ii_build_gallery(App *app)
                lh_px(22 * U);
     if (r2_w < lh_px(34 * U)) r2_w = lh_px(34 * U);
     int right_w = right_pad * 2 + c_clock + lh_px(8 * U) + fclk + sep_w +
-                  fdate + lh_px(14 * U) + c_bat + lh_px(6 * U) + fpct;
+                  fdate + lh_px(10 * U) + c_radio + radio_gap + c_radio +
+                  lh_px(10 * U) + c_bat + lh_px(6 * U) + fpct;
     if (right_w > W / 3) right_w = W / 3;
     int right_x = avatar_x - gap - right_w;
     int left_x = pad;
@@ -7921,7 +8047,16 @@ static void ii_build_gallery(App *app)
     cx += sepw + lh_px(16 * U);
     I.date_label = lh_label(root, date_s, FONT_MD, k.text, 225, cx, top_y,
                             fdate, top_h, LV_TEXT_ALIGN_LEFT);
-    cx += fdate + lh_px(14 * U);
+    cx += fdate + lh_px(10 * U);
+    int rcy = cy - c_radio / 2;
+    I.wifi_icon = lh_icon(root, cx, rcy, c_radio, ICON_WIFI, k.muted, 140);
+    I.wifi_slash = lh_icon(root, cx, rcy, c_radio, ICON_SLASH, k.muted, 140);
+    if (I.wifi_slash) lv_obj_add_flag(I.wifi_slash, LV_OBJ_FLAG_HIDDEN);
+    cx += c_radio + radio_gap;
+    I.bt_icon = lh_icon(root, cx, rcy, c_radio, ICON_BLUETOOTH, k.muted, 140);
+    I.bt_slash = lh_icon(root, cx, rcy, c_radio, ICON_SLASH, k.muted, 140);
+    if (I.bt_slash) lv_obj_add_flag(I.bt_slash, LV_OBJ_FLAG_HIDDEN);
+    cx += c_radio + lh_px(10 * U);
     int bsz = c_bat;
     int byy = cy - bsz / 2;
     lv_obj_t *bw = lh_box(root, cx, byy, bsz, bsz, 0, 0, LV_OPA_TRANSP);
@@ -8327,6 +8462,8 @@ static void ii_build(App *app, lv_obj_t *root_unused)
     I.title_h = 0;
     I.title_pad = 0;
     I.clock = I.date_label = I.batt_label = I.batt_icon = I.batt_fill = NULL;
+    I.wifi_icon = I.wifi_slash = I.bt_icon = I.bt_slash = NULL;
+    I.last_wifi_state = I.last_bt_state = -999;
     I.batt_fill_maxw = 0;
     I.last_clock[0] = '\0';
     I.last_date[0] = '\0';
@@ -8375,6 +8512,10 @@ static void ii_build(App *app, lv_obj_t *root_unused)
     if (c_clock < 16) c_clock = 16;
     int c_bat = lh_px(44 * U);
     if (c_bat < 20) c_bat = 20;
+    int c_radio = lh_px(31 * U);
+    if (c_radio < 16) c_radio = 16;
+    int radio_gap = lh_px(5 * U);
+    if (radio_gap < 3) radio_gap = 3;
     int right_pad = lh_px(18 * U);
     int sep_w = ui_text_width("|", 1, FONT_MD, 0) + lh_px(18 * U);
     /* Corner badges: L/R mark the platform pill's top corners, R2 marks
@@ -8395,7 +8536,8 @@ static void ii_build(App *app, lv_obj_t *root_unused)
                lh_px(22 * U);
     if (r2_w < lh_px(34 * U)) r2_w = lh_px(34 * U);
     int right_w = right_pad * 2 + c_clock + lh_px(8 * U) + fclk + sep_w +
-                  fdate + lh_px(14 * U) + c_bat + lh_px(6 * U) + fpct;
+                  fdate + lh_px(10 * U) + c_radio + radio_gap + c_radio +
+                  lh_px(10 * U) + c_bat + lh_px(6 * U) + fpct;
     if (right_w > W / 3) right_w = W / 3;
     int right_x = avatar_x - gap - right_w;
     int left_x = pad;
@@ -8482,7 +8624,16 @@ static void ii_build(App *app, lv_obj_t *root_unused)
     cx += sepw + lh_px(16 * U);
     I.date_label = lh_label(root, date_s, FONT_MD, k.text, 225, cx, top_y,
                             fdate, top_h, LV_TEXT_ALIGN_LEFT);
-    cx += fdate + lh_px(14 * U);
+    cx += fdate + lh_px(10 * U);
+    int rcy = cy - c_radio / 2;
+    I.wifi_icon = lh_icon(root, cx, rcy, c_radio, ICON_WIFI, k.muted, 140);
+    I.wifi_slash = lh_icon(root, cx, rcy, c_radio, ICON_SLASH, k.muted, 140);
+    if (I.wifi_slash) lv_obj_add_flag(I.wifi_slash, LV_OBJ_FLAG_HIDDEN);
+    cx += c_radio + radio_gap;
+    I.bt_icon = lh_icon(root, cx, rcy, c_radio, ICON_BLUETOOTH, k.muted, 140);
+    I.bt_slash = lh_icon(root, cx, rcy, c_radio, ICON_SLASH, k.muted, 140);
+    if (I.bt_slash) lv_obj_add_flag(I.bt_slash, LV_OBJ_FLAG_HIDDEN);
+    cx += c_radio + lh_px(10 * U);
     int bsz = c_bat;
     int byy = cy - bsz / 2;
     lv_obj_t *bw = lh_box(root, cx, byy, bsz, bsz, 0, 0, LV_OPA_TRANSP);
@@ -9246,6 +9397,8 @@ static void ii_destroy(App *app)
     I.tap_valid = false;
     memset(I.dock_objs, 0, sizeof(I.dock_objs));
     I.clock = I.date_label = I.batt_label = I.batt_icon = I.batt_fill = NULL;
+    I.wifi_icon = I.wifi_slash = I.bt_icon = I.bt_slash = NULL;
+    I.last_wifi_state = I.last_bt_state = -999;
     I.grid_clip = I.grid_layer = NULL;
     for (int si = 0; si < II_CACHE_SLOTS; si++)
         I.side_cache[si].layer = NULL;

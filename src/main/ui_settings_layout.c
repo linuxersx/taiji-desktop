@@ -361,16 +361,20 @@ void ui_settings_layout_build(App *app, int style)
                                     LV_EVENT_CLICKED, ctx);
                 lv_obj_add_event_cb(r, set_free_ctx, LV_EVENT_DELETE, ctx);
             }
+            bool armdeck_list = app->settings_submenu == CHOICE_ARMDECK_UPDATES;
+            int label_pct = armdeck_list ? 52 : 64;
             lv_obj_t *tl = lh_label(r, app_settings_submenu_option_label(app, i), FONT_LG,
                                     k.text, 255, lh_px(18 * U), 0,
-                                    row_w * 64 / 100, row_hh,
+                                    row_w * label_pct / 100, row_hh,
                                     LV_TEXT_ALIGN_LEFT);
             lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
             const char *note = app_settings_submenu_note(app, i);
             if (note && *note) {
-                lv_obj_t *nl = lh_label(r, note, FONT_MD, k.accent, 235,
-                                        row_w * 64 / 100, 0,
-                                        row_w - row_w * 64 / 100 - lh_px(18 * U),
+                lv_obj_t *nl = lh_label(r, note,
+                                        armdeck_list ? FONT_SM : FONT_MD,
+                                        k.accent, 235,
+                                        row_w * label_pct / 100, 0,
+                                        row_w - row_w * label_pct / 100 - lh_px(18 * U),
                                         row_hh, LV_TEXT_ALIGN_RIGHT);
                 lv_label_set_long_mode(nl, LV_LABEL_LONG_DOT);
             }

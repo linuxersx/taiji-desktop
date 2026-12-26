@@ -11,6 +11,7 @@
 #include "external_osk.h"
 #include "gamepad_profile.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -169,14 +170,58 @@ static float list_dlg_scale(int sheet_w)
 
 /* Height of a list / grid / input dialog in physical pixels, matching the
  * rows produced by dialog_overlay.c.  Returns -1 for dialogs with custom
- * layouts (confirm, detail/media cards) that should keep their design size. */
-static int utf8_codepoints(const char *s)
+ * layouts (detail/media cards) that should keep their design size. */
+/* Estimate wrapped lines for a confirm body using the same font sizes and
+ * margins as dialog_overlay.c.  Explicit newlines must count as line breaks;
+ * the old character-count formula ignored them and clipped multi-line bodies
+ * (e.g. the offline update / Recovery confirmation). */
+static int confirm_body_lines(const char *body, int text_w, int glyph_w)
 {
-    int n = 0;
-    if (!s) return 0;
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++)
-        if ((*p & 0xC0) != 0x80) n++;
-    return n;
+    if (!body || !*body) return 1;
+    if (glyph_w < 1) glyph_w = 1;
+    if (text_w < glyph_w) text_w = glyph_w;
+    int lines = 0;
+    const char *p = body;
+    for (;;) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        int para_lines = 1;
+        int width = 0;
+        for (size_t i = 0; i < len;) {
+            unsigned char c = (unsigned char)p[i];
+            int cp_len = 1;
+            uint32_t cp = c;
+            if ((c & 0xE0) == 0xC0 && i + 1 < len) {
+                cp_len = 2;
+                cp = ((uint32_t)(c & 0x1F) << 6) |
+                     ((uint32_t)(p[i + 1] & 0x3F));
+            } else if ((c & 0xF0) == 0xE0 && i + 2 < len) {
+                cp_len = 3;
+                cp = ((uint32_t)(c & 0x0F) << 12) |
+                     (((uint32_t)(p[i + 1] & 0x3F)) << 6) |
+                     ((uint32_t)(p[i + 2] & 0x3F));
+            } else if ((c & 0xF8) == 0xF0 && i + 3 < len) {
+                cp_len = 4;
+                cp = ((uint32_t)(c & 0x07) << 18) |
+                     (((uint32_t)(p[i + 1] & 0x3F)) << 12) |
+                     (((uint32_t)(p[i + 2] & 0x3F)) << 6) |
+                     ((uint32_t)(p[i + 3] & 0x3F));
+            }
+            /* CJK / full-width glyphs occupy a full em; ASCII averages ~0.6em. */
+            int w = cp >= 0x2E80 ? glyph_w : (cp == ' ' ? glyph_w * 3 / 10
+                                                        : glyph_w * 6 / 10);
+            if (width > 0 && width + w > text_w) {
+                para_lines++;
+                width = 0;
+            }
+            width += w;
+            i += (size_t)cp_len;
+        }
+        lines += para_lines;
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return lines < 1 ? 1 : lines;
 }
 
 static int list_dlg_content_height(int sheet_w, bool actions)
@@ -191,15 +236,14 @@ static int list_dlg_content_height(int sheet_w, bool actions)
         int sc18 = list_dlg_sc(s, 18);
         int sc10 = list_dlg_sc(s, 10);
         int sc26 = list_dlg_sc(s, 26);
+        int sc32 = list_dlg_sc(s, 32);
         int title_h = list_dlg_sc(s, 52);
         int sub_h = list_dlg_sc(s, 30);
         int btn_h = list_dlg_sc(s, 76);
         if (btn_h < 44) btn_h = 44;
-        int chars = utf8_codepoints(g_list_dlg.body);
-        int cpl = (sheet_w - list_dlg_sc(s, 64)) / (sub_h > 0 ? sub_h : 1);
-        if (cpl < 8) cpl = 8;
-        int lines = chars > 0 ? (chars + cpl - 1) / cpl : 1;
-        int body_h = lines * sub_h;
+        int text_w = sheet_w - sc32 * 2;
+        int lines = confirm_body_lines(g_list_dlg.body, text_w, sub_h);
+        int body_h = lines * sub_h + sc10;
         int body_min = sub_h * 2 + 4;
         if (body_h < body_min) body_h = body_min;
         return sc22 + title_h + sc18 + sc10 + body_h + btn_h + sc26;
@@ -270,9 +314,18 @@ static void list_dlg_send(App *app)
     if (h > maxh) h = maxh;
     {
         int fit_h = list_dlg_content_height(w, compact_form);
-        if (fit_h > 0 && fit_h < h) {
+        if (fit_h > 0) {
             if (fit_h < 120) fit_h = 120;
-            h = fit_h;
+            if (g_list_dlg.sel_kind == DLG_SEL_CONFIRM) {
+                /* Confirm sheets must fit their wrapped body; grow taller for
+                 * multi-line bodies instead of clipping the text under the
+                 * buttons, and shrink short prompts to their content. */
+                if (fit_h < min_h) fit_h = min_h;
+                if (fit_h > maxh) fit_h = maxh;
+                h = fit_h;
+            } else if (fit_h < h) {
+                h = fit_h;
+            }
         }
     }
     /* Input dialogs sit above the on-screen keyboard instead of under it. */
@@ -973,7 +1026,7 @@ void ui_build_modal_confirm(App *app)
                    "{A} 确认 / {B} 取消");
     ui_label_center(panel, confirm_hint, FONT_XS, PAL.text3, 0, 254, 600, 20);
     const char *cl[2] = {"确认", "取消"};
-    dialog_publish_list(app, app->modal_title, DLG_SEL_CONFIRM, 0.44f, 0.29f,
+    dialog_publish_list(app, app->modal_title, DLG_SEL_CONFIRM, 0.50f, 0.34f,
                         cl, NULL, 2, app->modal_body,
                         "A 确认 / B 取消", NULL, NULL, false);
 }
