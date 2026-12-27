@@ -2055,7 +2055,7 @@ static void power_clicked(lv_event_t *e)
     if (!ctx) return;
     ctx->app->power_focus = ctx->index;
     ui_update_power_focus(ctx->app);
-    app_power_action(ctx->app, ctx->index);
+    app_power_menu_activate(ctx->app, ctx->index);
 }
 
 /* The power menu is drawn by the taiji-dialog layer (compositor glass), so
@@ -2064,10 +2064,16 @@ static void power_publish(App *app)
 {
     if (!app) return;
     static const char *labels[4] = {"休眠", "重启", "关机", "登出"};
+    const char *sub_labels[3] = {
+        "直接重启", "重启到安卓",
+        app_reboot_platform_is_qcom() ? "重启到ABL" : "重启到LK"
+    };
+    int n = app->power_submenu ? 3 : 4;
+    const char *const *items = app->power_submenu ? sub_labels : labels;
     float base = ui_get_base_scale();
     if (base < 0.1f) base = 1.0f;
     /* Full-screen sheet: the compositor blurs the whole scene behind it and
-     * the overlay draws only the four buttons, centred. */
+     * the overlay draws only the buttons, centred. */
     int w = app->backend.width > 0 ? app->backend.width : app->layout.w;
     int h = app->backend.height > 0 ? app->backend.height : app->layout.h;
     (void)base;
@@ -2082,9 +2088,9 @@ static void power_publish(App *app)
         used += (size_t)snprintf(msg + used, sizeof(msg) - used,
                                  "\x1f@flat\x1e%d,%d,1",
                                  lui->dialog_alpha, lui->dialog_row_alpha);
-    for (int i = 0; i < 4 && used < sizeof(msg) - 32; i++)
+    for (int i = 0; i < n && used < sizeof(msg) - 32; i++)
         used += (size_t)snprintf(msg + used, sizeof(msg) - used,
-                                 "\x1f%s\x1e", labels[i]);
+                                 "\x1f%s\x1e", items[i]);
     dialog_overlay_send(msg);
 }
 
@@ -2109,19 +2115,27 @@ void ui_update_power_focus(App *app)
 
 void ui_build_modal_power(App *app)
 {
-    lv_obj_t *panel = modal_panel(app, 460, 396);
+    const char *labels[4] = {"休眠", "重启", "关机", "登出"};
+    const char *icons[4] = {
+        LV_SYMBOL_PAUSE, LV_SYMBOL_REFRESH, LV_SYMBOL_POWER, LV_SYMBOL_LEFT
+    };
+    if (app->power_submenu) {
+        labels[0] = "直接重启"; icons[0] = LV_SYMBOL_REFRESH;
+        labels[1] = "重启到安卓"; icons[1] = LV_SYMBOL_GPS;
+        labels[2] = app_reboot_platform_is_qcom() ? "重启到ABL" : "重启到LK";
+        icons[2] = LV_SYMBOL_POWER;
+    }
+    int n = app->power_submenu ? 3 : 4;
+    int panel_h = n == 3 ? 330 : 396;
+    lv_obj_t *panel = modal_panel(app, 460, panel_h);
     ui_label(panel, "电源菜单", FONT_XL, PAL.text, 30, 22, 400, 36);
     ui_label(panel, "长按电源键打开", FONT_XS, PAL.text2, 30, 60, 400, 20);
     lv_obj_t *line = ui_rect(panel, 30, 90, 400, 1, 0, PAL.border);
     lv_obj_set_style_bg_opa(line, 150, 0);
 
-    static const char *labels[4] = {"休眠", "重启", "关机", "登出"};
-    static const char *icons[4] = {
-        LV_SYMBOL_PAUSE, LV_SYMBOL_REFRESH, LV_SYMBOL_POWER, LV_SYMBOL_LEFT
-    };
     app->ui.power_button_count = 0;
     int bw = 380, bh = 54, gap = 12, x = 40, y = 108;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < n; i++) {
         lv_obj_t *btn = ui_rect(panel, x, y, bw, bh, 16, PAL.card);
         lv_obj_set_style_bg_opa(btn, 100, 0);
         lv_obj_set_style_border_width(btn, 2, 0);
@@ -2146,7 +2160,7 @@ void ui_build_modal_power(App *app)
     ui_button_hint(app, power_hint, sizeof(power_hint),
                    "{A} 确认 / {B} 关闭");
     ui_label_center(panel, power_hint, FONT_XS, PAL.text3,
-                    0, 372, 460, 20);
+                    0, n == 3 ? 306 : 372, 460, 20);
     ui_update_power_focus(app);
 }
 

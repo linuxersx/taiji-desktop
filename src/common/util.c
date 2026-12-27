@@ -348,6 +348,16 @@ bool hwctl_amdgpu(const char *value)
     return hwctl_run(args, 2);
 }
 
+bool hwctl_reboot_target(const char *target)
+{
+    if (!target) return false;
+    if (strcmp(target, "plain") != 0 && strcmp(target, "android") != 0 &&
+        strcmp(target, "lk") != 0 && strcmp(target, "abl") != 0)
+        return false;
+    const char *args[] = {"reboot-target", target};
+    return hwctl_run(args, 2);
+}
+
 
 static bool hwctl_ssh_run(const char *mode, const char *user, const char *port,
                           const char *stdin_line, char *err, size_t errcap,

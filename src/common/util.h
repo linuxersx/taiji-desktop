@@ -50,6 +50,8 @@ bool hwctl_amdgpu(const char *value);
 bool hwctl_ssh_service(const char *user, const char *password, int port,
                        char *err, size_t errcap);
 bool hwctl_ssh_stop(char *err, size_t errcap);
+/* ArmDeck platform reboot targets (android / lk / abl) via armdeck-reboot-target. */
+bool hwctl_reboot_target(const char *target);
 
 /* 用桌面默认程序打开文件（xdg-open / gio open）。 */
 bool fs_open_default(const char *path);

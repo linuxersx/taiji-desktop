@@ -540,6 +540,32 @@ static int cmd_ssh_stop(int argc, char **argv)
     return 0;
 }
 
+static int cmd_reboot_target(int argc, char **argv)
+{
+    if (argc != 3) {
+        fprintf(stderr, "参数错误\n");
+        return 2;
+    }
+    const char *target = argv[2];
+    if (strcmp(target, "plain") != 0 && strcmp(target, "android") != 0 &&
+        strcmp(target, "lk") != 0 && strcmp(target, "abl") != 0) {
+        fprintf(stderr, "无效的重启目标\n");
+        return 2;
+    }
+    const char *helper = "/usr/local/bin/armdeck-reboot-target";
+    if (access(helper, X_OK) != 0) helper = "/bin/armdeck-reboot-target";
+    if (access(helper, X_OK) != 0) {
+        fprintf(stderr, "未找到 armdeck-reboot-target\n");
+        return 1;
+    }
+    char *args[] = {(char *)helper, (char *)target, NULL};
+    if (run_wait(args) != 0) {
+        fprintf(stderr, "执行 armdeck-reboot-target 失败\n");
+        return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -558,6 +584,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "amdgpu")) return cmd_amdgpu(argc, argv);
     if (!strcmp(argv[1], "ssh-service")) return cmd_ssh_service(argc, argv);
     if (!strcmp(argv[1], "ssh-stop")) return cmd_ssh_stop(argc, argv);
+    if (!strcmp(argv[1], "reboot-target")) return cmd_reboot_target(argc, argv);
     fprintf(stderr, "taiji-hwctl: unknown operation\n");
     return 2;
 }

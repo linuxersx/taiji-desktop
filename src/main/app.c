@@ -2224,6 +2224,33 @@ static void spawn_power_action(const char *action)
     free(path);
 }
 
+static bool app_reboot_target_available(void)
+{
+    return access("/usr/local/bin/armdeck-reboot-target", X_OK) == 0 ||
+           access("/bin/armdeck-reboot-target", X_OK) == 0;
+}
+
+bool app_reboot_platform_is_qcom(void)
+{
+    static const char *const paths[] = {
+        "/proc/device-tree/compatible",
+        "/sys/firmware/devicetree/base/compatible",
+    };
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        FILE *f = fopen(paths[i], "rb");
+        if (!f) continue;
+        char buf[2048];
+        size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        if (n == 0) continue;
+        for (size_t j = 0; j < n; j++)
+            if (buf[j] == '\0') buf[j] = ' ';
+        buf[n] = '\0';
+        return strstr(buf, "qcom,") != NULL;
+    }
+    return false;
+}
+
 void app_open_power_menu(App *app)
 {
     /* Long-press power keeps the system dialog: sleep / reboot / power off /
@@ -2235,16 +2262,47 @@ void app_open_power_menu(App *app)
     }
     if (app->modal != MODAL_NONE) app_close_modal(app);
     app->power_focus = 0;
+    app->power_submenu = 0;
     app->modal = MODAL_POWER;
     ui_build_modal(app);
+}
+
+void app_power_menu_activate(App *app, int index)
+{
+    if (!app) return;
+    if (app->power_submenu == 0) {
+        if (index < 0 || index > 3) return;
+        if (index == 1 && app_reboot_target_available()) {
+            app->power_submenu = 1;
+            app->power_focus = 0;
+            ui_build_modal(app);
+            return;
+        }
+        app_power_action(app, index);
+        return;
+    }
+    if (index < 0 || index > 2) return;
+    if (index == 0) app_power_action(app, 1);          /* direct reboot */
+    else if (index == 1) app_power_action(app, 4);     /* reboot to Android */
+    else app_power_action(app, 5);                     /* LK on MTK / ABL on QCOM */
 }
 
 void app_power_action(App *app, int action)
 {
     static const char *names[4] = {"sleep", "reboot", "poweroff", "logout"};
-    if (action < 0 || action >= 4) return;
-    app_close_modal(app);
-    spawn_power_action(names[action]);
+    if (action >= 0 && action < 4) {
+        app_close_modal(app);
+        spawn_power_action(names[action]);
+        return;
+    }
+    if (action == 4 || action == 5) {
+        const char *target = action == 4 ? "android"
+                            : (app_reboot_platform_is_qcom() ? "abl" : "lk");
+        app_close_modal(app);
+        if (!hwctl_reboot_target(target))
+            ui_toast(app, "无法执行重启操作");
+        return;
+    }
 }
 
 /* ── Auto screen-off ────────────────────────────────────────────────────── */
@@ -9990,16 +10048,23 @@ static void modal_input(App *app, InputAction action, const char *text)
         return;
     }
     if (app->modal == MODAL_POWER) {
+        int last = app->power_submenu ? 2 : 3;
         if (action == IN_UP) {
             if (app->power_focus > 0) app->power_focus--;
             ui_update_power_focus(app);
         } else if (action == IN_DOWN) {
-            if (app->power_focus < 3) app->power_focus++;
+            if (app->power_focus < last) app->power_focus++;
             ui_update_power_focus(app);
         } else if (action == IN_CONFIRM || action == IN_A) {
-            app_power_action(app, app->power_focus);
+            app_power_menu_activate(app, app->power_focus);
         } else if (action == IN_CANCEL || action == IN_B || action == IN_START) {
-            app_close_modal(app);
+            if (app->power_submenu) {
+                app->power_submenu = 0;
+                app->power_focus = 1;
+                ui_build_modal(app);
+            } else {
+                app_close_modal(app);
+            }
         }
         return;
     }
@@ -10349,7 +10414,7 @@ static void dialog_cmd_dispatch(App *app, char *cmd)
         break;
     }
     case MODAL_POWER:
-        if (row > 3) return;
+        if (row > (app->power_submenu ? 2 : 3)) return;
         app->power_focus = row;
         ui_update_power_focus(app);
         break;

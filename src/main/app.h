@@ -455,6 +455,7 @@ typedef struct App {
     uint32_t theme_auto_check;
     int power_module;
     int power_focus;
+    int power_submenu;      /* 0 = main power menu, 1 = reboot targets */
     FanState fan;
     bool power_adv_open;
     int power_row;
@@ -883,7 +884,9 @@ void app_open_media_dir_picker(App *app);
 void app_open_wallpaper_picker(App *app, bool lock_screen);
 void app_open_control_center_view(App *app, int view);
 void app_open_power_menu(App *app);
+void app_power_menu_activate(App *app, int index);
 void app_power_action(App *app, int action);
+bool app_reboot_platform_is_qcom(void);
 void app_open_overview(App *app);
 void app_close_overview(App *app);
 void app_activate_task(App *app, int index);
