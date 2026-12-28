@@ -40,8 +40,11 @@
 ./scripts/build-arch-bin-package.sh
 ```
 
-版本号由 `CMakeLists.txt` 的 `1.0.0` 与 `BUILD_NUMBER`（三位补零）组成，
-例如 `1.0.0-001`。`./scripts/bump-build-number.sh` 递增该编号。
+版本号遵循语义化版本（`MAJOR.MINOR.PATCH`），由 `CMakeLists.txt` 的
+`project(... VERSION x.y.z)` 统一定义，并同步到 `PKGBUILD` / `.SRCINFO`。
+使用 `./scripts/bump-version.sh patch|minor|major` 递增（默认 `patch`）：
+修复递增 PATCH（`1.0.1` → `1.0.2`），新功能递增 MINOR，不兼容变更递增
+MAJOR；每个新版本都会重置 `pkgrel=1`，之后重新生成 payload 并更新 sha256。
 
 ## 许可
 

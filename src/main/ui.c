@@ -26,14 +26,33 @@ bool ui_embedded_compact(void) { return g_embed_compact; }
 static void ui_modal_page_reset(void);
 static void ui_modal_page_show(void);
 
-static bool ui_layout_iisu_active(void)
+static bool ui_layout_engine_active(const char *engine)
 {
     const ThemeStyle *st = theme_style();
     if (!st) return false;
-    const char *e = st->layout_ui.home_engine;
-    if (e && *e) return strcmp(e, "iisu") == 0;
     const char *id = st->layout;
-    return !id || !*id || strcmp(id, "iisu_home") == 0;
+    /* Legacy Game Desktop presets also default home_engine to "switch" in
+     * their INI/style defaults.  Only the dedicated switch_home / iisu_home
+     * layouts own the Switch/iiSU pages; game_desktop keeps the classic
+     * Game Desktop home and app library screens. */
+    if (id && strcmp(id, "game_desktop") == 0) return false;
+    if (id && strcmp(id, "switch_home") == 0)
+        return strcmp(engine, "switch") == 0;
+    if (id && strcmp(id, "iisu_home") == 0)
+        return strcmp(engine, "iisu") == 0;
+    const char *e = st->layout_ui.home_engine;
+    if (e && *e) return strcmp(e, engine) == 0;
+    return (!id || !*id) && strcmp(engine, "iisu") == 0;
+}
+
+static bool ui_layout_iisu_active(void)
+{
+    return ui_layout_engine_active("iisu");
+}
+
+static bool ui_layout_switch_active(void)
+{
+    return ui_layout_engine_active("switch");
 }
 #include "ui_glass_art.h"
 #include "ui_glass_components.h"
@@ -1875,6 +1894,9 @@ static void ui_root_gesture(lv_event_t *e)
     lv_dir_t dir = indev ? lv_indev_get_gesture_dir(indev) : LV_DIR_NONE;
     if (dir != LV_DIR_LEFT && dir != LV_DIR_RIGHT) return;
     if (indev) lv_indev_wait_release(indev);
+    /* Switch app pages handle their own touch swipes (including vertical
+     * swipes in the full-screen app wall). */
+    if (app->screen == SCREEN_APPS && ui_layout_switch_active()) return;
 
     switch (app->screen) {
         case SCREEN_HOME:
@@ -2245,7 +2267,8 @@ static void page_cache_restore(App *app, PageCache *p)
     if (app->screen == SCREEN_HOME ||
         ((app->screen == SCREEN_GAMES || app->screen == SCREEN_APPS ||
           app->screen == SCREEN_FAVORITES ||
-          app->screen == SCREEN_GALLERY) && ui_layout_iisu_active())) {
+          app->screen == SCREEN_GALLERY) && ui_layout_iisu_active()) ||
+        (app->screen == SCREEN_APPS && ui_layout_switch_active())) {
         const LayoutPlugin *plugin = layout_find(theme_style()->layout);
         if (plugin && plugin->resume) plugin->resume(app);
     } else {
@@ -2267,7 +2290,8 @@ void ui_resume_current_page(App *app)
     if (app->screen == SCREEN_HOME ||
         ((app->screen == SCREEN_GAMES || app->screen == SCREEN_APPS ||
           app->screen == SCREEN_FAVORITES ||
-          app->screen == SCREEN_GALLERY) && ui_layout_iisu_active())) {
+          app->screen == SCREEN_GALLERY) && ui_layout_iisu_active()) ||
+        (app->screen == SCREEN_APPS && ui_layout_switch_active())) {
         const LayoutPlugin *plugin = layout_find(theme_style()->layout);
         if (plugin && plugin->resume) plugin->resume(app);
     }
@@ -2623,7 +2647,8 @@ void ui_build(App *app)
         }
         case SCREEN_APPS: {
             const LayoutPlugin *plugin = layout_find(theme_style()->layout);
-            if (ui_layout_iisu_active() && plugin && plugin->build) {
+            if ((ui_layout_iisu_active() || ui_layout_switch_active()) &&
+                plugin && plugin->build) {
                 plugin->build(app, app->ui.root);
                 break;
             }
@@ -2732,7 +2757,7 @@ void ui_update(App *app)
             ui_update_games(app);
             break;
         case SCREEN_APPS:
-            if (ui_layout_iisu_active()) {
+            if (ui_layout_iisu_active() || ui_layout_switch_active()) {
                 const LayoutPlugin *plugin = layout_find(theme_style()->layout);
                 if (plugin && plugin->update) plugin->update(app);
                 break;
@@ -3353,12 +3378,18 @@ void ui_tick(App *app)
             ui_glass_status_tick(app);
         }
     }
+    if (app->pending_input_action) {
+        int action = app->pending_input_action;
+        app->pending_input_action = 0;
+        app_input(app, (InputAction)action, NULL);
+    }
     if (app && app->screen == g_last_built_screen &&
         (app->screen == SCREEN_HOME ||
          ((app->screen == SCREEN_GAMES || app->screen == SCREEN_APPS ||
            app->screen == SCREEN_FAVORITES ||
            app->screen == SCREEN_GALLERY) &&
-          ui_layout_iisu_active()))) {
+          ui_layout_iisu_active()) ||
+         (app->screen == SCREEN_APPS && ui_layout_switch_active()))) {
         const LayoutPlugin *plugin = layout_find(theme_style()->layout);
         if (plugin && plugin->update) plugin->update(app);
     }
@@ -3432,11 +3463,6 @@ void ui_tick(App *app)
         } else {
             backend_set_focus_rect(&app->backend, 0, 0, 0, 0, 0, false);
         }
-    }
-    if (app->pending_input_action) {
-        int action = app->pending_input_action;
-        app->pending_input_action = 0;
-        app_input(app, (InputAction)action, NULL);
     }
     if (app->pending_overview_focus >= 0) {
         int focus = app->pending_overview_focus;

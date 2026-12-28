@@ -7,7 +7,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 VERSION=$(sed -n 's/^project(taiji_desktop VERSION \([0-9][0-9.]*\).*/\1/p' \
   "$ROOT/CMakeLists.txt")
-[ -n "$VERSION" ] || VERSION=1.0.0
+[ -n "$VERSION" ] || VERSION=1.0.1
 NAME="${TAIJI_PAYLOAD_NAME:-taiji-payload-env}"
 IMAGE="${TAIJI_DOCKER_IMAGE:-taiji-build-env:bookworm}"
 OUT="$ROOT/packaging/arch-bin/taiji-$VERSION-aarch64.tar.gz"

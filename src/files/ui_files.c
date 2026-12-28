@@ -22,13 +22,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/* The view stores at most this many rows in App::ui.files_rows.  Navigation
- * must respect the same cap or the focus can walk past the last drawn row. */
-#define FILES_ROW_MAX 128
+/* The file list is virtualized: only this many row widgets exist at once and
+ * they are rebound to the visible slice of the directory while scrolling. */
+#define FILES_ROW_POOL 48
 
 typedef struct {
     App *app;
     int index;
+    int press_index;
     bool pressed;
     bool long_fired;
     uint32_t press_ms;
@@ -1026,8 +1027,7 @@ static void files_free_marks(App *app)
 
 static int files_nav_count(App *app)
 {
-    int n = app->files_list.count;
-    return n > FILES_ROW_MAX ? FILES_ROW_MAX : n;
+    return app->files_list.count;
 }
 
 static bool files_load(App *app)
@@ -2418,6 +2418,146 @@ static FileCols files_columns(int w, int row_h)
     return c;
 }
 
+static const char *files_kind_label(const FsEntry *e);
+
+static lv_obj_t *g_files_list;
+static lv_obj_t *g_files_focus_park;
+static lv_obj_t *g_files_rows_pool[FILES_ROW_POOL];
+static lv_obj_t *g_files_icon_lbl[FILES_ROW_POOL];
+static lv_obj_t *g_files_name_lbl[FILES_ROW_POOL];
+static lv_obj_t *g_files_date_lbl[FILES_ROW_POOL];
+static lv_obj_t *g_files_size_lbl[FILES_ROW_POOL];
+static lv_obj_t *g_files_kind_lbl[FILES_ROW_POOL];
+static FileRowCtx *g_files_row_ctx[FILES_ROW_POOL];
+static int g_files_row_file[FILES_ROW_POOL];
+static int g_files_pool_count;
+static int g_files_pool_base = -999999;
+static int g_files_pitch_v;
+static int g_files_row_px;
+static int g_files_list_h_px;
+static FileCols g_files_pool_cols;
+
+static lv_obj_t *files_row_for_file(App *app, int idx)
+{
+    if (!app) return NULL;
+    for (int s = 0; s < g_files_pool_count; s++) {
+        if (g_files_row_file[s] == idx && app->ui.files_rows[s])
+            return app->ui.files_rows[s];
+    }
+    return NULL;
+}
+
+static void files_bind_rows(App *app, bool force)
+{
+    if (!app || !g_files_list || !lv_obj_is_valid(g_files_list)) return;
+    if (g_files_pool_count <= 0) return;
+    int total = app->files_list.count;
+    int pitch_v = g_files_pitch_v > 0 ? g_files_pitch_v : 1;
+    int pitch_px = ui_scale_y(pitch_v);
+    if (pitch_px < 1) pitch_px = 1;
+    int list_h = lv_obj_get_height(g_files_list);
+    int sy = lv_obj_get_scroll_y(g_files_list);
+    int base = sy / pitch_px - 2;
+    if (base < 0) base = 0;
+    int max_base = total > g_files_pool_count ? total - g_files_pool_count : 0;
+    if (base > max_base) base = max_base;
+    if (!force && base == g_files_pool_base) return;
+    g_files_pool_base = base;
+    (void)list_h;
+    for (int s = 0; s < g_files_pool_count; s++) {
+        lv_obj_t *r = g_files_rows_pool[s];
+        if (!r) continue;
+        int idx = base + s;
+        FileRowCtx *ctx = g_files_row_ctx[s];
+        if (idx < 0 || idx >= total) {
+            lv_obj_add_flag(r, LV_OBJ_FLAG_HIDDEN);
+            g_files_row_file[s] = -1;
+            if (ctx) ctx->index = -1;
+            continue;
+        }
+        lv_obj_remove_flag(r, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(r, 0, ui_scale_y(idx * pitch_v));
+        g_files_row_file[s] = idx;
+        if (ctx) ctx->index = idx;
+        FsEntry *it = &app->files_list.items[idx];
+        lv_label_set_text(g_files_icon_lbl[s],
+                          it->is_dir ? LV_SYMBOL_DIRECTORY : LV_SYMBOL_FILE);
+        lv_obj_set_style_text_color(g_files_icon_lbl[s],
+            lv_color_hex(it->is_dir ? PAL.accent2 : PAL.text3), 0);
+        lv_label_set_text(g_files_name_lbl[s], it->name);
+        if (g_files_date_lbl[s]) {
+            if (g_files_pool_cols.date_w) {
+                char tm[40];
+                fs_format_time(it->mtime, tm, sizeof(tm));
+                lv_label_set_text(g_files_date_lbl[s], tm);
+                lv_obj_remove_flag(g_files_date_lbl[s], LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(g_files_date_lbl[s], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        if (g_files_size_lbl[s]) {
+            if (g_files_pool_cols.size_w) {
+                char sz[32];
+                fs_format_size(it->size, sz, sizeof(sz));
+                lv_label_set_text(g_files_size_lbl[s], it->is_dir ? "—" : sz);
+                lv_obj_remove_flag(g_files_size_lbl[s], LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(g_files_size_lbl[s], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        if (g_files_kind_lbl[s]) {
+            if (g_files_pool_cols.kind_w) {
+                lv_label_set_text(g_files_kind_lbl[s], files_kind_label(it));
+                lv_obj_remove_flag(g_files_kind_lbl[s], LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(g_files_kind_lbl[s], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        lv_obj_t *star = app->ui.files_marks[s];
+        bool marked = app->files_marked && idx < app->files_list.count &&
+                      app->files_marked[idx];
+        if (star) {
+            if (marked) lv_obj_clear_flag(star, LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_add_flag(star, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+static lv_obj_t *files_focus_park(App *app)
+{
+    if (g_files_focus_park && lv_obj_is_valid(g_files_focus_park))
+        return g_files_focus_park;
+    if (!app || !app->ui.root || !lv_obj_is_valid(app->ui.root)) return NULL;
+    /* Park the focus frame off-screen while the focused file is outside the
+     * virtualized row window.  A valid, non-hidden off-screen target keeps
+     * ui_focus_ring_missing() from rebuilding (and resetting) the page. */
+    lv_obj_t *p = lv_obj_create(app->ui.root);
+    lv_obj_remove_style_all(p);
+    lv_obj_set_size(p, 1, 1);
+    lv_obj_set_pos(p, -8, -8);
+    lv_obj_remove_flag(p, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
+    g_files_focus_park = p;
+    return p;
+}
+
+static void files_sync_focus_ring(App *app)
+{
+    if (!app || app->files_on_sidebar || app->files_panel != FILES_PANEL_LIST ||
+        app->files_mtp_panel)
+        return;
+    lv_obj_t *row = files_row_for_file(app, app->files_focus);
+    if (!row) row = files_focus_park(app);
+    if (row) ui_focus_rainbow_animate(row);
+}
+
+static void files_list_scrolled(lv_event_t *e)
+{
+    App *app = (App *)lv_event_get_user_data(e);
+    files_bind_rows(app, false);
+    files_sync_focus_ring(app);
+}
+
 static const char *files_kind_label(const FsEntry *e)
 {
     if (e->is_dir) return "文件夹";
@@ -2612,6 +2752,7 @@ static void file_row_pressed(lv_event_t *e)
     FileRowCtx *ctx = lv_event_get_user_data(e);
     if (!ctx) return;
     ctx->pressed = true;
+    ctx->press_index = ctx->index;
     ctx->press_ms = lv_tick_get();
 }
 
@@ -2626,14 +2767,12 @@ static void file_row_released(lv_event_t *e)
                   lv_indev_get_gesture_dir(indev) != LV_DIR_NONE))
         return;
     if (lv_tick_get() - ctx->press_ms < 450) return;
+    if (ctx->press_index < 0 || ctx->press_index != ctx->index) return;
     App *app = ctx->app;
     ctx->long_fired = true;
     app->files_on_sidebar = false;
-    app->files_focus = ctx->index;
+    app->files_focus = ctx->press_index;
     ui_update_files(app);
-    if (ctx->index >= 0 && ctx->index < app->ui.files_row_count &&
-        app->ui.files_rows[ctx->index])
-        ui_focus_rainbow_animate(app->ui.files_rows[ctx->index]);
     audio_play(SND_NAV_STRONG);
     app_input(app, IN_Y, NULL);
 }
@@ -2646,18 +2785,17 @@ static void file_row_clicked(lv_event_t *e)
         ctx->long_fired = false;
         return;
     }
-    audio_play(SND_ENTER);
+    if (ctx->press_index < 0 || ctx->press_index != ctx->index) return;
     App *app = ctx->app;
+    if (ctx->press_index < 0 || ctx->press_index >= app->files_list.count) return;
+    audio_play(SND_ENTER);
     if (app->files_on_sidebar) {
         app->files_on_sidebar = false;
         if (app->layout.w < 400) app->files_sidebar_open = false;
     }
     /* Android-style: one tap opens the file/folder immediately. */
-    app->files_focus = ctx->index;
+    app->files_focus = ctx->press_index;
     ui_update_files(app);
-    if (ctx->index >= 0 && ctx->index < app->ui.files_row_count &&
-        app->ui.files_rows[ctx->index])
-        ui_focus_rainbow_animate(app->ui.files_rows[ctx->index]);
     if (app->files_pick != FILES_PICK_NONE) files_pick_activate(app);
     else files_activate(app);
 }
@@ -3546,6 +3684,10 @@ void ui_build_files(App *app)
     /* Rows from the previous frame are gone once the tree is rebuilt; never
      * let ui_update_files() touch them when showing a connect/manage panel. */
     app->ui.files_row_count = 0;
+    g_files_list = NULL;
+    g_files_focus_park = NULL;
+    g_files_pool_count = 0;
+    g_files_list_h_px = 0;
     app->ui.files_side_row_count = 0;
     app->ui.files_status_label = NULL;
     app->ui.files_path_label = NULL;
@@ -3731,45 +3873,55 @@ void ui_build_files(App *app)
     lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
 
     app->ui.files_row_count = 0;
-    for (int i = 0; i < files_nav_count(app); i++) {
-        FsEntry *it = &app->files_list.items[i];
-        lv_obj_t *r = ui_rect(list, 0, i * (row_h + gap_row),
-                              row_content_w, row_h, 10, PAL.surface);
-        /* Third-level file entries are flat on the list's glass panel. */
+    g_files_list = NULL;
+    g_files_pool_count = 0;
+    g_files_pool_base = -999999;
+    g_files_pitch_v = row_h + gap_row;
+    g_files_row_px = ui_scale_y(row_h);
+    g_files_list_h_px = ui_scale_y(list_h);
+    g_files_pool_cols = cols;
+    int total_files = app->files_list.count;
+    if (total_files > 0) {
+        lv_obj_t *sp = ui_rect(list, 0, 0, 1,
+                               total_files * (row_h + gap_row), 0, PAL.surface);
+        lv_obj_set_style_bg_opa(sp, LV_OPA_TRANSP, 0);
+        lv_obj_remove_flag(sp, LV_OBJ_FLAG_CLICKABLE);
+    }
+    int pool = total_files < FILES_ROW_POOL ? total_files : FILES_ROW_POOL;
+    if (pool < 0) pool = 0;
+    g_files_pool_count = pool;
+    g_files_list = list;
+    for (int i = 0; i < pool; i++) {
+        lv_obj_t *r = ui_rect(list, 0, 0, row_content_w, row_h, 10, PAL.surface);
         lv_obj_set_style_bg_opa(r, 0, 0);
         lv_obj_set_style_border_width(r, 0, 0);
         lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
-        ui_label_center(r, it->is_dir ? LV_SYMBOL_DIRECTORY : LV_SYMBOL_FILE,
-                        row_h >= 40 ? FONT_MD : FONT_SM,
-                        it->is_dir ? PAL.accent2 : PAL.text3,
-                        8, (row_h - 20) / 2, 22, 20);
+        lv_obj_t *icon_lbl = ui_label_center(r, "", row_h >= 40 ? FONT_MD : FONT_SM,
+                                             PAL.text3, 8, (row_h - 20) / 2, 22, 20);
         lv_font_t *name_font = row_h >= 56 ? FONT_LG :
                                (row_h >= 40 ? FONT_MD : FONT_SM);
         int name_h = ui_text_height(name_font);
-        lv_obj_t *name = ui_label(r, it->name, name_font,
-                                  PAL.text, cols.name_x, (row_h - name_h) / 2,
-                                  cols.name_w, name_h);
+        lv_obj_t *name = ui_label(r, "", name_font, PAL.text, cols.name_x,
+                                  (row_h - name_h) / 2, cols.name_w, name_h);
         lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+        lv_obj_t *date_lbl = NULL;
         if (cols.date_w) {
-            char tm[40];
-            fs_format_time(it->mtime, tm, sizeof(tm));
             int date_h = ui_text_height(FONT_XS);
-            ui_label(r, tm, FONT_XS, PAL.text3, cols.date_x,
-                     (row_h - date_h) / 2, cols.date_w, date_h);
+            date_lbl = ui_label(r, "", FONT_XS, PAL.text3, cols.date_x,
+                                (row_h - date_h) / 2, cols.date_w, date_h);
         }
-        char sz[32];
-        fs_format_size(it->size, sz, sizeof(sz));
+        lv_obj_t *size_lbl = NULL;
         if (cols.size_w) {
             int size_h = ui_text_height(FONT_XS);
-            lv_obj_t *sl = ui_label(r, it->is_dir ? "—" : sz, FONT_SM, PAL.text3,
-                                    cols.size_x, (row_h - size_h) / 2,
-                                    cols.size_w, size_h);
-            lv_obj_set_style_text_align(sl, LV_TEXT_ALIGN_RIGHT, 0);
+            size_lbl = ui_label(r, "", FONT_SM, PAL.text3, cols.size_x,
+                                (row_h - size_h) / 2, cols.size_w, size_h);
+            lv_obj_set_style_text_align(size_lbl, LV_TEXT_ALIGN_RIGHT, 0);
         }
+        lv_obj_t *kind_lbl = NULL;
         if (cols.kind_w) {
             int kind_h = ui_text_height(FONT_XS);
-            ui_label(r, files_kind_label(it), FONT_SM, PAL.text3,
-                     cols.kind_x, (row_h - kind_h) / 2, cols.kind_w, kind_h);
+            kind_lbl = ui_label(r, "", FONT_SM, PAL.text3, cols.kind_x,
+                                (row_h - kind_h) / 2, cols.kind_w, kind_h);
         }
         lv_obj_t *star = lv_image_create(r);
         lv_obj_remove_flag(star, LV_OBJ_FLAG_CLICKABLE);
@@ -3784,7 +3936,8 @@ void ui_build_files(App *app)
 
         FileRowCtx *ctx = xmalloc(sizeof(*ctx));
         ctx->app = app;
-        ctx->index = i;
+        ctx->index = -1;
+        ctx->press_index = -1;
         ctx->pressed = false;
         ctx->long_fired = false;
         ctx->press_ms = 0;
@@ -3794,6 +3947,18 @@ void ui_build_files(App *app)
         lv_obj_add_event_cb(r, file_row_free, LV_EVENT_DELETE, ctx);
         app->ui.files_rows[i] = r;
         app->ui.files_row_count++;
+        g_files_rows_pool[i] = r;
+        g_files_icon_lbl[i] = icon_lbl;
+        g_files_name_lbl[i] = name;
+        g_files_date_lbl[i] = date_lbl;
+        g_files_size_lbl[i] = size_lbl;
+        g_files_kind_lbl[i] = kind_lbl;
+        g_files_row_ctx[i] = ctx;
+        g_files_row_file[i] = -1;
+    }
+    if (pool > 0) {
+        lv_obj_add_event_cb(list, files_list_scrolled, LV_EVENT_SCROLL, app);
+        files_bind_rows(app, true);
     }
     if (app->files_list.count == 0) {
         int empty_h = ui_text_height(FONT_MD);
@@ -3835,30 +4000,47 @@ void ui_build_files(App *app)
 
 void ui_update_files(App *app)
 {
-    static int prev_focus = -1;
-    int lo = 0, hi = app->ui.files_row_count - 1;
-    if (prev_focus >= 0 && app->files_focus >= 0) {
-        lo = prev_focus < app->files_focus ? prev_focus : app->files_focus;
-        hi = prev_focus > app->files_focus ? prev_focus : app->files_focus;
-    } else {
-        lo = 0; hi = app->ui.files_row_count - 1;
-    }
-    prev_focus = app->files_focus;
-    if (lo < 0) lo = 0;
-    if (hi >= app->ui.files_row_count) hi = app->ui.files_row_count - 1;
-    for (int i = lo; i <= hi; i++) {
-        lv_obj_t *r = app->ui.files_rows[i];
-        if (!r) continue;
-        bool marked = app->files_marked && i < app->files_list.count && app->files_marked[i];
-        lv_obj_set_style_bg_opa(r, 0, 0);
-        /* Focus is the presenter ring only: no per-row glass frame. */
-        lv_obj_set_style_outline_width(r, 0, 0);
-        lv_obj_set_style_shadow_width(r, 0, 0);
-        lv_obj_set_style_border_width(r, 0, 0);
-        lv_obj_t *star = app->ui.files_marks[i];
-        if (star) {
-            if (marked) lv_obj_clear_flag(star, LV_OBJ_FLAG_HIDDEN);
-            else lv_obj_add_flag(star, LV_OBJ_FLAG_HIDDEN);
+    bool list_ok = g_files_list && lv_obj_is_valid(g_files_list) &&
+                   app->files_panel == FILES_PANEL_LIST &&
+                   !app->files_mtp_panel;
+    if (list_ok) {
+        lv_obj_update_layout(g_files_list);
+        int list_h = lv_obj_get_height(g_files_list);
+        if (list_h <= 0) list_h = g_files_list_h_px;
+        int pitch_v = g_files_pitch_v > 0 ? g_files_pitch_v : 1;
+        int pitch = ui_scale_y(pitch_v);
+        if (pitch < 1) pitch = 1;
+        int row_px = g_files_row_px > 0 ? g_files_row_px : pitch;
+        if (!app->files_on_sidebar && app->files_focus >= 0 &&
+            app->files_focus < app->files_list.count && list_h > 0) {
+            int ry = ui_scale_y(app->files_focus * pitch_v);
+            int sy = lv_obj_get_scroll_y(g_files_list);
+            int target = sy;
+            if (ry < sy) target = ry;
+            else if (ry + row_px > sy + list_h)
+                target = ry + row_px - list_h;
+            if (target < 0) target = 0;
+            if (target != sy)
+                lv_obj_scroll_to_y(g_files_list, target, LV_ANIM_OFF);
+        }
+        files_bind_rows(app, true);
+        for (int s = 0; s < g_files_pool_count; s++) {
+            lv_obj_t *r = app->ui.files_rows[s];
+            if (!r) continue;
+            int idx = g_files_row_file[s];
+            bool marked = idx >= 0 && app->files_marked &&
+                          idx < app->files_list.count &&
+                          app->files_marked[idx];
+            lv_obj_set_style_bg_opa(r, 0, 0);
+            /* Focus is the presenter ring only: no per-row glass frame. */
+            lv_obj_set_style_outline_width(r, 0, 0);
+            lv_obj_set_style_shadow_width(r, 0, 0);
+            lv_obj_set_style_border_width(r, 0, 0);
+            lv_obj_t *star = app->ui.files_marks[s];
+            if (star) {
+                if (marked) lv_obj_clear_flag(star, LV_OBJ_FLAG_HIDDEN);
+                else lv_obj_add_flag(star, LV_OBJ_FLAG_HIDDEN);
+            }
         }
     }
     for (int i = 0; i < app->files_loc_count && i < 48; i++) {
@@ -3892,9 +4074,8 @@ void ui_update_files(App *app)
         ui_focus_rainbow_animate(app->ui.files_side_rows[app->files_side_focus]);
     } else if (!panel_owns_focus && !app->files_on_sidebar &&
                app->files_focus >= 0 &&
-               app->files_focus < app->ui.files_row_count &&
-               app->ui.files_rows[app->files_focus]) {
-        ui_focus_rainbow_animate(app->ui.files_rows[app->files_focus]);
+               app->files_focus < app->files_list.count) {
+        files_sync_focus_ring(app);
     }
     if (app->ui.files_status_label) {
         char buf[160];
@@ -3907,9 +4088,6 @@ void ui_update_files(App *app)
         else if (app->files_marked_count > 0)
             snprintf(buf, sizeof(buf), "%d 项 / 已选 %d", app->files_list.count,
                      app->files_marked_count);
-        else if (app->files_list.count > FILES_ROW_MAX)
-            snprintf(buf, sizeof(buf), "%d 项 / 显示前 %d", app->files_list.count,
-                     FILES_ROW_MAX);
         else
             buf[0] = '\0';
         lv_label_set_text(app->ui.files_status_label, buf);
@@ -3940,10 +4118,6 @@ void ui_update_files(App *app)
         }
         (void)sx;
     }
-    if (!app->files_on_sidebar &&
-        app->files_focus >= 0 && app->files_focus < app->ui.files_row_count &&
-        app->ui.files_rows[app->files_focus])
-        ui_scroll_into_view(app->ui.files_rows[app->files_focus], true);
     if (app->files_side_focus >= 0 &&
         app->files_side_focus < app->ui.files_side_row_count &&
         app->ui.files_side_rows[app->files_side_focus])

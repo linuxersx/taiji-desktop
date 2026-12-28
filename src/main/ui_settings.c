@@ -226,7 +226,7 @@ void ui_settings_sysinfo_text(App *app, char *out, size_t out_size)
     if (!session || !*session) session = "桌面";
 
 #ifndef TAIJI_VERSION
-#define TAIJI_VERSION "1.0.0"
+#define TAIJI_VERSION "1.0.1"
 #endif
     int disp_w = 0, disp_h = 0, lay_w = 0, lay_h = 0;
     ui_real_display_size(&disp_w, &disp_h);

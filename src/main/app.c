@@ -55,6 +55,7 @@ static void app_control_set_fan(App *app, int pct);
 static void app_control_toggle_fan(App *app);
 static void app_control_toggle_fan_persist(App *app);
 static bool app_layout_is_iisu(void);
+static bool app_layout_is_switch(void);
 
 /* Move the app-grid focus one row up/down by geometry: pick the card in the
  * next row whose horizontal centre is closest to the current one.  Independent
@@ -681,7 +682,8 @@ static void clamp_after_scan(App *app)
         app_home_clamp(app);
         return;
     }
-    if (app->screen == SCREEN_APPS && app_layout_is_iisu()) {
+    if (app->screen == SCREEN_APPS &&
+        (app_layout_is_iisu() || app_layout_is_switch())) {
         app_filter_apps(app);
         if (app->app_filter_count > 0) {
             if (app->app_focus < 0) app->app_focus = 0;
@@ -997,7 +999,9 @@ void app_goto_screen(App *app, Screen screen)
                         screen == SCREEN_APPS ||
                         screen == SCREEN_FAVORITES ||
                         screen == SCREEN_GALLERY) &&
-                       app_layout_is_iisu()));
+                       app_layout_is_iisu()) ||
+                      (app_layout_is_switch() &&
+                       (screen == SCREEN_HOME || screen == SCREEN_APPS)));
     app_rebuild(app);
 }
 
@@ -1762,6 +1766,8 @@ static void launch_external_entry(App *app, AppEntry *entry)
     }
     if (handoff && session_mode() && launcher_session_available()) {
         if (request_handoff(app, entry)) {
+            entry->last_run = (long long)time(NULL);
+            apps_save(&app->apps);
             audio_play(SND_ENTER);
             return;
         }
@@ -1775,6 +1781,8 @@ static void launch_external_entry(App *app, AppEntry *entry)
         audio_play(SND_BACK);
         return;
     }
+    entry->last_run = (long long)time(NULL);
+    apps_save(&app->apps);
     snprintf(app->active_app_id, sizeof(app->active_app_id), "%s", entry->id);
     app->launch_started = (int64_t)time(NULL);
     audio_play(SND_ENTER);
@@ -2008,6 +2016,11 @@ void app_launch_app_entry(App *app, int app_index)
 void app_resume_app(App *app, const char *id)
 {
     if (!id || !*id) return;
+    AppEntry *rent = apps_find(&app->apps, id);
+    if (rent) {
+        rent->last_run = (long long)time(NULL);
+        apps_save(&app->apps);
+    }
     const char *helper = getenv("TAIJI_RESUME_HELPER");
     char *path = helper && *helper ? xstrdup(helper)
                                    : xstrdup("/usr/libexec/taiji/taiji-resume");
@@ -8481,13 +8494,29 @@ static void app_home_clamp(App *app)
     if (plugin && plugin->clamp) plugin->clamp(app);
 }
 
-static bool app_layout_is_iisu(void)
+static bool app_layout_engine_active(const char *engine)
 {
     const ThemeStyle *st = theme_style();
-    const char *e = st ? st->layout_ui.home_engine : NULL;
-    if (e && *e) return strcmp(e, "iisu") == 0;
-    const char *id = st ? st->layout : NULL;
-    return !id || !*id || strcmp(id, "iisu_home") == 0;
+    if (!st) return false;
+    const char *id = st->layout;
+    if (id && strcmp(id, "game_desktop") == 0) return false;
+    if (id && strcmp(id, "switch_home") == 0)
+        return strcmp(engine, "switch") == 0;
+    if (id && strcmp(id, "iisu_home") == 0)
+        return strcmp(engine, "iisu") == 0;
+    const char *e = st->layout_ui.home_engine;
+    if (e && *e) return strcmp(e, engine) == 0;
+    return (!id || !*id) && strcmp(engine, "iisu") == 0;
+}
+
+static bool app_layout_is_iisu(void)
+{
+    return app_layout_engine_active("iisu");
+}
+
+static bool app_layout_is_switch(void)
+{
+    return app_layout_engine_active("switch");
 }
 
 void app_menu_labels(App *app, const char **labels, MenuAction *actions, int *count)
@@ -11775,7 +11804,9 @@ void app_input(App *app, InputAction action, const char *text)
     if (app->screen == SCREEN_EDITOR) { editor_input(app, action, text); return; }
     if (app->screen == SCREEN_HOME ||
         ((app->screen == SCREEN_GAMES || app->screen == SCREEN_APPS ||
-          app->screen == SCREEN_FAVORITES) && app_layout_is_iisu())) {
+          app->screen == SCREEN_FAVORITES) &&
+         (app_layout_is_iisu() ||
+          (app->screen == SCREEN_APPS && app_layout_is_switch())))) {
         const LayoutPlugin *plugin = layout_find(theme_style()->layout);
         if (plugin && plugin->input) plugin->input(app, action);
     }

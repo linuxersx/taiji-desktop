@@ -16,12 +16,15 @@ fi
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(sysctl -n hw.ncpu)"
 
+VERSION=$(sed -n 's/^project(taiji_desktop VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
+[ -n "$VERSION" ] || VERSION=1.0.1
+
 APP=build/Taiji.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp build/taiji "$APP/Contents/MacOS/taiji"
 cp -R build/assets "$APP/Contents/MacOS/assets"
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -30,7 +33,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Taiji</string>
 <key>CFBundleDisplayName</key><string>太极</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleShortVersionString</key><string>$VERSION</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

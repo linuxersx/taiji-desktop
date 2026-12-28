@@ -86,11 +86,24 @@ typedef struct {
     int picker_index;
 
     lv_obj_t *dock_objs[DOCK_COUNT];
+    lv_obj_t *app_cards[64];
+    lv_obj_t *app_titles[64];
+    int app_item_count;
     lv_obj_t *top_tabs[64];
     lv_obj_t *top_strip;
     int top_count;
     int top_index;
     int top_platform[64];
+    bool apps_on_dock;
+    bool apps_on_cats;
+    bool apps_all;
+    int apps_view_start;
+    int apps_cols;
+    int apps_rows;
+    int apps_tile;
+    int apps_gap_x;
+    int apps_pad_x;
+    int scroll_mode; /* 1 = apps, 2 = home games */
     lv_obj_t *clock;
     lv_obj_t *batt_label;
     lv_obj_t *batt_icon;
@@ -345,18 +358,12 @@ static void sw_card_clicked(lv_event_t *e)
         sw_open_all_games(app);
         return;
     }
-    if (idx == S.selected) {
-        Game *g = list.items[idx];
-        game_list_free(&list);
-        audio_play(SND_ENTER);
-        app_launch_game(app, g);
-        return;
-    }
     S.selected = idx;
     S.zone = SW_ZONE_GAMES;
+    Game *g = list.items[idx];
     game_list_free(&list);
-    audio_play(SND_NAV);
-    app_rebuild(app);
+    audio_play(SND_ENTER);
+    app_launch_game(app, g);
 }
 
 static void sw_activate_dock(App *app, int idx)
@@ -374,6 +381,10 @@ static void sw_activate_dock(App *app, int idx)
             app_rebuild(app);
             break;
         case DOCK_APPS:
+            S.apps_on_dock = false;
+            S.apps_on_cats = false;
+            S.apps_all = false;
+            S.apps_view_start = 0;
             audio_play(SND_ENTER);
             app_goto_screen(app, SCREEN_APPS);
             break;
@@ -556,6 +567,17 @@ static void sw_top_activate(App *app, int idx, bool leave_top)
     app_rebuild(app);
 }
 
+static void sw_top_clicked(lv_event_t *e)
+{
+    App *app = (App *)lv_event_get_user_data(e);
+    if (!app) return;
+    int idx = (int)(intptr_t)lv_obj_get_user_data(
+        (lv_obj_t *)lv_event_get_target(e));
+    if (idx < 0 || idx >= S.top_count) return;
+    audio_play(SND_NAV);
+    sw_top_activate(app, idx, true);
+}
+
 static void sw_build_tabs(App *app, lv_obj_t *root, int W, float U,
                           const HomeColors *c, int top_h, int pad_x)
 {
@@ -665,7 +687,9 @@ static void sw_build_tabs(App *app, lv_obj_t *root, int W, float U,
         int tw = widths[i];
         lv_obj_t *tab = lh_box(strip, tx, 0, tw, tab_h, tab_h / 2,
                                c->card, LV_OPA_TRANSP);
-        lv_obj_remove_flag(tab, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(tab, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(tab, sw_top_clicked, LV_EVENT_CLICKED, app);
+        lv_obj_set_user_data(tab, (void *)(intptr_t)i);
         lv_obj_t *l = lh_label(tab, raw, FONT_MD,
                                sel ? c->text : c->muted, sel ? 255 : 210,
                                0, 0, tw, label_h, LV_TEXT_ALIGN_CENTER);
@@ -685,10 +709,314 @@ static void sw_build_tabs(App *app, lv_obj_t *root, int W, float U,
     if (focus_tab) ui_scroll_into_view(focus_tab, false);
 }
 
+typedef struct {
+    App *app;
+    int start_x;
+    int start_y;
+    bool active;
+    bool consumed;
+} SwTouchState;
+
+static SwTouchState g_sw_touch;
+
+static void sw_touch_pressed(lv_event_t *e)
+{
+    App *app = (App *)lv_event_get_user_data(e);
+    lv_indev_t *indev = lv_indev_active();
+    if (!app || app->screen != SCREEN_APPS || !indev) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    g_sw_touch.app = app;
+    g_sw_touch.start_x = p.x;
+    g_sw_touch.start_y = p.y;
+    g_sw_touch.active = true;
+    g_sw_touch.consumed = false;
+}
+
+static void sw_touch_commit(App *app, lv_indev_t *indev, int dx, int dy)
+{
+    int adx = dx < 0 ? -dx : dx;
+    int ady = dy < 0 ? -dy : dy;
+    if (adx < lh_px(44.0f) && ady < lh_px(44.0f)) return;
+    g_sw_touch.consumed = true;
+    InputAction act = IN_NONE;
+    if (S.apps_all) {
+        if (adx >= ady) act = dx < 0 ? IN_RIGHT : IN_LEFT;
+        else act = dy < 0 ? IN_DOWN : IN_UP;
+    } else if (adx >= ady) {
+        act = dx < 0 ? IN_RIGHT : IN_LEFT;
+    }
+    if (act != IN_NONE) app->pending_input_action = (int)act;
+    if (indev) lv_indev_wait_release(indev);
+}
+
+static void sw_touch_pressing(lv_event_t *e)
+{
+    if (!g_sw_touch.active || g_sw_touch.consumed) return;
+    App *app = (App *)lv_event_get_user_data(e);
+    lv_indev_t *indev = lv_indev_active();
+    if (!app || app->screen != SCREEN_APPS || !indev) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    sw_touch_commit(app, indev, p.x - g_sw_touch.start_x,
+                    p.y - g_sw_touch.start_y);
+}
+
+static void sw_touch_released(lv_event_t *e)
+{
+    App *app = (App *)lv_event_get_user_data(e);
+    lv_indev_t *indev = lv_indev_active();
+    if (g_sw_touch.active && !g_sw_touch.consumed && app &&
+        app->screen == SCREEN_APPS && indev) {
+        lv_point_t p;
+        lv_indev_get_point(indev, &p);
+        sw_touch_commit(app, indev, p.x - g_sw_touch.start_x,
+                        p.y - g_sw_touch.start_y);
+    }
+    g_sw_touch.active = false;
+}
+
+static void sw_touch_attach(lv_obj_t *obj, App *app)
+{
+    if (!obj || !app) return;
+    lv_obj_add_event_cb(obj, sw_touch_pressed, LV_EVENT_PRESSED, app);
+    lv_obj_add_event_cb(obj, sw_touch_pressing, LV_EVENT_PRESSING, app);
+    lv_obj_add_event_cb(obj, sw_touch_released, LV_EVENT_RELEASED, app);
+    lv_obj_add_event_cb(obj, sw_touch_released, LV_EVENT_PRESS_LOST, app);
+}
+
+static void sw_cat_clicked(lv_event_t *e)
+{
+    App *app = (App *)lv_event_get_user_data(e);
+    lv_obj_t *target = (lv_obj_t *)lv_event_get_target(e);
+    if (!app || !target) return;
+    int cat = (int)(intptr_t)lv_obj_get_user_data(target);
+    if (cat < 0 || cat >= apps_category_count()) return;
+    S.apps_on_dock = false;
+    S.apps_on_cats = false;
+    S.apps_view_start = 0;
+    app->app_focus = 0;
+    app_set_app_category(app, apps_category_id(cat));
+    audio_play(SND_NAV);
+    app_rebuild(app);
+}
+
+static void sw_app_all_clicked(lv_event_t *e)
+{
+    App *app = (App *)lv_event_get_user_data(e);
+    if (!app || g_sw_touch.consumed) return;
+    S.apps_all = true;
+    S.apps_on_cats = false;
+    S.apps_on_dock = false;
+    S.apps_view_start = 0;
+    app->app_focus = 0;
+    audio_play(SND_ENTER);
+    app_rebuild(app);
+}
+
+static void sw_apps_sort_recent(App *app)
+{
+    if (!app) return;
+    int n = app->app_filter_count;
+    for (int i = 1; i < n; i++) {
+        int key = app->app_filter[i];
+        if (key < 0 || key >= app->apps.count) continue;
+        long long kt = app->apps.apps[key].last_run;
+        int j = i - 1;
+        while (j >= 0) {
+            int prev = app->app_filter[j];
+            long long pt = (prev >= 0 && prev < app->apps.count)
+                               ? app->apps.apps[prev].last_run : 0;
+            if (pt >= kt) break;
+            app->app_filter[j + 1] = prev;
+            j--;
+        }
+        app->app_filter[j + 1] = key;
+    }
+}
+
+/* Switch app pages always list apps by most-recently-run.  The single-row
+ * library view shows everything (category tabs only live in the full-screen
+ * all-apps view). */
+static void sw_apps_prepare(App *app)
+{
+    if (!app) return;
+    if (!S.apps_all) {
+        snprintf(app->app_cat, sizeof(app->app_cat), "all");
+        app->app_cat_focus = 0;
+    }
+    app_filter_apps(app);
+    sw_apps_sort_recent(app);
+}
+
+static void sw_build_apps_title(App *app, lv_obj_t *root, int W, float U,
+                                const HomeColors *c, int top_h, int pad_x)
+{
+    S.top_count = 0;
+    S.top_strip = NULL;
+    S.top_index = 0;
+    memset(S.top_tabs, 0, sizeof(S.top_tabs));
+
+    int cfg_tabh = theme_style()->layout_ui.home_tab_h;
+    if (cfg_tabh < 30) cfg_tabh = 68;
+    int cfg_dot = theme_style()->layout_ui.home_tab_dot;
+    if (cfg_dot < 6) cfg_dot = 16;
+    int tab_h = lh_px((float)cfg_tabh * U);
+    if (tab_h > top_h - lh_px(14 * U)) tab_h = top_h - lh_px(14 * U);
+    if (tab_h < 34) tab_h = 34;
+    int dot = lh_px((float)cfg_dot * U);
+    if (dot < 10) dot = 10;
+    int label_h = tab_h - dot - lh_px(4 * U);
+    int md_line = lv_font_get_line_height(FONT_MD);
+    if (label_h < md_line) label_h = md_line;
+    int strip_y = (top_h - tab_h) / 2;
+
+    if (!S.apps_all) {
+        /* Single-row library page only shows the "应用库" title; category
+         * tabs appear after entering the full-screen all-apps view. */
+        const char *label = tr("应用库");
+        int tw = ui_text_width(label, (int)strlen(label), FONT_MD, 0) +
+                 lh_px(20 * U);
+        if (tw < lh_px(84 * U)) tw = lh_px(84 * U);
+        lv_obj_t *tab = lh_box(root, pad_x, strip_y, tw, tab_h, tab_h / 2,
+                               c->card, LV_OPA_TRANSP);
+        lv_obj_remove_flag(tab, LV_OBJ_FLAG_CLICKABLE);
+        lh_label(tab, label, FONT_MD, c->text, 255, 0, 0, tw, label_h,
+                 LV_TEXT_ALIGN_CENTER);
+        lv_obj_t *d = lh_box(tab, (tw - dot) / 2, tab_h - dot, dot, dot,
+                             dot / 2, c->accent, LV_OPA_COVER);
+        lv_obj_set_style_shadow_width(d, lh_px(8 * U), 0);
+        lv_obj_set_style_shadow_color(d, lv_color_hex(c->accent), 0);
+        lv_obj_set_style_shadow_opa(d, 120, 0);
+        return;
+    }
+
+    /* Full-screen view keeps the page title at the far left and shows the
+     * application categories as a horizontally scrolling strip. */
+    const char *title = tr("应用库");
+    int title_w = ui_text_width(title, (int)strlen(title), FONT_MD, 0) +
+                  lh_px(18 * U);
+    if (title_w < lh_px(84 * U)) title_w = lh_px(84 * U);
+    lv_obj_t *title_lbl = lh_label(root, title, FONT_MD, c->text, 255,
+                                   pad_x, strip_y, title_w, label_h,
+                                   LV_TEXT_ALIGN_LEFT);
+    lv_obj_remove_flag(title_lbl, LV_OBJ_FLAG_CLICKABLE);
+
+    int gap = lh_px(8 * U);
+    int text_pad = lh_px(20 * U);
+    int cats = apps_category_count();
+    int widths[16];
+    if (cats > 16) cats = 16;
+    for (int i = 0; i < cats; i++) {
+        const char *label = tr(apps_category_label(i));
+        int tw = ui_text_width(label, (int)strlen(label), FONT_MD, 0) +
+                 text_pad * 2;
+        if (tw < lh_px(84 * U)) tw = lh_px(84 * U);
+        widths[i] = tw;
+    }
+    int strip_x = pad_x + title_w + lh_px(10 * U);
+    int max_avail = W - strip_x - pad_x - lh_px(470 * U);
+    if (max_avail < lh_px(240 * U)) max_avail = W - strip_x - pad_x;
+    if (max_avail < lh_px(120 * U)) max_avail = lh_px(120 * U);
+    int total_w = 0;
+    for (int i = 0; i < cats; i++)
+        total_w += widths[i] + (i > 0 ? gap : 0);
+    int view_w = total_w < max_avail ? total_w : max_avail;
+
+    lv_obj_t *strip = lv_obj_create(root);
+    lv_obj_remove_style_all(strip);
+    lv_obj_set_pos(strip, strip_x, strip_y);
+    lv_obj_set_size(strip, view_w, tab_h);
+    lv_obj_set_style_bg_opa(strip, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_all(strip, 0, 0);
+    lv_obj_set_scroll_dir(strip, LV_DIR_HOR);
+    lv_obj_set_scrollbar_mode(strip, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_flag(strip, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_clip_corner(strip, false, 0);
+    S.top_strip = strip;
+
+    int cur_cat = apps_category_index(app->app_cat);
+    int tx = 0;
+    lv_obj_t *focus_tab = NULL;
+    for (int i = 0; i < cats; i++) {
+        bool sel = i == cur_cat;
+        int tw = widths[i];
+        lv_obj_t *tab = lh_box(strip, tx, 0, tw, tab_h, tab_h / 2,
+                               c->card, LV_OPA_TRANSP);
+        lv_obj_add_flag(tab, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(tab, sw_cat_clicked, LV_EVENT_CLICKED, app);
+        lv_obj_set_user_data(tab, (void *)(intptr_t)i);
+        lh_label(tab, apps_category_label(i), FONT_MD,
+                 sel ? c->text : c->muted, sel ? 255 : 210,
+                 0, 0, tw, label_h, LV_TEXT_ALIGN_CENTER);
+        if (sel) {
+            lv_obj_t *d = lh_box(tab, (tw - dot) / 2, tab_h - dot,
+                                 dot, dot, dot / 2, c->accent, LV_OPA_COVER);
+            lv_obj_set_style_shadow_width(d, lh_px(8 * U), 0);
+            lv_obj_set_style_shadow_color(d, lv_color_hex(c->accent), 0);
+            lv_obj_set_style_shadow_opa(d, 120, 0);
+            focus_tab = tab;
+        }
+        tx += tw + gap;
+    }
+    lv_obj_update_layout(strip);
+    if (focus_tab) ui_scroll_into_view(focus_tab, false);
+}
+
+static void sw_app_clicked(lv_event_t *e)
+{
+    App *app = (App *)lv_event_get_user_data(e);
+    if (!app || g_sw_touch.consumed) return;
+    int gi = (int)(intptr_t)lv_obj_get_user_data((lv_obj_t *)lv_event_get_target(e));
+    if (gi < 0 || gi >= app->apps.count) return;
+    audio_play(SND_ENTER);
+    app_launch_app_entry(app, gi);
+}
+
+static void sw_scroll_set_focus(App *app, int idx)
+{
+    if (!app || idx < 0 || idx >= S.app_item_count) return;
+    bool games = S.scroll_mode == 2;
+    int old = games ? S.selected : app->app_focus;
+    if (old == idx) return;
+    if (old >= 0 && old < S.app_item_count && S.app_titles[old])
+        lv_obj_add_flag(S.app_titles[old], LV_OBJ_FLAG_HIDDEN);
+    if (games) { S.selected = idx; S.zone = SW_ZONE_GAMES; }
+    else app->app_focus = idx;
+    if (S.app_titles[idx])
+        lv_obj_remove_flag(S.app_titles[idx], LV_OBJ_FLAG_HIDDEN);
+    if (S.app_cards[idx]) ui_report_focus_widget(S.app_cards[idx]);
+}
+
+static void sw_apps_scroll_event(lv_event_t *e)
+{
+    App *app = (App *)lv_event_get_user_data(e);
+    lv_obj_t *strip = (lv_obj_t *)lv_event_get_target(e);
+    if (!app || !strip) return;
+    if (S.scroll_mode == 1 &&
+        (app->screen != SCREEN_APPS || S.apps_all)) return;
+    if (S.scroll_mode == 2 && app->screen != SCREEN_HOME) return;
+    if (S.scroll_mode == 0) return;
+    int tile = S.apps_tile;
+    int gap = S.apps_gap_x;
+    if (tile <= 0) return;
+    int W = lv_obj_get_width(strip);
+    if (W <= 0) return;
+    int sx = lv_obj_get_scroll_x(strip);
+    int pitch = tile + gap;
+    int n = S.app_item_count;
+    if (n <= 0) return;
+    int idx = (int)lroundf((float)sx / (float)pitch);
+    if (idx < 0) idx = 0;
+    if (idx >= n) idx = n - 1;
+    sw_scroll_set_focus(app, idx);
+}
+
 static void sw_build(App *app, lv_obj_t *root_unused)
 {
     (void)root_unused;
     if (!app) return;
+    bool apps_page = app->screen == SCREEN_APPS;
     lv_obj_t *root;
     int W, H;
     lh_home_prepare(app, &root, &W, &H);
@@ -718,9 +1046,12 @@ static void sw_build(App *app, lv_obj_t *root_unused)
     int cfg_inset = theme_style()->layout_ui.page_inset;
     if (cfg_inset < 12) cfg_inset = 42;
     int pad_x = lh_px(cfg_inset * U);
-    /* Top-left: horizontally arranged platform tabs for quick multi-platform
-     * switching; 主页 (all games) is the default selected tab. */
-    if (theme_style()->layout_ui.home_show_tabs) {
+    /* Top-left: app-library title, or horizontally arranged platform tabs
+     * for quick multi-platform switching; 主页 (all games) is the default
+     * selected tab. */
+    if (apps_page) {
+        sw_build_apps_title(app, root, W, U, &c, top_h, pad_x);
+    } else if (theme_style()->layout_ui.home_show_tabs) {
         sw_build_tabs(app, root, W, U, &c, top_h, pad_x);
     } else {
         S.top_count = 0;
@@ -786,15 +1117,31 @@ static void sw_build(App *app, lv_obj_t *root_unused)
     S.clock = lh_label(root, clock_s, FONT_LG, c.text, 255, rx, sy, clk_w,
                        stat_h, LV_TEXT_ALIGN_RIGHT);
 
-    /* Collect the list early: the dock position and the cover block are
-     * resolved together from measured content sizes. */
+    /* Collect the games list or filtered app list early: the dock position
+     * and the content block are resolved together from measured sizes. */
     GameList list;
-    sw_collect(app, &list);
-    int n = sw_display_count(&list);
-    if (S.selected < 0) S.selected = 0;
-    if (S.selected >= n) S.selected = n - 1;
-    if (n <= 0) S.selected = 0;
-    sw_window_follow(n);
+    memset(&list, 0, sizeof(list));
+    int n = 0;
+    bool apps_all_tile = false;
+    if (apps_page) {
+        sw_apps_prepare(app);
+        int raw_n = app->app_filter_count;
+        int max_apps = sw_cfg_max();
+        apps_all_tile = !S.apps_all && raw_n > max_apps;
+        n = apps_all_tile ? max_apps + 1 : raw_n;
+        if (n <= 0) app->app_focus = 0;
+        else {
+            if (app->app_focus < 0) app->app_focus = 0;
+            if (app->app_focus >= n) app->app_focus = n - 1;
+        }
+    } else {
+        sw_collect(app, &list);
+        n = sw_display_count(&list);
+        if (S.selected < 0) S.selected = 0;
+        if (S.selected >= n) S.selected = n - 1;
+        if (n <= 0) S.selected = 0;
+        sw_window_follow(n);
+    }
 
     /* ── Bottom hint strip (auto height from measured font metrics) ── */
     int hint_line = lv_font_get_line_height(FONT_SM);
@@ -807,16 +1154,21 @@ static void sw_build(App *app, lv_obj_t *root_unused)
     lh_box(root, 0, sep_y, W, hint_h, 0, c.bg, LV_OPA_COVER);
     char sw_hint_fmt[192];
     snprintf(sw_hint_fmt, sizeof(sw_hint_fmt), "%s",
-             tr("{A} 启动  {X} 选项  {Y} 搜索  {B} 返回"));
+             tr(apps_page ? "{A} 打开  {X} 编辑  {Y} 新增  {B} 返回"
+                          : "{A} 启动  {X} 选项  {Y} 搜索  {B} 返回"));
     char sw_hint[224];
     ui_button_hint(app, sw_hint, sizeof(sw_hint), sw_hint_fmt);
     lh_label(root, sw_hint, FONT_SM, c.muted,
              225, pad_x, sep_y, W - pad_x * 2, hint_h,
              LV_TEXT_ALIGN_LEFT);
-    const char *right_hint = "Switch 首页";
-    if (S.zone == SW_ZONE_DOCK && S.dock_index >= 0 &&
-        S.dock_index < DOCK_COUNT)
+    const char *right_hint = apps_page ? "应用库" : "Switch 首页";
+    if (apps_page) {
+        if (S.apps_on_dock && S.dock_index >= 0 && S.dock_index < DOCK_COUNT)
+            right_hint = DOCK_LABELS[S.dock_index];
+    } else if (S.zone == SW_ZONE_DOCK && S.dock_index >= 0 &&
+               S.dock_index < DOCK_COUNT) {
         right_hint = DOCK_LABELS[S.dock_index];
+    }
     lh_label(root, right_hint, FONT_SM, c.muted, 185, pad_x,
              sep_y, W - pad_x * 2, hint_h, LV_TEXT_ALIGN_RIGHT);
 
@@ -846,205 +1198,623 @@ static void sw_build(App *app, lv_obj_t *root_unused)
     int item_x[SW_MAX_COLS];
     int item_h = 0, total_w = 0, icon_sz = 64;
     int area_top = top_h;
+    bool draw_dock = !(apps_page && S.apps_all);
+    if (!draw_dock) S.apps_on_dock = false;
     int dock_top = sep_y - dock_h - lh_px(24 * U);
     if (dock_top < area_top + 140) dock_top = area_top + 140;
     if (dock_top + dock_h > sep_y) dock_top = sep_y - dock_h;
-    int area_h = dock_top - area_top;
+    int area_h = draw_dock ? dock_top - area_top : sep_y - area_top;
     if (area_h < 140) area_h = 140;
 
-    for (int pass = 0; pass < 3; pass++) {
-        if (n > 0) {
-            int cfg_gap = theme_style()->layout_ui.home_cover_gap;
-            if (cfg_gap < 0) cfg_gap = 12;
-            int cover_gap = lh_px((float)cfg_gap * U);
-            int sz = (W - pad_x * 2 - cover_gap * (cover_cols - 1)) / cover_cols;
-            if (sz > (int)(area_h * 0.86f)) sz = (int)(area_h * 0.86f);
-            if (sz < 64) sz = 64;
-            icon_sz = sz;
-            item_h = icon_sz;
-            total_w = 0;
-            for (int j = 0; j < vis_n; j++) {
-                int i = page_start + j;
-                float ar = sw_is_all_tile(&list, i) ? 1.0f
-                                                     : sw_cover_aspect(list.items[i]);
-                int w = lh_px((float)icon_sz * ar);
-                if (w < lh_px(48 * U)) w = lh_px(48 * U);
-                item_w[j] = w;
-                total_w += w + (j > 0 ? cover_gap : 0);
-            }
-            if (total_w > avail && total_w > 0) {
-                float fit = (float)avail / (float)total_w;
-                item_h = lh_px((float)icon_sz * fit);
+    if (!apps_page) {
+        for (int pass = 0; pass < 3; pass++) {
+            if (n > 0) {
+                int cfg_gap = theme_style()->layout_ui.home_cover_gap;
+                if (cfg_gap < 0) cfg_gap = 12;
+                int cover_gap = lh_px((float)cfg_gap * U);
+                int sz = (W - pad_x * 2 - cover_gap * (cover_cols - 1)) / cover_cols;
+                if (sz > (int)(area_h * 0.86f)) sz = (int)(area_h * 0.86f);
+                if (sz < 64) sz = 64;
+                icon_sz = sz;
+                item_h = icon_sz;
                 total_w = 0;
                 for (int j = 0; j < vis_n; j++) {
-                    item_w[j] = lh_px((float)item_w[j] * fit);
-                    total_w += item_w[j] + (j > 0 ? cover_gap : 0);
+                    int i = page_start + j;
+                    float ar = sw_is_all_tile(&list, i) ? 1.0f
+                                                         : sw_cover_aspect(list.items[i]);
+                    int w = lh_px((float)icon_sz * ar);
+                    if (w < lh_px(48 * U)) w = lh_px(48 * U);
+                    item_w[j] = w;
+                    total_w += w + (j > 0 ? cover_gap : 0);
+                }
+                if (total_w > avail && total_w > 0) {
+                    float fit = (float)avail / (float)total_w;
+                    item_h = lh_px((float)icon_sz * fit);
+                    total_w = 0;
+                    for (int j = 0; j < vis_n; j++) {
+                        item_w[j] = lh_px((float)item_w[j] * fit);
+                        total_w += item_w[j] + (j > 0 ? cover_gap : 0);
+                    }
                 }
             }
         }
-        int block_h = item_h + ((n > 0) ? title_block : 0);
-        /* Cover+title block centred between the top bar and the dock; the
-         * dock centred between that block and the bottom hint strip. */
-        int nd = (top_h + block_h + 2 * sep_y - 2 * dock_h) / 3;
-        if (nd < top_h + 140) nd = top_h + 140;
-        if (nd + dock_h > sep_y) nd = sep_y - dock_h;
-        if (nd < top_h) nd = top_h;
-        dock_top = nd;
-        area_top = top_h;
-        area_h = dock_top - area_top;
-        if (area_h < 140) area_h = 140;
     }
     int radius = lh_px(30 * U);
     if (radius > icon_sz / 6) radius = icon_sz / 6;
     if (radius < 8) radius = 8;
 
-    /* Draw the rounded dock panel + circles. */
-    int total_dock_w = DOCK_COUNT * circle_norm +
-                       (DOCK_COUNT - 1) * dock_gap;
-    int side_pad = lh_px(30 * U);
-    if (total_dock_w + side_pad * 2 > W - pad_x * 2)
-        side_pad = lh_px(12 * U);
-    int panel_w = total_dock_w + side_pad * 2;
-    if (panel_w > W - lh_px(16 * U)) panel_w = W - lh_px(16 * U);
-    int panel_x = (W - panel_w) / 2;
-    int dx = panel_x + side_pad;
-    if (dx + total_dock_w > W - lh_px(8 * U))
-        dx = (W - total_dock_w) / 2;
-    /* Rounded dock panel wraps the circles with a small even gap; the circle
-     * row is centred both horizontally and vertically inside it. */
-    if (theme_style()->layout_ui.home_dock_panel) {
-        /* Semicircular pill ends on the dock panel. */
-        int dock_r = dock_h / 2;
-        lv_obj_t *dock_bar = lh_box(root, panel_x, dock_top, panel_w,
-                                    dock_h, dock_r, PAL.surface,
-                                    LV_OPA_COVER);
-        lv_obj_set_style_border_width(dock_bar, 1, 0);
-        lv_obj_set_style_border_color(dock_bar, lv_color_hex(c.line), 0);
-        lv_obj_set_style_border_opa(dock_bar, 130, 0);
-        lv_obj_set_style_shadow_width(dock_bar, lh_px(18 * U), 0);
-        lv_obj_set_style_shadow_color(dock_bar, lv_color_hex(0x000000), 0);
-        lv_obj_set_style_shadow_opa(dock_bar, 70, 0);
-        lv_obj_set_style_shadow_offset_y(dock_bar, lh_px(6 * U), 0);
-        lv_obj_remove_flag(dock_bar, LV_OBJ_FLAG_CLICKABLE);
-    }
-    int row_cy = dock_top + dock_h / 2;
-    for (int i = 0; i < DOCK_COUNT; i++) {
-        int sz = circle_norm;
-        int cx = dx + sz / 2;
-        int cy = row_cy;
-        bool focused = (S.zone == SW_ZONE_DOCK && S.dock_index == i);
-        lv_obj_t *circle = lh_box(root, cx - sz / 2, cy - sz / 2, sz, sz,
-                                  sz / 2, c.card, LV_OPA_COVER);
-        lv_obj_set_style_shadow_width(circle, lh_px(12 * U), 0);
-        lv_obj_set_style_shadow_color(circle, lv_color_hex(0x000000), 0);
-        lv_obj_set_style_shadow_opa(circle, focused ? 105 : 70, 0);
-        lv_obj_set_style_shadow_offset_y(circle, lh_px(4 * U), 0);
-        lv_obj_add_flag(circle, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(circle, sw_dock_clicked, LV_EVENT_CLICKED, app);
-        lv_obj_set_user_data(circle, (void *)(intptr_t)i);
-        S.dock_objs[i] = circle;
+    /* Draw the rounded dock panel + circles, except on the full-screen
+     * all-apps view which has no bottom dock bar. */
+    if (draw_dock) {
+        int total_dock_w = DOCK_COUNT * circle_norm +
+                           (DOCK_COUNT - 1) * dock_gap;
+        int side_pad = lh_px(30 * U);
+        if (total_dock_w + side_pad * 2 > W - pad_x * 2)
+            side_pad = lh_px(12 * U);
+        int panel_w = total_dock_w + side_pad * 2;
+        if (panel_w > W - lh_px(16 * U)) panel_w = W - lh_px(16 * U);
+        int panel_x = (W - panel_w) / 2;
+        int dx = panel_x + side_pad;
+        if (dx + total_dock_w > W - lh_px(8 * U))
+            dx = (W - total_dock_w) / 2;
+        /* Rounded dock panel wraps the circles with a small even gap; the
+         * circle row is centred both horizontally and vertically inside it. */
+        if (theme_style()->layout_ui.home_dock_panel) {
+            /* Semicircular pill ends on the dock panel. */
+            int dock_r = dock_h / 2;
+            lv_obj_t *dock_bar = lh_box(root, panel_x, dock_top, panel_w,
+                                        dock_h, dock_r, PAL.surface,
+                                        LV_OPA_COVER);
+            lv_obj_set_style_border_width(dock_bar, 1, 0);
+            lv_obj_set_style_border_color(dock_bar, lv_color_hex(c.line), 0);
+            lv_obj_set_style_border_opa(dock_bar, 130, 0);
+            lv_obj_set_style_shadow_width(dock_bar, lh_px(18 * U), 0);
+            lv_obj_set_style_shadow_color(dock_bar, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_shadow_opa(dock_bar, 70, 0);
+            lv_obj_set_style_shadow_offset_y(dock_bar, lh_px(6 * U), 0);
+            lv_obj_remove_flag(dock_bar, LV_OBJ_FLAG_CLICKABLE);
+        }
+        int row_cy = dock_top + dock_h / 2;
+        for (int i = 0; i < DOCK_COUNT; i++) {
+            int sz = circle_norm;
+            int cx = dx + sz / 2;
+            int cy = row_cy;
+            bool focused = apps_page ? (S.apps_on_dock && S.dock_index == i)
+                                     : (S.zone == SW_ZONE_DOCK && S.dock_index == i);
+            bool page_active = apps_page && i == DOCK_APPS;
+            lv_obj_t *circle = lh_box(root, cx - sz / 2, cy - sz / 2, sz, sz,
+                                      sz / 2, c.card, LV_OPA_COVER);
+            lv_obj_set_style_shadow_width(circle, lh_px(12 * U), 0);
+            lv_obj_set_style_shadow_color(circle, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_shadow_opa(circle, focused ? 105 : 70, 0);
+            lv_obj_set_style_shadow_offset_y(circle, lh_px(4 * U), 0);
+            lv_obj_add_flag(circle, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_event_cb(circle, sw_dock_clicked, LV_EVENT_CLICKED, app);
+            lv_obj_set_user_data(circle, (void *)(intptr_t)i);
+            S.dock_objs[i] = circle;
 
-        uint32_t ic_col = focused ? c.accent : c.muted;
-        if (i == DOCK_FAVORITES && !focused) ic_col = 0xFFE8272A;
-        int isz = sz * 47 / 100;
-        lv_obj_t *im = lh_icon(circle, (sz - isz) / 2, (sz - isz) / 2,
-                               isz, DOCK_ICONS[i], ic_col, 255);
-        (void)im;
-        dx += sz + dock_gap;
+            uint32_t ic_col = (focused || page_active) ? c.accent : c.muted;
+            if (i == DOCK_FAVORITES && !focused && !page_active) ic_col = 0xFFE8272A;
+            int isz = sz * 47 / 100;
+            lv_obj_t *im = lh_icon(circle, (sz - isz) / 2, (sz - isz) / 2,
+                                   isz, DOCK_ICONS[i], ic_col, 255);
+            (void)im;
+            dx += sz + dock_gap;
+        }
     }
 
-    /* ── Game carousel ────────────────────────────────────────── */
-    if (n <= 0) {
+    /* ── App grid (应用库) ─────────────────────────────────────── */
+    if (apps_page) {
+        int cols = sw_cfg_cols();
+        if (cols < 1) cols = 4;
+        if (cols > SW_MAX_COLS) cols = SW_MAX_COLS;
+        int cfg_gap = theme_style()->layout_ui.home_cover_gap;
+        if (cfg_gap < 0) cfg_gap = 12;
+        int gap = lh_px((float)cfg_gap * U);
+        if (gap < 4) gap = 4;
+        int avail_w = W - pad_x * 2;
+
+        /* Single-row app library mirrors the Switch home cover row: the
+         * selected app's name sits above the row, no captions under icons. */
+        int app_title_h = lv_font_get_line_height(FONT_LG);
+        int app_title_gap = lh_px(10 * U);
+        int app_title_block = app_title_gap + app_title_h + lh_px(6 * U);
+        int avail_h = area_h - lh_px(16 * U) - app_title_block;
+        if (avail_h < lh_px(120 * U)) avail_h = lh_px(120 * U);
+        int tile = (avail_w - gap * (cols - 1)) / cols;
+        if (tile > (int)(avail_h * 0.98f)) tile = (int)(avail_h * 0.98f);
+        if (tile < lh_px(96 * U)) tile = lh_px(96 * U);
+        int tile_r = lh_px(28 * U);
+        if (tile_r > tile / 5) tile_r = tile / 5;
+        if (tile_r < 10) tile_r = 10;
+        S.apps_cols = cols;
+        S.apps_rows = 1;
+
+        int per_page = cols;
+        /* Slide the visible window one item at a time (same behaviour as the
+         * Switch home cover row) instead of flipping whole pages. */
+        int vs = S.apps_view_start;
+        int max_start = n > per_page ? n - per_page : 0;
+        if (vs > max_start) vs = max_start;
+        if (vs < 0) vs = 0;
+        if (app->app_focus < vs) vs = app->app_focus;
+        else if (app->app_focus >= vs + per_page)
+            vs = app->app_focus - per_page + 1;
+        if (vs > max_start) vs = max_start;
+        if (vs < 0) vs = 0;
+        S.apps_view_start = vs;
+        app->app_page = 0;
+        int app_page_start = vs;
+        int app_vis = n - app_page_start;
+        if (app_vis > per_page) app_vis = per_page;
+        if (app_vis < 0) app_vis = 0;
+        bool grid_focused = !S.apps_on_dock && !S.apps_on_cats;
+
+        if (S.apps_all && n > 0) {
+            /* Full-screen all-apps layout: square artwork tiles in a 6-column
+             * grid across the whole screen, no captions under every tile;
+             * only the selected app's name floats near the focused tile. */
+            int gcols = W >= 1000 * U ? 6 : 5;
+            if (gcols > 6) gcols = 6;
+            int grows = 4;
+            int ggapx = lh_px(16 * U);
+            if (ggapx < 6) ggapx = 6;
+            int ggapy = lh_px(14 * U);
+            if (ggapy < 6) ggapy = 6;
+            int g_avail_w = W - pad_x * 2;
+            int g_avail_h = area_h - lh_px(12 * U);
+            int gtw = (g_avail_w - ggapx * (gcols - 1)) / gcols;
+            int gth = (g_avail_h - ggapy * (grows - 1)) / grows;
+            int gtile = gtw < gth ? gtw : gth;
+            if (gtile < lh_px(72 * U)) gtile = lh_px(72 * U);
+            S.apps_cols = gcols;
+            S.apps_rows = grows;
+            int per_page2 = gcols * grows;
+            int pages2 = (n + per_page2 - 1) / per_page2;
+            int page2 = app->app_focus / per_page2;
+            if (page2 < 0) page2 = 0;
+            if (page2 >= pages2) page2 = pages2 - 1;
+            int page_start2 = page2 * per_page2;
+            int vis2 = n - page_start2;
+            if (vis2 > per_page2) vis2 = per_page2;
+            if (vis2 < 0) vis2 = 0;
+            int used_rows = (vis2 + gcols - 1) / gcols;
+            if (used_rows < 1) used_rows = 1;
+            if (used_rows > grows) used_rows = grows;
+            int total_h2 = used_rows * gtile + (used_rows - 1) * ggapy;
+            int gy02 = area_top + (area_h - total_h2) / 2;
+            if (gy02 < area_top + lh_px(4 * U))
+                gy02 = area_top + lh_px(4 * U);
+            int tile_r2 = lh_px(20 * U);
+            if (tile_r2 > gtile / 5) tile_r2 = gtile / 5;
+            if (tile_r2 < 8) tile_r2 = 8;
+            int disc_inset = lh_px(10 * U);
+            int sel_x = 0, sel_y = 0, sel_valid = 0;
+            char sel_name[160] = "";
+            for (int fi = 0; fi < vis2; fi++) {
+                int fp = page_start2 + fi;
+                if (fp < 0 || fp >= app->app_filter_count) continue;
+                int gi = app->app_filter[fp];
+                if (gi < 0 || gi >= app->apps.count) continue;
+                AppEntry *entry = &app->apps.apps[gi];
+                int r = fi / gcols;
+                int col = fi % gcols;
+                /* Rows stay left-aligned on the same grid origin; a short
+                 * last row must not be centered. */
+                int grid_w = gcols * gtile + (gcols - 1) * ggapx;
+                int rx = (W - grid_w) / 2;
+                int x = rx + col * (gtile + ggapx);
+                int y = gy02 + r * (gtile + ggapy);
+                bool sel = fp == app->app_focus;
+                lv_obj_t *card = lh_box(root, x, y, gtile, gtile, tile_r2,
+                                        c.card, LV_OPA_COVER);
+                lv_obj_set_style_border_width(card, 1, 0);
+                lv_obj_set_style_border_color(card, lv_color_hex(c.line), 0);
+                lv_obj_set_style_border_opa(card, 160, 0);
+                lv_obj_set_style_shadow_width(card,
+                    sel ? lh_px(22 * U) : lh_px(6 * U), 0);
+                lv_obj_set_style_shadow_color(card, lv_color_hex(0x000000), 0);
+                lv_obj_set_style_shadow_opa(card, sel ? 120 : 45, 0);
+                lv_obj_set_style_shadow_offset_y(card, lh_px(6 * U), 0);
+                lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_add_flag(card, LV_OBJ_FLAG_SNAPPABLE);
+                lv_obj_add_event_cb(card, sw_app_clicked,
+                                    LV_EVENT_CLICKED, app);
+                sw_touch_attach(card, app);
+                lv_obj_set_user_data(card, (void *)(intptr_t)gi);
+                bool drew_icon = false;
+                if (entry->icon[0] && file_exists(entry->icon)) {
+                    char *src = ui_img_src(entry->icon);
+                    if (src) {
+                        lv_obj_t *img = lv_image_create(card);
+                        lv_obj_remove_style_all(img);
+                        lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+                        lv_obj_set_pos(img, 0, 0);
+                        lv_obj_set_size(img, gtile, gtile);
+                        lv_image_set_src(img, src);
+                        lv_image_set_inner_align(img,
+                                                 LV_IMAGE_ALIGN_CONTAIN);
+                        free(src);
+                        drew_icon = true;
+                    }
+                }
+                if (!drew_icon) {
+                    int dsz = gtile - disc_inset * 2;
+                    if (dsz < 12) dsz = 12;
+                    lv_obj_t *disc = lh_box(card, disc_inset, disc_inset,
+                                            dsz, dsz, dsz / 2,
+                                            sel ? c.accent : c.card,
+                                            LV_OPA_COVER);
+                    lv_obj_set_style_border_width(disc, 1, 0);
+                    lv_obj_set_style_border_color(disc,
+                        lv_color_hex(c.line), 0);
+                    lv_obj_set_style_border_opa(disc, 180, 0);
+                    char glyph[8] = {0};
+                    const char *p = entry->name[0] ? entry->name : "?";
+                    int bytes = 1;
+                    unsigned char ch = (unsigned char)*p;
+                    if ((ch & 0xE0) == 0xC0) bytes = 2;
+                    else if ((ch & 0xF0) == 0xE0) bytes = 3;
+                    else if ((ch & 0xF8) == 0xF0) bytes = 4;
+                    memcpy(glyph, p, (size_t)bytes);
+                    lh_label(disc, glyph, FONT_XL, 0xFFFFFFFF, 255,
+                             0, 0, dsz, dsz, LV_TEXT_ALIGN_CENTER);
+                }
+                if (sel) {
+                    sel_x = x;
+                    sel_y = y;
+                    sel_valid = 1;
+                    snprintf(sel_name, sizeof(sel_name), "%s", entry->name);
+                    if (grid_focused) ui_report_focus_widget(card);
+                }
+            }
+            if (sel_valid) {
+                int fw = ui_text_width(sel_name, (int)strlen(sel_name),
+                                       FONT_SM, 0) + lh_px(30 * U);
+                if (fw > W - pad_x * 2) fw = W - pad_x * 2;
+                int ph = lv_font_get_line_height(FONT_SM) + lh_px(12 * U);
+                int px = sel_x + (gtile - fw) / 2;
+                if (px < pad_x) px = pad_x;
+                if (px + fw > W - pad_x) px = W - pad_x - fw;
+                int py = sel_y + gtile + lh_px(6 * U);
+                if (py + ph > area_top + area_h - lh_px(2 * U))
+                    py = sel_y - ph - lh_px(6 * U);
+                if (py < area_top + lh_px(2 * U))
+                    py = area_top + lh_px(2 * U);
+                lv_obj_t *pill = lh_box(root, px, py, fw, ph, ph / 2,
+                                        c.card, LV_OPA_COVER);
+                lv_obj_set_style_border_width(pill, 1, 0);
+                lv_obj_set_style_border_color(pill, lv_color_hex(c.line), 0);
+                lv_obj_set_style_border_opa(pill, 200, 0);
+                lv_obj_set_style_shadow_width(pill, lh_px(12 * U), 0);
+                lv_obj_set_style_shadow_color(pill, lv_color_hex(0x000000), 0);
+                lv_obj_set_style_shadow_opa(pill, 110, 0);
+                lv_obj_set_style_shadow_offset_y(pill, lh_px(4 * U), 0);
+                lv_obj_remove_flag(pill, LV_OBJ_FLAG_CLICKABLE);
+                lh_label(pill, sel_name, FONT_SM, c.text, 255,
+                         lh_px(15 * U), 0, fw - lh_px(30 * U), ph,
+                         LV_TEXT_ALIGN_CENTER);
+            }
+        } else if (n <= 0) {
+            lh_label(root, tr("还没有应用"), FONT_XL, c.muted, 255, 0,
+                     area_top, W, area_h, LV_TEXT_ALIGN_CENTER);
+        } else {
+            /* Single-row app carousel is a real horizontally scrollable
+             * strip so touch dragging scrolls the row naturally; releasing
+             * snaps focus to the nearest card. */
+            int strip_h = app_title_block + tile;
+            int strip_y = area_top + (area_h - strip_h) / 2;
+            if (strip_y < area_top + lh_px(4 * U))
+                strip_y = area_top + lh_px(4 * U);
+            int pitch = tile + gap;
+            int strip_x = pad_x;
+            int strip_w = W - pad_x * 2;
+            int content_w = n * tile + (n - 1) * gap;
+            S.apps_cols = cols;
+            S.apps_rows = 1;
+            S.apps_tile = tile;
+            S.apps_gap_x = gap;
+            S.apps_pad_x = pad_x;
+            S.scroll_mode = 1;
+            S.app_item_count = n;
+            memset(S.app_cards, 0, sizeof(S.app_cards));
+            memset(S.app_titles, 0, sizeof(S.app_titles));
+            lv_obj_t *strip = lv_obj_create(root);
+            lv_obj_remove_style_all(strip);
+            lv_obj_set_pos(strip, strip_x, strip_y);
+            lv_obj_set_size(strip, strip_w, strip_h);
+            lv_obj_set_style_bg_opa(strip, LV_OPA_TRANSP, 0);
+            lv_obj_set_style_pad_all(strip, 0, 0);
+            lv_obj_set_scroll_dir(strip, LV_DIR_HOR);
+            lv_obj_set_scrollbar_mode(strip, LV_SCROLLBAR_MODE_OFF);
+            lv_obj_add_flag(strip, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_add_event_cb(strip, sw_apps_scroll_event,
+                                LV_EVENT_SCROLL_END, app);
+            lv_obj_t *sp_l = lh_box(strip, 0, 0, 1, 1, 0, c.bg,
+                                    LV_OPA_TRANSP);
+            lv_obj_remove_flag(sp_l, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_remove_flag(sp_l, LV_OBJ_FLAG_SNAPPABLE);
+            lv_obj_t *sp_r = lh_box(strip, content_w - 1, 0, 1, 1, 0,
+                                    c.bg, LV_OPA_TRANSP);
+            lv_obj_remove_flag(sp_r, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_remove_flag(sp_r, LV_OBJ_FLAG_SNAPPABLE);
+
+            int title_y = (app_title_block - app_title_h) / 2;
+            for (int fi = 0; fi < n; fi++) {
+                int fp = fi;
+                bool is_all_tile = apps_all_tile && fp == n - 1;
+                AppEntry *entry = NULL;
+                int gi = -1;
+                if (!is_all_tile) {
+                    if (fp < 0 || fp >= app->app_filter_count) continue;
+                    gi = app->app_filter[fp];
+                    if (gi < 0 || gi >= app->apps.count) continue;
+                    entry = &app->apps.apps[gi];
+                }
+                int x = fi * pitch;
+                int y = app_title_block;
+                bool sel = fp == app->app_focus;
+                if (is_all_tile) {
+                    int d = tile * 76 / 100;
+                    if (d < lh_px(72 * U)) d = lh_px(72 * U);
+                    int cx = x + (tile - d) / 2;
+                    int cy = y + (tile - d) / 2;
+                    lv_obj_t *circle = lh_box(strip, cx, cy, d, d, d / 2,
+                                              c.card, LV_OPA_COVER);
+                    lv_obj_set_style_border_width(circle, 1, 0);
+                    lv_obj_set_style_border_color(circle,
+                        lv_color_hex(c.line), 0);
+                    lv_obj_set_style_border_opa(circle, 170, 0);
+                    lv_obj_set_style_shadow_width(circle,
+                        sel ? lh_px(34 * U) : lh_px(8 * U), 0);
+                    lv_obj_set_style_shadow_color(circle,
+                        lv_color_hex(0x000000), 0);
+                    lv_obj_set_style_shadow_opa(circle, sel ? 130 : 55, 0);
+                    lv_obj_set_style_shadow_offset_y(circle,
+                        lh_px(10 * U), 0);
+                    lv_obj_add_flag(circle, LV_OBJ_FLAG_CLICKABLE);
+                    lv_obj_add_flag(circle, LV_OBJ_FLAG_SNAPPABLE);
+                    lv_obj_add_event_cb(circle, sw_app_all_clicked,
+                                        LV_EVENT_CLICKED, app);
+                    int sq = d * 14 / 100;
+                    if (sq < 8) sq = 8;
+                    int sqg = d * 4 / 100;
+                    if (sqg < 3) sqg = 3;
+                    int gw = sq * 2 + sqg;
+                    int gx = (d - gw) / 2;
+                    int gyi = (d - gw) / 2;
+                    for (int gr = 0; gr < 2; gr++) {
+                        for (int gc = 0; gc < 2; gc++) {
+                            lv_obj_t *b = lh_box(circle,
+                                gx + gc * (sq + sqg),
+                                gyi + gr * (sq + sqg), sq, sq,
+                                lh_px(4 * U),
+                                sel ? c.text : c.muted, 255);
+                            lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
+                        }
+                    }
+                    lv_obj_t *tl = lh_label(strip, tr("显示全部应用"),
+                             FONT_LG, c.text, 255, x, title_y, tile,
+                             app_title_h, LV_TEXT_ALIGN_CENTER);
+                    if (!sel) lv_obj_add_flag(tl, LV_OBJ_FLAG_HIDDEN);
+                    S.app_cards[fi] = circle;
+                    S.app_titles[fi] = tl;
+                    if (sel) ui_report_focus_widget(circle);
+                    continue;
+                }
+                lv_obj_t *card = lh_box(strip, x, y, tile, tile, tile_r,
+                                        c.card, LV_OPA_COVER);
+                lv_obj_set_style_border_width(card, 1, 0);
+                lv_obj_set_style_border_color(card,
+                    lv_color_hex(c.line), 0);
+                lv_obj_set_style_border_opa(card, 160, 0);
+                lv_obj_set_style_shadow_width(card,
+                    sel ? lh_px(34 * U) : lh_px(8 * U), 0);
+                lv_obj_set_style_shadow_color(card, lv_color_hex(0x000000), 0);
+                lv_obj_set_style_shadow_opa(card, sel ? 130 : 55, 0);
+                lv_obj_set_style_shadow_offset_y(card, lh_px(10 * U), 0);
+                lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_add_event_cb(card, sw_app_clicked,
+                                    LV_EVENT_CLICKED, app);
+                lv_obj_set_user_data(card, (void *)(intptr_t)gi);
+                bool drew_icon = false;
+                if (entry->icon[0] && file_exists(entry->icon)) {
+                    char *src = ui_img_src(entry->icon);
+                    if (src) {
+                        lv_obj_t *img = lv_image_create(card);
+                        lv_obj_remove_style_all(img);
+                        lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+                        lv_obj_set_pos(img, 0, 0);
+                        lv_obj_set_size(img, tile, tile);
+                        lv_image_set_src(img, src);
+                        lv_image_set_inner_align(img,
+                                                 LV_IMAGE_ALIGN_CONTAIN);
+                        free(src);
+                        drew_icon = true;
+                    }
+                }
+                if (!drew_icon) {
+                    lv_obj_t *disc = lh_box(card, lh_px(20 * U),
+                                            lh_px(20 * U),
+                                            tile - lh_px(40 * U),
+                                            tile - lh_px(40 * U),
+                                            (tile - lh_px(40 * U)) / 2,
+                                            sel ? c.accent : c.card,
+                                            LV_OPA_COVER);
+                    lv_obj_set_style_border_width(disc, 1, 0);
+                    lv_obj_set_style_border_color(disc,
+                        lv_color_hex(c.line), 0);
+                    lv_obj_set_style_border_opa(disc, 180, 0);
+                    char glyph[8] = {0};
+                    const char *p = entry->name[0] ? entry->name : "?";
+                    int bytes = 1;
+                    unsigned char ch = (unsigned char)*p;
+                    if ((ch & 0xE0) == 0xC0) bytes = 2;
+                    else if ((ch & 0xF0) == 0xE0) bytes = 3;
+                    else if ((ch & 0xF8) == 0xF0) bytes = 4;
+                    memcpy(glyph, p, (size_t)bytes);
+                    lh_label(disc, glyph, FONT_HERO, 0xFFFFFFFF, 255,
+                             0, 0, tile - lh_px(40 * U),
+                             tile - lh_px(40 * U), LV_TEXT_ALIGN_CENTER);
+                }
+                lv_obj_t *tl = lh_label(strip, entry->name, FONT_LG,
+                         c.text, 255, x, title_y, tile, app_title_h,
+                         LV_TEXT_ALIGN_CENTER);
+                if (!sel) lv_obj_add_flag(tl, LV_OBJ_FLAG_HIDDEN);
+                S.app_cards[fi] = card;
+                S.app_titles[fi] = tl;
+                if (sel) ui_report_focus_widget(card);
+            }
+            lv_obj_update_layout(strip);
+            int scroll_x = app->app_focus * pitch;
+            int max_scroll = content_w - strip_w;
+            if (max_scroll < 0) max_scroll = 0;
+            if (scroll_x < 0) scroll_x = 0;
+            if (scroll_x > max_scroll) scroll_x = max_scroll;
+            lv_obj_scroll_to_x(strip, scroll_x, LV_ANIM_OFF);
+        }
+        if (draw_dock && S.apps_on_dock && S.dock_index >= 0 &&
+            S.dock_index < DOCK_COUNT && S.dock_objs[S.dock_index])
+            ui_report_focus_widget(S.dock_objs[S.dock_index]);
+    } else if (n <= 0) {
         lh_label(root, "还没有游戏", FONT_XL, c.muted, 255, 0, area_top,
                  W, area_h, LV_TEXT_ALIGN_CENTER);
     } else {
+        /* Switch home game row: same native momentum carousel as the app
+         * library so touch dragging follows the finger and coasts. */
+        int cover_cols = sw_cfg_cols();
+        if (cover_cols < 1) cover_cols = 4;
+        if (cover_cols > SW_MAX_COLS) cover_cols = SW_MAX_COLS;
         int cfg_gap = theme_style()->layout_ui.home_cover_gap;
         if (cfg_gap < 0) cfg_gap = 12;
         int cover_gap = lh_px((float)cfg_gap * U);
-        /* Four visible covers spread evenly across the row: when some covers
-         * are narrower (portrait aspect), grow the gaps instead of leaving
-         * them huddled on the left. */
-        int sum_w = 0;
-        for (int j = 0; j < vis_n; j++) sum_w += item_w[j];
-        int gap_use = cover_gap;
-        if (vis_n == cover_cols && vis_n > 1) {
-            int spare = avail - sum_w;
-            if (spare > 0) {
-                int g = spare / (vis_n - 1);
-                if (g > gap_use) gap_use = g;
-            }
-        }
-        int row_w_actual = sum_w + gap_use * (vis_n - 1);
-        int row_x = (W - row_w_actual) / 2;
-        if (row_x < pad_x) row_x = pad_x;
-        int xcur = row_x;
-        for (int j = 0; j < vis_n; j++) {
-            item_x[j] = xcur;
-            xcur += item_w[j] + gap_use;
-        }
-        int block_h = item_h + title_block;
-        int block_top = (area_top + dock_top) / 2 - block_h / 2;
-        if (block_top < top_h + lh_px(4 * U))
-            block_top = top_h + lh_px(4 * U);
-        int y0 = block_top + title_block;
-        /* Draw the selected cover last so its ring/shadow stays on top. */
-        for (int pass = 0; pass < 2; pass++) {
-            for (int j = 0; j < vis_n; j++) {
-                int i = page_start + j;
-                bool sel = i == S.selected;
-                if ((pass == 0) == sel) continue;
-                int x = item_x[j];
-                int w = item_w[j];
-                bool all_tile = sw_is_all_tile(&list, i);
-                lv_obj_t *card;
-                if (all_tile) {
-                    card = lh_box(root, x, y0, w, item_h, radius,
-                                  c.card, LV_OPA_COVER);
-                    lv_obj_set_style_border_width(card, 1, 0);
-                    lv_obj_set_style_border_color(card, lv_color_hex(c.line), 0);
-                    lv_obj_set_style_border_opa(card, 170, 0);
-                    lh_label(card, "显示所有游戏", FONT_LG, c.text, 255,
-                             0, 0, w, item_h, LV_TEXT_ALIGN_CENTER);
-                } else {
-                    Game *g = list.items[i];
-                    card = lh_cover(root, g, x, y0, w, item_h,
-                                    radius, true, true, FONT_XXL,
-                                    0xFFFFFFFF);
+        if (cover_gap < 4) cover_gap = 4;
+        int htitle_h = lv_font_get_line_height(FONT_LG);
+        int htitle_gap = lh_px(10 * U);
+        int htitle_block = htitle_gap + htitle_h + lh_px(6 * U);
+        int avail_w2 = W - pad_x * 2;
+        int sz = (avail_w2 - cover_gap * (cover_cols - 1)) / cover_cols;
+        int max_h2 = (int)((area_h - lh_px(16 * U) - htitle_block) * 0.98f);
+        if (sz > max_h2) sz = max_h2;
+        if (sz < lh_px(96 * U)) sz = lh_px(96 * U);
+        int pitch2 = sz + cover_gap;
+        int strip_x2 = pad_x;
+        int strip_w2 = W - pad_x * 2;
+        int strip_h2 = htitle_block + sz;
+        int strip_y2 = area_top + (area_h - strip_h2) / 2;
+        if (strip_y2 < area_top + lh_px(4 * U))
+            strip_y2 = area_top + lh_px(4 * U);
+        int content_w2 = n * sz + (n - 1) * cover_gap;
+        S.apps_tile = sz;
+        S.apps_gap_x = cover_gap;
+        S.apps_pad_x = pad_x;
+        S.scroll_mode = 2;
+        S.app_item_count = n;
+        memset(S.app_cards, 0, sizeof(S.app_cards));
+        memset(S.app_titles, 0, sizeof(S.app_titles));
+        lv_obj_t *strip = lv_obj_create(root);
+        lv_obj_remove_style_all(strip);
+        lv_obj_set_pos(strip, strip_x2, strip_y2);
+        lv_obj_set_size(strip, strip_w2, strip_h2);
+        lv_obj_set_style_bg_opa(strip, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_pad_all(strip, 0, 0);
+        lv_obj_set_scroll_dir(strip, LV_DIR_HOR);
+        lv_obj_set_scrollbar_mode(strip, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_add_flag(strip, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(strip, sw_apps_scroll_event,
+                            LV_EVENT_SCROLL_END, app);
+        lv_obj_t *sp_l = lh_box(strip, 0, 0, 1, 1, 0, c.bg,
+                                LV_OPA_TRANSP);
+        lv_obj_remove_flag(sp_l, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *sp_r = lh_box(strip, content_w2 - 1, 0, 1, 1, 0,
+                                c.bg, LV_OPA_TRANSP);
+        lv_obj_remove_flag(sp_r, LV_OBJ_FLAG_CLICKABLE);
+        bool show_names = theme_style()->layout_ui.home_show_names;
+        int title_y2 = (htitle_block - htitle_h) / 2;
+        int radius = lh_px(30 * U);
+        if (radius > sz / 6) radius = sz / 6;
+        if (radius < 8) radius = 8;
+        for (int i = 0; i < n; i++) {
+            bool all_tile = sw_is_all_tile(&list, i);
+            bool sel = i == S.selected;
+            int x = i * pitch2;
+            int y = htitle_block;
+            lv_obj_t *card = NULL;
+            if (all_tile) {
+                int d = sz * 76 / 100;
+                if (d < lh_px(72 * U)) d = lh_px(72 * U);
+                int cx = x + (sz - d) / 2;
+                int cy = y + (sz - d) / 2;
+                card = lh_box(strip, cx, cy, d, d, d / 2, c.card,
+                              LV_OPA_COVER);
+                lv_obj_set_style_border_width(card, 1, 0);
+                lv_obj_set_style_border_color(card, lv_color_hex(c.line), 0);
+                lv_obj_set_style_border_opa(card, 170, 0);
+                int sq = d * 14 / 100;
+                if (sq < 8) sq = 8;
+                int sqg = d * 4 / 100;
+                if (sqg < 3) sqg = 3;
+                int gw = sq * 2 + sqg;
+                int gx = (d - gw) / 2;
+                int gyi = (d - gw) / 2;
+                for (int gr = 0; gr < 2; gr++) {
+                    for (int gc = 0; gc < 2; gc++) {
+                        lv_obj_t *b = lh_box(card,
+                            gx + gc * (sq + sqg),
+                            gyi + gr * (sq + sqg), sq, sq,
+                            lh_px(4 * U),
+                            sel ? c.text : c.muted, 255);
+                        lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
+                    }
                 }
-                lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-                lv_obj_add_event_cb(card, sw_card_clicked, LV_EVENT_CLICKED, app);
-                lv_obj_set_user_data(card, (void *)(intptr_t)i);
-                if (sel) {
-                    lv_obj_set_style_shadow_width(card, lh_px(34 * U), 0);
-                    lv_obj_set_style_shadow_offset_y(card, lh_px(12 * U), 0);
-                    lv_obj_set_style_shadow_color(card, lv_color_hex(0x000000), 0);
-                    lv_obj_set_style_shadow_opa(card, 120, 0);
-                    ui_report_focus_widget(card);
-                }
+            } else {
+                Game *g = list.items[i];
+                card = lh_cover(strip, g, x, y, sz, sz, radius, true, true,
+                                FONT_XXL, 0xFFFFFFFF);
             }
+            lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_event_cb(card, sw_card_clicked, LV_EVENT_CLICKED, app);
+            lv_obj_set_user_data(card, (void *)(intptr_t)i);
+            if (sel) {
+                lv_obj_set_style_shadow_width(card, lh_px(34 * U), 0);
+                lv_obj_set_style_shadow_offset_y(card, lh_px(12 * U), 0);
+                lv_obj_set_style_shadow_color(card, lv_color_hex(0x000000), 0);
+                lv_obj_set_style_shadow_opa(card, 120, 0);
+            }
+            lv_obj_t *tl = NULL;
+            if (show_names) {
+                const char *tname = all_tile ? "显示所有游戏"
+                                             : lh_game_name(list.items[i]);
+                tl = lh_label(strip, tname, FONT_LG, c.text, 255,
+                              x, title_y2, sz, htitle_h,
+                              LV_TEXT_ALIGN_CENTER);
+                if (!sel) lv_obj_add_flag(tl, LV_OBJ_FLAG_HIDDEN);
+            }
+            S.app_cards[i] = card;
+            S.app_titles[i] = tl;
+            if (sel) ui_report_focus_widget(card);
         }
-        /* Show the selected game's title above its cover. */
-        Game *sel_game = (!sw_is_all_tile(&list, S.selected) &&
-                          S.selected >= 0 && S.selected < list.count)
-                             ? list.items[S.selected] : NULL;
-        int sel_j = S.selected - page_start;
-        if (sel_game && theme_style()->layout_ui.home_show_names &&
-            sel_j >= 0 && sel_j < vis_n) {
-            int name_y = y0 - name_h - name_gap;
-            if (name_y < top_h + lh_px(4 * U)) name_y = top_h + lh_px(4 * U);
-            lh_title_with_lock(root, sel_game, lh_game_name(sel_game),
-                               FONT_LG, c.text, 255,
-                               item_x[sel_j], name_y, item_w[sel_j], name_h,
-                               LV_TEXT_ALIGN_CENTER);
-        }
+        lv_obj_update_layout(strip);
+        int scroll_x = S.selected * pitch2;
+        int max_scroll = content_w2 - strip_w2;
+        if (max_scroll < 0) max_scroll = 0;
+        if (scroll_x < 0) scroll_x = 0;
+        if (scroll_x > max_scroll) scroll_x = max_scroll;
+        lv_obj_scroll_to_x(strip, scroll_x, LV_ANIM_OFF);
     }
     game_list_free(&list);
 
-    if (S.zone == SW_ZONE_DOCK && S.dock_index >= 0 &&
-        S.dock_index < DOCK_COUNT && S.dock_objs[S.dock_index])
+    if (!apps_page && !S.apps_all && S.zone == SW_ZONE_DOCK &&
+        S.dock_index >= 0 && S.dock_index < DOCK_COUNT &&
+        S.dock_objs[S.dock_index])
         ui_report_focus_widget(S.dock_objs[S.dock_index]);
 
     if (S.picker_open) sw_draw_picker(app, root, W, H, U, &c);
+    if (apps_page && S.apps_all) sw_touch_attach(root, app);
+    if (apps_page && !S.apps_all) {
+        g_sw_touch.active = false;
+        g_sw_touch.consumed = false;
+    }
     sw_update_status(app);
 }
 
@@ -1204,6 +1974,217 @@ static bool sw_input(App *app, InputAction action)
         return true;
     }
     game_list_free(&list);
+    return true;
+}
+
+static bool sw_apps_input(App *app, InputAction action)
+{
+    if (!app || action == IN_NONE) return false;
+    sw_apps_prepare(app);
+    int raw_n = app->app_filter_count;
+    int max_apps = sw_cfg_max();
+    bool all_tile = !S.apps_all && raw_n > max_apps;
+    int total = all_tile ? max_apps + 1 : raw_n;
+    if (total <= 0) app->app_focus = 0;
+    else {
+        if (app->app_focus < 0) app->app_focus = 0;
+        if (app->app_focus >= total) app->app_focus = total - 1;
+    }
+
+    if (action == IN_LB || action == IN_RB) {
+        if (!S.apps_all) {
+            /* Touch swipe left/right (routed as RB/LB by the root gesture
+             * handler) steps through the single-row app carousel one item. */
+            int dir = action == IN_RB ? 1 : -1;
+            if (total > 0 && app->app_focus + dir >= 0 &&
+                app->app_focus + dir < total)
+                app->app_focus += dir;
+            audio_play(SND_NAV);
+            app_rebuild(app);
+            return true;
+        }
+        static int64_t last_sw_cat_ms;
+        int64_t now = lv_tick_get();
+        if (now - last_sw_cat_ms < 220 && last_sw_cat_ms != 0) return true;
+        last_sw_cat_ms = now;
+        int cats = apps_category_count();
+        if (cats > 0) {
+            int step = action == IN_LB ? -1 : 1;
+            int cat = apps_category_index(app->app_cat);
+            cat = (cat + step + cats) % cats;
+            S.apps_on_dock = false;
+            S.apps_on_cats = false;
+            S.apps_view_start = 0;
+            app->app_focus = 0;
+            app_set_app_category(app, apps_category_id(cat));
+            audio_play(SND_NAV);
+            app_rebuild(app);
+        }
+        return true;
+    }
+
+    if (S.apps_all) S.apps_on_dock = false;
+    if (S.apps_on_dock) {
+        if (action == IN_LEFT || action == IN_RIGHT) {
+            int dir = action == IN_LEFT ? -1 : 1;
+            S.dock_index = (S.dock_index + dir + DOCK_COUNT) % DOCK_COUNT;
+            audio_play(SND_NAV);
+            app_rebuild(app);
+            return true;
+        }
+        if (action == IN_UP) {
+            S.apps_on_dock = false;
+            S.apps_on_cats = false;
+            audio_play(SND_NAV);
+            app_rebuild(app);
+            return true;
+        }
+        if (action == IN_CONFIRM || action == IN_A) {
+            sw_activate_dock(app, S.dock_index);
+            return true;
+        }
+        if (action == IN_CANCEL || action == IN_B || action == IN_PAD_BACK) {
+            S.apps_on_dock = false;
+            audio_play(SND_BACK);
+            app_rebuild(app);
+            return true;
+        }
+        if (action == IN_Y || action == IN_START) {
+            app_open_tool_menu(app);
+            return true;
+        }
+        return true;
+    }
+
+    if (S.apps_all) {
+        int gcols = S.apps_cols > 0 ? S.apps_cols : 8;
+        int f = app->app_focus;
+        if (action == IN_LEFT) {
+            if (f > 0) app->app_focus = f - 1;
+            audio_play(SND_NAV);
+            app_rebuild(app);
+            return true;
+        }
+        if (action == IN_RIGHT) {
+            if (f + 1 < total) app->app_focus = f + 1;
+            audio_play(SND_NAV);
+            app_rebuild(app);
+            return true;
+        }
+        if (action == IN_UP) {
+            if (f >= gcols) app->app_focus = f - gcols;
+            audio_play(SND_NAV);
+            app_rebuild(app);
+            return true;
+        }
+        if (action == IN_DOWN) {
+            if (f + gcols < total) {
+                app->app_focus = f + gcols;
+                audio_play(SND_NAV);
+                app_rebuild(app);
+                return true;
+            }
+            /* Full-screen all-apps view has no bottom dock: DOWN on the last
+             * row is a no-op when there are no more apps below. */
+            return true;
+        }
+    }
+
+    if (action == IN_LEFT) {
+        if (total > 0 && app->app_focus > 0) app->app_focus--;
+        audio_play(SND_NAV);
+        app_rebuild(app);
+        return true;
+    }
+    if (action == IN_RIGHT) {
+        if (total > 0 && app->app_focus + 1 < total) app->app_focus++;
+        audio_play(SND_NAV);
+        app_rebuild(app);
+        return true;
+    }
+    if (action == IN_UP) {
+        return true;
+    }
+    if (action == IN_DOWN) {
+        S.apps_on_dock = true;
+        S.dock_index = DOCK_APPS;
+        audio_play(SND_NAV);
+        app_rebuild(app);
+        return true;
+    }
+    bool on_all_tile = all_tile && app->app_focus == total - 1;
+    if (action == IN_CONFIRM || action == IN_A) {
+        if (on_all_tile) {
+            S.apps_all = true;
+            S.apps_on_cats = false;
+            S.apps_on_dock = false;
+            S.apps_view_start = 0;
+            app->app_focus = 0;
+            audio_play(SND_ENTER);
+            app_rebuild(app);
+            return true;
+        }
+        if (!on_all_tile && total > 0 && app->app_focus >= 0 &&
+            app->app_focus < app->app_filter_count) {
+            int gi = app->app_filter[app->app_focus];
+            if (gi >= 0 && gi < app->apps.count) {
+                audio_play(SND_ENTER);
+                app_launch_app_entry(app, gi);
+            }
+        }
+        return true;
+    }
+    if (action == IN_X) {
+        if (!on_all_tile && total > 0 && app->app_focus >= 0 &&
+            app->app_focus < app->app_filter_count) {
+            int gi = app->app_filter[app->app_focus];
+            if (gi >= 0 && gi < app->apps.count) {
+                audio_play(SND_NAV);
+                app_open_app_editor(app, gi);
+            }
+        }
+        return true;
+    }
+    if (action == IN_Y) {
+        int idx = apps_add(&app->apps, "新应用", "true");
+        if (idx >= 0) {
+            S.apps_all = false;
+            S.apps_on_cats = false;
+            S.apps_view_start = 0;
+            app_set_app_category(app, "all");
+            app->app_focus = app->app_filter_count > 0
+                                 ? app->app_filter_count - 1 : 0;
+            app_open_app_editor(app, idx);
+        }
+        return true;
+    }
+    if (action == IN_START) {
+        app_open_tool_menu(app);
+        return true;
+    }
+    if (action == IN_SELECT) {
+        app->modal = MODAL_HELP;
+        ui_build_modal(app);
+        return true;
+    }
+    if (action == IN_CANCEL || action == IN_B || action == IN_PAD_BACK) {
+        if (S.apps_all) {
+            S.apps_all = false;
+            S.apps_view_start = 0;
+            app->app_focus = 0;
+            audio_play(SND_BACK);
+            app_rebuild(app);
+            return true;
+        }
+        S.apps_on_dock = false;
+        S.apps_on_cats = false;
+        S.apps_all = false;
+        S.apps_view_start = 0;
+        S.zone = SW_ZONE_GAMES;
+        audio_play(SND_BACK);
+        app_goto_screen(app, SCREEN_HOME);
+        return true;
+    }
     return true;
 }
 
@@ -4990,12 +5971,8 @@ static void ii_home_tile_clicked(lv_event_t *e)
     if (H_xmenu_open || H_move_active) return;
     int slot = (int)(intptr_t)lv_obj_get_user_data((lv_obj_t *)lv_event_get_target(e));
     if (slot < 0 || slot >= H_pick_count) return;
-    if (slot == H_selected) {
-        ii_home_launch(app);
-        return;
-    }
-    audio_play(SND_NAV);
     ii_home_set_selected(app, slot);
+    ii_home_launch(app);
 }
 
 static void ii_home_dock_clicked(lv_event_t *e)
@@ -6991,25 +7968,17 @@ static void ii_apps_tile_clicked(lv_event_t *e)
     if (!app) return;
     int fp = (int)(intptr_t)lv_obj_get_user_data((lv_obj_t *)lv_event_get_target(e));
     if (fp < 0 || fp >= app->app_filter_count) return;
-    if (fp == app->app_focus) {
-        int idx = app->app_filter[fp];
-        if (idx >= 0 && idx < app->apps.count) {
-            audio_play(SND_ENTER);
-            app_launch_app_entry(app, idx);
-        }
-        return;
-    }
     int total = app->app_filter_count;
     int cols = A_cols > 0 ? A_cols : 8;
     int rows = A_rows > 0 ? A_rows : 3;
-    int old_page = ii_apps_page_for_focus(app, total, cols, rows,
-                                          app->app_focus, NULL);
     int new_page = ii_apps_page_for_focus(app, total, cols, rows, fp, NULL);
     app->app_focus = fp;
     app->app_page = new_page;
-    audio_play(SND_NAV);
-    if (new_page != old_page) app_rebuild(app);
-    else ii_apps_apply_focus(app, fp);
+    int idx = app->app_filter[fp];
+    if (idx >= 0 && idx < app->apps.count) {
+        audio_play(SND_ENTER);
+        app_launch_app_entry(app, idx);
+    }
 }
 
 static void ii_apps_dock_clicked(lv_event_t *e)
@@ -9440,7 +10409,10 @@ static void lh_update(App *app)
 }
 static bool lh_input(App *app, InputAction action)
 {
-    if (strcmp(lh_profile(), "switch") == 0) return sw_input(app, action);
+    if (strcmp(lh_profile(), "switch") == 0) {
+        if (app && app->screen == SCREEN_APPS) return sw_apps_input(app, action);
+        return sw_input(app, action);
+    }
     return ii_input(app, action);
 }
 static void lh_clamp(App *app)
@@ -9450,7 +10422,10 @@ static void lh_clamp(App *app)
 }
 static Game *lh_focused(App *app)
 {
-    if (strcmp(lh_profile(), "switch") == 0) return sw_focused(app);
+    if (strcmp(lh_profile(), "switch") == 0) {
+        if (app && app->screen == SCREEN_APPS) return NULL;
+        return sw_focused(app);
+    }
     return ii_focused(app);
 }
 static bool lh_at_top_edge(App *app)

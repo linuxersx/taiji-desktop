@@ -143,8 +143,8 @@ typedef struct {
     lv_obj_t *status_items[5];
     int status_kinds[5];
     int status_item_count;
-    lv_obj_t *files_rows[128];
-    lv_obj_t *files_marks[128];
+    lv_obj_t *files_rows[48];
+    lv_obj_t *files_marks[48];
     int files_row_count;
     lv_obj_t *files_side_rows[48];
     int files_side_row_count;

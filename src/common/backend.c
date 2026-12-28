@@ -1108,11 +1108,18 @@ bool backend_init(Backend *b, int width, int height, BackendInputCb cb, void *us
     lv_indev_set_type(b->pointer, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(b->pointer, pointer_read_cb);
     lv_indev_set_user_data(b->pointer, b);
+    /* Poll the pointer at display rate (120 Hz), not LVGL's default 30 Hz
+     * timer, so drags track the finger every frame like Android/iOS. */
+    if (g_refresh_effective > 0) {
+        lv_timer_t *pt = lv_indev_get_read_timer(b->pointer);
+        if (pt) lv_timer_set_period(pt, (uint32_t)(1000 / g_refresh_effective));
+    }
     /* Android-like touch slop: a finger tap wobbles a few pixels.  Keep it a
      * click instead of turning it into a scroll. */
-    lv_indev_set_scroll_limit(b->pointer, 20);
-    /* Keep touch scrolling gliding a little longer after the finger lifts. */
-    lv_indev_set_scroll_throw(b->pointer, 16);
+    lv_indev_set_scroll_limit(b->pointer, 10);
+    /* Exponential fling deceleration tuned for 8 ms polling (~0.25%/ms like
+     * the normal iOS/mobile scroll curve). */
+    lv_indev_set_scroll_throw(b->pointer, 3);
 
     /* Open already connected controllers. */
     {
@@ -1426,6 +1433,10 @@ void backend_set_refresh_limit(Backend *b, int hz)
         lv_timer_t *rt = lv_display_get_refr_timer(b->display);
         if (rt && g_refresh_effective > 0)
             lv_timer_set_period(rt, (uint32_t)(1000 / g_refresh_effective));
+    }
+    if (b && b->pointer && g_refresh_effective > 0) {
+        lv_timer_t *pt = lv_indev_get_read_timer(b->pointer);
+        if (pt) lv_timer_set_period(pt, (uint32_t)(1000 / g_refresh_effective));
     }
     fprintf(stderr, "[taiji] refresh limit: %d Hz (effective %d)\n",
             g_refresh_limit, g_refresh_effective);
