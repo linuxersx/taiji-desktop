@@ -251,7 +251,7 @@ static void *store_refresh_worker(void *arg)
         usable++;
         StorePackageList one = {0};
         if (b->refresh(b, &one, NULL, err, sizeof(err))) {
-            store_cache_save(b->source, &one);
+            if (one.count > 0) store_cache_save(b->source, &one);
             for (int k = 0; k < one.count; k++) store_list_push(&result, &one.items[k]);
         } else {
             ok = false;
@@ -501,9 +501,17 @@ void app_store_poll(App *app)
     }
     if (app->store_refresh_done) {
         pthread_mutex_lock(&g_store_lock);
-        store_list_free(&app->store_all);
-        app->store_all = app->store_refresh_result;
-        memset(&app->store_refresh_result, 0, sizeof(app->store_refresh_result));
+        bool refresh_ok = app->store_refresh_ok;
+        if (refresh_ok || app->store_all.count == 0) {
+            store_list_free(&app->store_all);
+            app->store_all = app->store_refresh_result;
+            memset(&app->store_refresh_result, 0, sizeof(app->store_refresh_result));
+        } else {
+            /* Keep the last good package list (and its cache) when a refresh
+             * fails, while still surfacing the error hint. */
+            store_list_free(&app->store_refresh_result);
+            memset(&app->store_refresh_result, 0, sizeof(app->store_refresh_result));
+        }
         app->store_refresh_done = false;
         app->store_refreshing = false;
         pthread_mutex_unlock(&g_store_lock);

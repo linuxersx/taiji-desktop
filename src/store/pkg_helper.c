@@ -227,6 +227,16 @@ int main(int argc, char **argv)
         }
     }
 
+    /* Images built from the ArmDeck rootfs intentionally ship without a
+     * pacman database (it is generated on first sync).  Create the dbpath
+     * before any pacman invocation (sync/mirror/install/update). */
+    if (mkdir("/var/lib/pacman", 0755) != 0 && errno != EEXIST) {
+        fprintf(stderr, "无法创建 pacman 数据库目录: %s\n", strerror(errno));
+        return 1;
+    }
+    mkdir("/var/lib/pacman/sync", 0755);
+    mkdir("/var/lib/pacman/local", 0755);
+
     char logbuf[512];
     snprintf(logbuf, sizeof(logbuf), "op=%s count=%d", op, count);
     log_line(logbuf);
@@ -259,6 +269,22 @@ int main(int argc, char **argv)
 
     char **args = calloc((size_t)count + 8, sizeof(char *));
     int k = 0;
+    if (strcmp(op, "sync") == 0) {
+        if (count != 0) {
+            fprintf(stderr, "sync 不接受额外参数\n");
+            free(args);
+            return 2;
+        }
+        log_line("op=sync");
+        args[k++] = "pacman";
+        args[k++] = "-Syy";
+        args[k++] = "--noconfirm";
+        args[k] = NULL;
+        execvp(args[0], args);
+        fprintf(stderr, "无法执行 pacman: %s\n", strerror(errno));
+        free(args);
+        return 1;
+    }
     if (strcmp(op, "mirror") == 0) {
         if (count != 1) {
             fprintf(stderr, "mirror 需要一个软件源 ID\n");

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 add_compile_definitions(SDL_ENABLE_OLD_NAMES)
-project(taiji_desktop VERSION 1.0.1 LANGUAGES C CXX)
+project(taiji_desktop VERSION 1.0.2 LANGUAGES C CXX)
 
 set(TAIJI_VERSION "${PROJECT_VERSION}")
 message(STATUS "Taiji version: ${TAIJI_VERSION}")

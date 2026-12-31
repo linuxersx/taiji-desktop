@@ -130,7 +130,7 @@ static bool find_icon_named(const char *name, char *out, size_t out_size)
     char candidate[PATH_MAX];
     /* Prefer bitmap icons, largest first. */
     for (size_t r = 0; r < sizeof(roots) / sizeof(roots[0]); r++) {
-        if (!roots[r] || strncmp(roots[r], "/home", 5) == 0) continue;
+        if (!roots[r] || strcmp(roots[r], "/home") == 0) continue;
         for (size_t t = 0; t < sizeof(themes) / sizeof(themes[0]); t++) {
             for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
                 snprintf(candidate, sizeof(candidate), "%s/%s/%s/apps/%s.png",
@@ -157,7 +157,7 @@ static bool find_icon_named(const char *name, char *out, size_t out_size)
 
     /* SVG fallback. The caller may rasterize it into the icon cache. */
     for (size_t r = 0; r < sizeof(roots) / sizeof(roots[0]); r++) {
-        if (!roots[r] || strncmp(roots[r], "/home", 5) == 0) continue;
+        if (!roots[r] || strcmp(roots[r], "/home") == 0) continue;
         for (size_t t = 0; t < sizeof(themes) / sizeof(themes[0]); t++) {
             snprintf(candidate, sizeof(candidate), "%s/%s/scalable/apps/%s.svg",
                      roots[r], themes[t], base);
@@ -194,7 +194,7 @@ static bool find_icon_named(const char *name, char *out, size_t out_size)
     for (int pass = 0; pass < 2; pass++) {
         const char *ext = pass == 0 ? "png" : "svg";
         for (size_t r = 0; r < sizeof(roots) / sizeof(roots[0]); r++) {
-            if (!roots[r] || strncmp(roots[r], "/home", 5) == 0) continue;
+            if (!roots[r] || strcmp(roots[r], "/home") == 0) continue;
             for (size_t t = 0; t < sizeof(kde_themes) / sizeof(kde_themes[0]); t++) {
                 for (size_t z = 0; z < sizeof(kde_sizes) / sizeof(kde_sizes[0]); z++) {
                     snprintf(candidate, sizeof(candidate), "%s/%s/apps/%s/%s.%s",

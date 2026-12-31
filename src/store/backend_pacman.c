@@ -343,6 +343,9 @@ static bool pacman_probe(char *error, size_t error_size)
     return true;
 }
 
+static bool run_helper(const char *op, const char **ids, int count,
+                       StoreProgress *progress, char *error, size_t error_size);
+
 static bool pacman_refresh(StoreBackend *self, StorePackageList *out,
                            StoreProgress *progress, char *error, size_t error_size)
 {
@@ -350,8 +353,24 @@ static bool pacman_refresh(StoreBackend *self, StorePackageList *out,
     if (progress && progress->progress)
         progress->progress(progress->ud, "正在读取仓库...", 10, NULL);
     char *sl = run_capture("LC_ALL=C pacman -Sl 2>/dev/null");
-    if (!sl) {
-        if (error) snprintf(error, error_size, "无法读取 pacman 仓库");
+    if (!sl || !*sl) {
+        /* Fresh ArmDeck images may not have /var/lib/pacman yet.  Let the
+         * privileged helper create the dbpath and sync the repositories once,
+         * then retry the package listing. */
+        free(sl);
+        if (progress && progress->progress)
+            progress->progress(progress->ud, "正在初始化软件包数据库...", 15, NULL);
+        if (!run_helper("sync", NULL, 0, progress, error, error_size)) {
+            if (error && !*error)
+                snprintf(error, error_size, "初始化软件包数据库失败");
+            return false;
+        }
+        sl = run_capture("LC_ALL=C pacman -Sl 2>/dev/null");
+    }
+    if (!sl || !*sl) {
+        free(sl);
+        if (error) snprintf(error, error_size,
+                            "无法读取 pacman 软件包数据库（仓库列表为空）");
         return false;
     }
     if (progress && progress->progress)
@@ -475,6 +494,7 @@ static bool run_helper(const char *op, const char **ids, int count,
     free(argv);
 
     char line[512];
+    char last_line[256] = "";
     size_t used = 0;
     int status = 0;
     bool cancelled = false;
@@ -501,6 +521,7 @@ static bool run_helper(const char *op, const char **ids, int count,
                         if (v >= 0 && v <= 100 && strchr(q, '%')) { pct = v; break; }
                     }
                 }
+                if (msg[0]) snprintf(last_line, sizeof(last_line), "%s", msg);
                 if (progress && progress->progress)
                     progress->progress(progress->ud, msg, pct,
                                        msg[0] ? msg : NULL);
@@ -527,8 +548,14 @@ static bool run_helper(const char *op, const char **ids, int count,
         return false;
     }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-        if (error) snprintf(error, error_size, "操作失败（退出码 %d）",
-                            WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+        int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+        if (error) {
+            if (last_line[0])
+                snprintf(error, error_size, "操作失败（退出码 %d）：%.160s",
+                         code, last_line);
+            else
+                snprintf(error, error_size, "操作失败（退出码 %d）", code);
+        }
         return false;
     }
     if (progress && progress->progress)

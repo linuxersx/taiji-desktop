@@ -21,7 +21,7 @@
 #include <unistd.h>
 
 #ifndef TAIJI_VERSION
-#define TAIJI_VERSION "1.0.1"
+#define TAIJI_VERSION "1.0.2"
 #endif
 
 #define TAIJI_UPDATE_HELPER "/usr/libexec/taiji/taiji-update-helper"
