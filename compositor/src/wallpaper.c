@@ -66,7 +66,7 @@ static const struct wlr_buffer_impl wallpaper_buffer_impl = {
 	.end_data_ptr_access = wallpaper_buffer_end_data_ptr_access,
 };
 
-static struct wallpaper_buffer *load_png(const char *path) {
+static struct wallpaper_buffer *load_png(const char *path, int target_w, int target_h) {
 	png_image image;
 	memset(&image, 0, sizeof(image));
 	image.version = PNG_IMAGE_VERSION;
@@ -105,6 +105,33 @@ static struct wallpaper_buffer *load_png(const char *path) {
 		free(pixels);
 		png_image_free(&image);
 		return NULL;
+	}
+	/* The scene scales the wallpaper to the output anyway.  Pre-scale a
+	 * larger source to the output box so we do not keep a full 1080p RGBA
+	 * buffer resident on smaller handheld panels. */
+	if (target_w > 0 && target_h > 0 &&
+			((int)image.width > target_w || (int)image.height > target_h)) {
+		int sw = (int)image.width, sh = (int)image.height;
+		int dw = target_w, dh = target_h;
+		uint8_t *scaled = malloc((size_t)dw * (size_t)dh * 4u);
+		if (scaled != NULL) {
+			for (int y = 0; y < dh; y++) {
+				int sy = (int)((long long)y * sh / dh);
+				if (sy >= sh) sy = sh - 1;
+				const uint8_t *srow = pixels + (size_t)sy * (size_t)sw * 4u;
+				uint8_t *drow = scaled + (size_t)y * (size_t)dw * 4u;
+				for (int x = 0; x < dw; x++) {
+					int sx = (int)((long long)x * sw / dw);
+					if (sx >= sw) sx = sw - 1;
+					memcpy(drow + (size_t)x * 4u,
+					       srow + (size_t)sx * 4u, 4u);
+				}
+			}
+			free(pixels);
+			pixels = scaled;
+			image.width = (png_uint_32)dw;
+			image.height = (png_uint_32)dh;
+		}
 	}
 	struct wallpaper_buffer *buffer = calloc(1, sizeof(*buffer));
 	if (buffer == NULL) {
@@ -145,6 +172,20 @@ static void update_node(struct taiji_server *server) {
 		return;
 	}
 
+	/* The wallpaper is normally decoded before the DRM output reports its
+	 * mode, so scale it once the real output box is known. */
+	if ((int)g_buffer->base.width > box.width ||
+			(int)g_buffer->base.height > box.height) {
+		struct wallpaper_buffer *smaller =
+			load_png(g_current_path, box.width, box.height);
+		if (smaller != NULL) {
+			struct wallpaper_buffer *old = g_buffer;
+			g_buffer = smaller;
+			if (g_node != NULL)
+				wlr_scene_buffer_set_buffer(g_node, &g_buffer->base);
+			if (old != NULL) wlr_buffer_drop(&old->base);
+		}
+	}
 	if (g_node == NULL) {
 		g_node = wlr_scene_buffer_create(server->background_tree, &g_buffer->base);
 		if (g_node == NULL) {
@@ -201,7 +242,16 @@ static bool read_request_path(char *out, size_t out_size) {
 static bool wallpaper_load(struct taiji_server *server, const char *path) {
 	if (server == NULL || path == NULL || *path == '\0') return false;
 	if (g_buffer != NULL && strcmp(path, g_current_path) == 0) return true;
-	struct wallpaper_buffer *buf = load_png(path);
+	int target_w = 0, target_h = 0;
+	if (server->output_layout != NULL) {
+		struct wlr_box box;
+		wlr_output_layout_get_box(server->output_layout, NULL, &box);
+		if (box.width > 0 && box.height > 0) {
+			target_w = box.width;
+			target_h = box.height;
+		}
+	}
+	struct wallpaper_buffer *buf = load_png(path, target_w, target_h);
 	if (buf == NULL) return false;
 	struct wallpaper_buffer *old = g_buffer;
 	g_buffer = buf;

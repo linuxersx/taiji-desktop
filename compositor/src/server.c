@@ -1,6 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
+#ifdef __linux__
+#include <malloc.h>
+#endif
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -336,6 +339,8 @@ static void background_layout_change(struct wl_listener *listener,
 	wlr_scene_rect_set_size(server->background_rect, box.width, box.height);
 }
 
+static int trim_timer(void *data);
+
 bool taiji_server_init(struct taiji_server *server,
 		const struct taiji_config *config) {
 	memset(server, 0, sizeof(*server));
@@ -597,11 +602,28 @@ bool taiji_server_init(struct taiji_server *server,
 		handle_signal, server);
 	server->sigchld_source = wl_event_loop_add_signal(loop, SIGCHLD,
 		handle_sigchld, server);
+	/* Periodically release freed heap pages from transient blur/capture
+	 * buffers and scene updates. */
+	server->trim_source = wl_event_loop_add_timer(loop, trim_timer, server);
+	if (server->trim_source != NULL) {
+		wl_event_source_timer_update(server->trim_source, 5000);
+	}
 
 	wlr_log(WLR_INFO, "Wayland socket ready: %s/%s",
 		getenv("XDG_RUNTIME_DIR") != NULL ? getenv("XDG_RUNTIME_DIR") : "?",
 		server->socket);
 	return true;
+}
+
+static int trim_timer(void *data) {
+	struct taiji_server *server = data;
+#ifdef __linux__
+	malloc_trim(0);
+#endif
+	if (server != NULL && server->trim_source != NULL) {
+		wl_event_source_timer_update(server->trim_source, 5000);
+	}
+	return 0;
 }
 
 static int repaint_timer(void *data) {

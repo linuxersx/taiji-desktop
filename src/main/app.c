@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define _GNU_SOURCE
 #include <stdarg.h>
+#ifdef __linux__
+#include <malloc.h>
+#endif
 #include "pad_hints.h"
 #include "app.h"
 #include "present_glass.h"
@@ -91,6 +94,8 @@ static void app_home_clamp(App *app);
 static void preview_side_page(App *app, int index);
 static void side_preview_cancel(void);
 static void spawn_detached(const char *const argv[]);
+static void control_light_pane_input(App *app, InputAction action);
+static void control_light_open_settings(App *app);
 static int nav_index_for_screen(App *app);
 static Screen nav_screen_at(App *app, int index);
 static const int k_ui_scale_steps[] = {
@@ -578,6 +583,7 @@ void app_init(App *app)
         app->config_missing = missing;
     }
     config_load(&app->config);
+    app_jl_init(app);
     app->files_show_hidden = true;
     if (app->config.language < 0 || app->config.language > 1)
         app->config.language = 0;
@@ -2152,6 +2158,7 @@ static void app_open_control_center_view_full(App *app, int view)
     }
     app->status_on_bar = false;
     app->control_opened_at = lv_tick_get();
+    app_jl_refresh(app, false);
     app->modal = MODAL_CONTROL;
     ui_set_input_active(false);
     ui_build_modal(app);
@@ -2791,6 +2798,13 @@ void app_control_overlay_update(App *app)
                   gamepad_profile_status_line());
     overlay_field(gpad_msg, sizeof(gpad_msg),
                   gamepad_profile_last_message());
+    char jl_color_f[32], jl_effect_f[64], jl_mode_f[16], jl_dev_f[128];
+    overlay_field(jl_color_f, sizeof(jl_color_f), app->config.jl_color);
+    overlay_field(jl_effect_f, sizeof(jl_effect_f),
+                  app_jl_effect_label(app->config.jl_effect));
+    overlay_field(jl_mode_f, sizeof(jl_mode_f), app->config.jl_mode);
+    overlay_field(jl_dev_f, sizeof(jl_dev_f),
+                  app->jl.device_name[0] ? app->jl.device_name : "");
     char msg[32768];
     size_t off = 0;
     off = overlay_append(msg, sizeof(msg), off,
@@ -2800,7 +2814,8 @@ void app_control_overlay_update(App *app)
         "\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%s\x1f%s"
         "\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d"
         "\x1f%d\x1f%d\x1f%s\x1f%s\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d"
-        "\x1f%d\x1f%d\x1f%s\x1f%s\n",
+        "\x1f%d\x1f%d\x1f%s\x1f%s"
+        "\x1f%d\x1f%d\x1f%d\x1f%s\x1f%s\x1f%s\x1f%s\n",
         app->control_row, app->control_col, app->control_focus,
         control_overlay_connected_wifi(app),
         control_overlay_connected_bt(app),
@@ -2827,7 +2842,11 @@ void app_control_overlay_update(App *app)
         app->wifi.available ? 1 : 0, app->wifi.enabled ? 1 : 0,
         app->bt.available ? 1 : 0, app->bt.enabled ? 1 : 0,
         gamepad_profile_current_id(), gamepad_profile_switching() ? 1 : 0,
-        gpad_status, gpad_msg);
+        gpad_status, gpad_msg,
+        app->jl.supported ? 1 : 0,
+        app->jl.any_on ? 1 : 0,
+        app->config.jl_brightness,
+        jl_color_f, jl_effect_f, jl_mode_f, jl_dev_f);
 
     int sent = 0;
     for (int i = 0; i < count; i++) {
@@ -2996,9 +3015,72 @@ static void control_cmd_dispatch(App *app, char *cmd)
     if (!app || app->modal != MODAL_CONTROL) return;
     char word[32] = "";
     int a = -1, b = -1;
+    if (strncmp(cmd, "lightcolor ", 11) == 0) {
+        const char *arg = cmd + 11;
+        char color[32];
+        snprintf(color, sizeof(color), "%s", arg);
+        char *c = str_trim(color);
+        app->control_row = 5;
+        app->control_col = 1;
+        static const char *const quick_colors[6] = {
+            "#ffffff", "#ff0000", "#00ff00", "#0000ff", "#ffff00", "#2be0d8"
+        };
+        int ci = 2;
+        for (int i = 0; i < 6; i++) {
+            if (strcasecmp(c, quick_colors[i]) == 0) { ci = 2 + i; break; }
+        }
+        app->control_focus = ci;
+        bool ok = app_jl_set_color(app, 0, c);
+        if (!ok && app->jl.error[0]) ui_toast(app, app->jl.error);
+        if (app->modal == MODAL_CONTROL) ui_refresh_control_modal(app);
+        return;
+    }
+    if (strncmp(cmd, "lighteffect ", 12) == 0) {
+        const char *arg = cmd + 12;
+        char eff[64];
+        snprintf(eff, sizeof(eff), "%s", arg);
+        char *e = str_trim(eff);
+        app->control_row = 5;
+        app->control_col = 1;
+        static const char *const quick_effects[4] = {
+            "rainbow", "breath", "chase", "fire"
+        };
+        int ei = 8;
+        for (int i = 0; i < 4; i++) {
+            if (strcmp(e, quick_effects[i]) == 0) { ei = 8 + i; break; }
+        }
+        app->control_focus = ei;
+        app_jl_set_effect_selection(app, e);
+        bool ok = app_jl_apply_effect(app);
+        if (!ok && app->jl.error[0]) ui_toast(app, app->jl.error);
+        if (app->modal == MODAL_CONTROL) ui_refresh_control_modal(app);
+        return;
+    }
+    if (strcmp(cmd, "lightsettings") == 0) {
+        control_light_open_settings(app);
+        return;
+    }
     if (sscanf(cmd, "%31s %d %d", word, &a, &b) < 1) return;
 
-    if (strcmp(word, "row") == 0 && a >= 0) {
+    if (strcmp(word, "lighttoggle") == 0) {
+        app->control_row = 5;
+        app->control_col = 1;
+        app->control_focus = 0;
+        if (!app->jl.supported) {
+            ui_toast(app, "当前设备不支持摇杆灯");
+        } else {
+            bool ok = app_jl_toggle_power(app, !app->jl.any_on);
+            if (!ok && app->jl.error[0]) ui_toast(app, app->jl.error);
+        }
+    } else if (strcmp(word, "lightbright") == 0) {
+        app->control_row = 5;
+        app->control_col = 1;
+        app->control_focus = 1;
+        if (app->jl.supported) {
+            bool ok = app_jl_set_brightness(app, a);
+            if (!ok && app->jl.error[0]) ui_toast(app, app->jl.error);
+        }
+    } else if (strcmp(word, "row") == 0 && a >= 0) {
         app_control_open_section(app, a);
     } else if (strcmp(word, "wifi") == 0) {
         app_control_connect(app, a);
@@ -4354,7 +4436,7 @@ void app_apply_saved_tuning(App *app)
 static void app_control_open_section_state(App *app, int row)
 {
     if (!app) return;
-    if (row < 0 || row > 4) row = 0;
+    if (row < 0 || row > 5) row = 0;
     app->control_row = row;
     app->control_col = 0;
     app->control_focus = 0;
@@ -4397,6 +4479,13 @@ static void app_control_open_section_state(App *app, int row)
         gamepad_profile_refresh_if_stale(1000);
         int cur = gamepad_profile_current_id();
         app->control_focus = cur >= 0 ? cur : 0;
+    } else if (row == 5) {
+        app->control_view = STATUS_WIFI;
+        app->control_subview = false;
+        app->control_col = 1;
+        app->control_expanded = true;
+        app->control_focus = 0;
+        app_jl_refresh(app, false);
     } else {
         app->control_view = STATUS_WIFI;
         app->control_subview = false;
@@ -4480,6 +4569,10 @@ void app_control_connect_bluetooth(App *app, int index)
 
 void app_control_activate(App *app)
 {
+    if (app->control_col == 1 && app->control_row == 5) {
+        control_light_pane_input(app, IN_CONFIRM);
+        return;
+    }
     if (app->control_col == 0) {
         /* A on 电源 opens the system power menu (sleep/reboot/power off/log
          * out).  Right/X still enters the inline tuning pane for CPU, GPU,
@@ -4791,6 +4884,30 @@ void app_open_media_dir_picker(App *app)
     app_files_pick_start(app);
 }
 
+void app_open_armdeck_update_picker(App *app)
+{
+    if (!app) return;
+    app->menu_bar_focus = false;
+    app->side_nav = false;
+    app->status_on_bar = false;
+    app->nav_on_bar = false;
+    app->text_purpose = TEXT_ARMDECK_UPDATE_PICK;
+    const char *cur = "";
+    if (app->armdeck_update_scan_source[0] &&
+        strcmp(app->armdeck_update_scan_source, "auto") != 0 &&
+        strcmp(app->armdeck_update_scan_source, "online") != 0)
+        cur = app->armdeck_update_scan_source;
+    snprintf(app->input_buf, sizeof(app->input_buf), "%s", cur);
+    app->input_cursor = (int)strlen(app->input_buf);
+    if (!app_files_pick_supported(app)) {
+        app_open_text(app, TEXT_ARMDECK_UPDATE_PATH, 0,
+                      "指定离线包路径", cur,
+                      "输入离线包文件或目录的绝对路径，例如 /home/armdeck/armdeckupd/。");
+        return;
+    }
+    app_files_pick_start(app);
+}
+
 void app_open_wallpaper_picker(App *app, bool lock_screen)
 {
     if (!app) return;
@@ -4902,6 +5019,296 @@ static int auto_off_option_index(int sec)
     return 0;
 }
 
+static void armdeck_status_text(App *app, char *out, size_t out_size);
+static void armdeck_size_text(long long bytes, char *out, size_t out_size);
+
+static const char *armdeck_update_mode_label(const char *mode)
+{
+    if (!mode) return "系统更新";
+    if (strcmp(mode, "armdecksys") == 0 || strcmp(mode, "incremental") == 0)
+        return "增量更新";
+    if (strcmp(mode, "esp") == 0 || strcmp(mode, "boot") == 0)
+        return "Boot 组件";
+    if (strcmp(mode, "image") == 0 || strcmp(mode, "full") == 0)
+        return "整卡镜像";
+    return mode[0] ? mode : "系统更新";
+}
+
+static void armdeck_candidate_filename(const ArmdeckUpdateCandidate *c,
+                                       char *out, size_t out_size)
+{
+    if (!out || out_size == 0) return;
+    out[0] = '\0';
+    if (!c) return;
+    if (c->filename[0]) {
+        snprintf(out, out_size, "%s", c->filename);
+        return;
+    }
+    const char *p = c->path[0] ? c->path : c->url;
+    const char *base = strrchr(p, '/');
+    base = (base && base[1]) ? base + 1 : p;
+    size_t n = strcspn(base, "?#");
+    snprintf(out, out_size, "%.*s", (int)n, base);
+}
+
+static const char *update_custom_scan_path(App *app)
+{
+    if (!app) return "";
+    const char *src = app->armdeck_update_scan_source;
+    if (!src || !*src || strcmp(src, "auto") == 0 || strcmp(src, "online") == 0)
+        return "";
+    return src;
+}
+
+static int update_first_valid_armdeck(App *app)
+{
+    if (!app) return -1;
+    for (int i = 0; i < app->armdeck_update_count; i++) {
+        ArmdeckUpdateCandidate *c = &app->armdeck_updates[i];
+        if (c->valid && !c->disabled) return i;
+    }
+    return -1;
+}
+
+static int update_component_failed_count(App *app)
+{
+    if (!app) return 0;
+    int failed = 0;
+    for (int i = 0; i < app->update_component_count; i++)
+        if (!app->update_components[i].checked) failed++;
+    return failed;
+}
+
+static void update_center_option(App *app, int index, char *title,
+                                 size_t title_size, char *note, size_t note_size)
+{
+    if (title && title_size) title[0] = '\0';
+    if (note && note_size) note[0] = '\0';
+    if (!app) return;
+    int comp = app_update_available_count(app);
+    int sys = app_armdeck_valid_update_count(app);
+    bool arm = app_armdeck_update_available();
+    if (index == 0) {
+        int failed = update_component_failed_count(app);
+        if (app->update_unified_check || app->update_checking) {
+            snprintf(title, title_size, "正在检查太极及应用更新");
+            snprintf(note, note_size, "%s", "请稍候");
+        } else if (app->update_installing) {
+            snprintf(title, title_size, "正在安装太极及应用更新");
+            snprintf(note, note_size, "%s", "请稍候");
+        } else if (comp > 0) {
+            snprintf(title, title_size, "安装太极及应用更新");
+            snprintf(note, note_size, "%d 项可用", comp);
+        } else if (app->update_check_ok && failed == 0) {
+            snprintf(title, title_size, "太极及应用：已是最新");
+            snprintf(note, note_size, "%s", "点击重新检查");
+        } else if (app->update_check_ok && failed > 0) {
+            snprintf(title, title_size, "太极及应用：部分检查失败");
+            snprintf(note, note_size, "%d 项失败，点击重试", failed);
+        } else if (app->update_error[0]) {
+            snprintf(title, title_size, "检查太极及应用更新");
+            snprintf(note, note_size, "%s", "上次失败，点击重试");
+        } else {
+            snprintf(title, title_size, "检查太极及应用更新");
+            snprintf(note, note_size, "%s", "点击检查");
+        }
+        return;
+    }
+    if (!arm) return;
+    if (index == 1) {
+        if (app->armdeck_update_scanning) {
+            snprintf(title, title_size, "正在检查 ArmDeck 系统更新");
+            snprintf(note, note_size, "%s", "请稍候");
+        } else if (app->armdeck_update_installing) {
+            if (strcmp(app->armdeck_update_install_mode, "image") == 0)
+                snprintf(title, title_size, "正在下载整卡镜像");
+            else
+                snprintf(title, title_size, "正在安装 ArmDeck 系统更新");
+            armdeck_status_text(app, note, note_size);
+            if (!note[0]) snprintf(note, note_size, "%s", "请稍候");
+        } else if (sys > 0) {
+            snprintf(title, title_size, "安装 ArmDeck 系统更新");
+            snprintf(note, note_size, "%d 项可用", sys);
+        } else if (app->armdeck_update_scan_ok) {
+            bool has_up_to_date = false, has_invalid = false;
+            const char *first_err = "";
+            for (int i = 0; i < app->armdeck_update_count; i++) {
+                const ArmdeckUpdateCandidate *c = &app->armdeck_updates[i];
+                if (c->up_to_date) has_up_to_date = true;
+                else if (!c->valid || c->disabled) {
+                    has_invalid = true;
+                    if (!first_err[0] && c->error[0]) first_err = c->error;
+                }
+            }
+            if (has_up_to_date) {
+                snprintf(title, title_size, "ArmDeck 系统：已是最新");
+                snprintf(note, note_size, "%s", "点击在线检查");
+            } else if (has_invalid && app->armdeck_update_count > 0) {
+                snprintf(title, title_size, "ArmDeck 系统：检查失败");
+                snprintf(note, note_size, "%s",
+                         first_err[0] ? first_err : "点击重试");
+            } else {
+                snprintf(title, title_size, "ArmDeck 系统：已是最新");
+                snprintf(note, note_size, "%s", "点击在线检查");
+            }
+        } else if (app->armdeck_update_error[0]) {
+            snprintf(title, title_size, "ArmDeck 系统：检查失败");
+            snprintf(note, note_size, "%s", "点击重试");
+        } else {
+            snprintf(title, title_size, "检查 ArmDeck 系统更新");
+            snprintf(note, note_size, "%s", "点击在线检查");
+        }
+        return;
+    }
+    if (index == 2) {
+        const char *custom = update_custom_scan_path(app);
+        int vi = update_first_valid_armdeck(app);
+        if (custom[0] && vi >= 0) {
+            snprintf(title, title_size, "安装离线更新包");
+            const char *p = app->armdeck_updates[vi].path;
+            const char *base = strrchr(p, '/');
+            base = (base && base[1]) ? base + 1 : p;
+            if (app->armdeck_updates[vi].version[0])
+                snprintf(note, note_size, "%s  v%s", base,
+                         app->armdeck_updates[vi].version);
+            else
+                snprintf(note, note_size, "%s", base);
+        } else if (custom[0]) {
+            const char *err = app->armdeck_update_error;
+            if (app->armdeck_update_count > 0 &&
+                app->armdeck_updates[0].error[0])
+                err = app->armdeck_updates[0].error;
+            snprintf(title, title_size, "离线更新包不可用，重新选择");
+            snprintf(note, note_size, "%s",
+                     err[0] ? err : "点击重新选择文件或目录");
+        } else {
+            snprintf(title, title_size, "指定离线更新包路径");
+            snprintf(note, note_size, "%s", "输入文件或目录");
+        }
+        return;
+    }
+    if (index == 3) {
+        snprintf(title, title_size, "更换离线更新包路径");
+        snprintf(note, note_size, "%s", "选择其他文件或目录");
+    }
+}
+
+#define JL_TEXT_COLOR_STATIC 1000
+#define JL_TEXT_COLOR_PRIMARY 1001
+#define JL_TEXT_COLOR_SECONDARY 1002
+
+static int jl_scope_count(const App *app)
+{
+    if (!app) return 1;
+    int n = 1;
+    for (int i = 0; i < app->jl.side_count; i++)
+        n += 1 + app->jl.sides[i].zone_count;
+    return n;
+}
+
+static bool jl_scope_at(const App *app, int index, char *side, size_t sn,
+                        char *zone, size_t zn)
+{
+    if (!app || index < 0) return false;
+    if (index == 0) {
+        snprintf(side, sn, "both");
+        snprintf(zone, zn, "all");
+        return true;
+    }
+    int k = 1;
+    for (int i = 0; i < app->jl.side_count; i++) {
+        const JlSide *s = &app->jl.sides[i];
+        if (index == k++) {
+            snprintf(side, sn, "%s", s->id);
+            snprintf(zone, zn, "all");
+            return true;
+        }
+        for (int z = 0; z < s->zone_count; z++) {
+            if (index == k++) {
+                snprintf(side, sn, "%s", s->id);
+                snprintf(zone, zn, "%s", s->zones[z].id);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static int jl_scope_current(const App *app)
+{
+    if (!app) return 0;
+    int k = 1;
+    for (int i = 0; i < app->jl.side_count; i++) {
+        const JlSide *s = &app->jl.sides[i];
+        if (strcmp(app->config.jl_scope_side, s->id) == 0 &&
+            strcmp(app->config.jl_scope_zone, "all") == 0)
+            return k;
+        k++;
+        for (int z = 0; z < s->zone_count; z++) {
+            if (strcmp(app->config.jl_scope_side, s->id) == 0 &&
+                strcmp(app->config.jl_scope_zone, s->zones[z].id) == 0)
+                return k;
+            k++;
+        }
+    }
+    return 0;
+}
+
+static int jl_user_preset_count(const App *app)
+{
+    int n = 0;
+    if (!app) return 0;
+    for (int i = 0; i < app->jl.preset_count; i++)
+        if (app->jl.presets[i].user) n++;
+    return n;
+}
+
+static int jl_user_preset_index(const App *app, int visible)
+{
+    if (!app || visible < 0) return -1;
+    int n = 0;
+    for (int i = 0; i < app->jl.preset_count; i++) {
+        if (!app->jl.presets[i].user) continue;
+        if (n == visible) return i;
+        n++;
+    }
+    return -1;
+}
+
+static const char *jl_color_value(App *app, int target)
+{
+    if (app && target == 2) return app->config.jl_color2;
+    return app ? app->config.jl_color : "";
+}
+
+static int jl_palette_count(void)
+{
+    int n = 0;
+    jl_color_palette(&n);
+    return n;
+}
+
+static int jl_color_current(App *app, int target)
+{
+    int n = jl_palette_count();
+    const char *cur = jl_color_value(app, target);
+    const char *const *pal = jl_color_palette(NULL);
+    for (int i = 0; i < n; i++)
+        if (strcasecmp(pal[i], cur) == 0) return i;
+    return n; /* custom */
+}
+
+static int jl_side_current(App *app)
+{
+    if (!app) return 0;
+    if (!app->config.jl_side[0] || strcmp(app->config.jl_side, "both") == 0)
+        return 0;
+    for (int i = 0; i < app->jl.side_count; i++)
+        if (strcmp(app->jl.sides[i].id, app->config.jl_side) == 0)
+            return i + 1;
+    return 0;
+}
+
 int app_choice_index_count(App *app)
 {
     if (!app) return -1;
@@ -4941,6 +5348,29 @@ int app_choice_index_count(App *app)
         return AUTO_OFF_OPTION_COUNT;
     case CHOICE_ARMDECK_UPDATES:
         return app->armdeck_update_count;
+    case CHOICE_UPDATE_CENTER:
+        if (!app_armdeck_update_available()) return 1;
+        return (update_custom_scan_path(app)[0] &&
+                update_first_valid_armdeck(app) >= 0) ? 4 : 3;
+    case CHOICE_JL_SCOPE:
+        return jl_scope_count(app);
+    case CHOICE_JL_COLOR:
+        return jl_palette_count() + 1;
+    case CHOICE_JL_EFFECT: {
+        int n = 0;
+        jl_effect_list(&n);
+        return n;
+    }
+    case CHOICE_JL_SIDE:
+        return 1 + (app ? app->jl.side_count : 0);
+    case CHOICE_JL_DIRECTION:
+        return 2;
+    case CHOICE_JL_COLOR_MODE:
+        return 3;
+    case CHOICE_JL_PRESET:
+        return app ? app->jl.preset_count : 0;
+    case CHOICE_JL_PRESET_DELETE:
+        return jl_user_preset_count(app);
     default:
         return -1;
     }
@@ -5015,6 +5445,30 @@ int app_choice_current_option(App *app)
         return auto_off_option_index(app->config.auto_screen_off_sec);
     case CHOICE_ARMDECK_UPDATES:
         return app->armdeck_update_count > 0 ? 0 : -1;
+    case CHOICE_UPDATE_CENTER:
+        return -1;
+    case CHOICE_JL_SCOPE:
+        return jl_scope_current(app);
+    case CHOICE_JL_COLOR:
+        return jl_color_current(app, app ? app->choice_aux : 0);
+    case CHOICE_JL_EFFECT: {
+        int n = 0;
+        const JlEffectInfo *list = jl_effect_list(&n);
+        for (int i = 0; i < n; i++)
+            if (strcmp(list[i].name, app->config.jl_effect) == 0) return i;
+        return 0;
+    }
+    case CHOICE_JL_SIDE:
+        return jl_side_current(app);
+    case CHOICE_JL_DIRECTION:
+        return strcmp(app->config.jl_direction, "ccw") == 0 ? 1 : 0;
+    case CHOICE_JL_COLOR_MODE:
+        if (strcmp(app->config.jl_color_mode, "fixed") == 0) return 1;
+        if (strcmp(app->config.jl_color_mode, "direction") == 0) return 2;
+        return 0;
+    case CHOICE_JL_PRESET:
+    case CHOICE_JL_PRESET_DELETE:
+        return -1;
     default:
         return -1;
     }
@@ -5095,15 +5549,93 @@ const char *app_choice_option_label(App *app, int index)
         break;
     case CHOICE_ARMDECK_UPDATES:
         if (index >= 0 && index < app->armdeck_update_count) {
-            const char *p = app->armdeck_updates[index].path;
-            if (!p[0]) p = app->armdeck_updates[index].url;
-            const char *base = strrchr(p, '/');
-            base = (base && base[1]) ? base + 1 : p;
-            size_t n = strcspn(base, "?#");
-            snprintf(b, 128, "%.*s", (int)n, base);
+            const ArmdeckUpdateCandidate *c = &app->armdeck_updates[index];
+            const char *ml = tr(armdeck_update_mode_label(c->mode));
+            if (c->version[0])
+                snprintf(b, 128, "%s v%s", ml, c->version);
+            else {
+                char fn[192];
+                armdeck_candidate_filename(c, fn, sizeof(fn));
+                snprintf(b, 128, "%s · %s", ml, fn[0] ? fn : "-");
+            }
             return b;
         }
         break;
+    case CHOICE_UPDATE_CENTER: {
+        char note[256];
+        update_center_option(app, index, b, 128, note, sizeof(note));
+        if (b[0]) return b;
+        break;
+    }
+    case CHOICE_JL_SCOPE: {
+        char side[32], zone[32];
+        if (!jl_scope_at(app, index, side, sizeof(side), zone, sizeof(zone)))
+            break;
+        if (strcmp(side, "both") == 0) {
+            snprintf(b, 128, "全部灯区");
+        } else {
+            char sbuf[64];
+            app_jl_side_label(app, side, sbuf, sizeof(sbuf));
+            if (strcmp(zone, "all") == 0) {
+                snprintf(b, 128, "%s", sbuf);
+            } else {
+                JlSide *s = NULL;
+                for (int i = 0; i < app->jl.side_count; i++)
+                    if (strcmp(app->jl.sides[i].id, side) == 0) {
+                        s = &app->jl.sides[i];
+                        break;
+                    }
+                const char *zl = zone;
+                if (s) {
+                    for (int z = 0; z < s->zone_count; z++)
+                        if (strcmp(s->zones[z].id, zone) == 0) {
+                            zl = s->zones[z].label[0] ? s->zones[z].label : zone;
+                            break;
+                        }
+                }
+                snprintf(b, 128, "%s / %s", sbuf, zl);
+            }
+        }
+        return b;
+    }
+    case CHOICE_JL_COLOR: {
+        int n = jl_palette_count();
+        if (index < n) return jl_color_palette(NULL)[index];
+        return "自定义颜色...";
+    }
+    case CHOICE_JL_EFFECT: {
+        int n = 0;
+        const JlEffectInfo *list = jl_effect_list(&n);
+        if (index >= 0 && index < n) return list[index].label;
+        break;
+    }
+    case CHOICE_JL_SIDE:
+        if (index == 0) return "左右摇杆";
+        if (index > 0 && index <= app->jl.side_count)
+            return app_jl_side_label(app, app->jl.sides[index - 1].id,
+                                     b, 128);
+        break;
+    case CHOICE_JL_DIRECTION:
+        if (index == 0) return "顺时针 (cw)";
+        if (index == 1) return "逆时针 (ccw)";
+        break;
+    case CHOICE_JL_COLOR_MODE:
+        if (index == 0) return "自动";
+        if (index == 1) return "固定颜色 (fixed)";
+        if (index == 2) return "按方向 (direction)";
+        break;
+    case CHOICE_JL_PRESET:
+        if (index >= 0 && index < app->jl.preset_count)
+            return app->jl.presets[index].name[0] ? app->jl.presets[index].name
+                                                  : app->jl.presets[index].id;
+        break;
+    case CHOICE_JL_PRESET_DELETE: {
+        int pi = jl_user_preset_index(app, index);
+        if (pi >= 0)
+            return app->jl.presets[pi].name[0] ? app->jl.presets[pi].name
+                                              : app->jl.presets[pi].id;
+        break;
+    }
     default:
         break;
     }
@@ -5414,10 +5946,26 @@ static void armdeck_status_text(App *app, char *out, size_t out_size)
         return;
     }
     if (msg[0]) {
+        char mbuf[320];
+        const char *shown = msg;
+        /* Backend multipart messages are "正在下载更新包（分卷 i/n）".
+         * Translate the whole phrase in English with paired parentheses
+         * instead of using a global full-width-paren substitution. */
+        if (i18n_language() == 1 && strncmp(msg, "正在下载更新包（分卷 ", 
+                                            strlen("正在下载更新包（分卷 ")) == 0) {
+            const char *num = msg + strlen("正在下载更新包（分卷 ");
+            const char *close = strstr(num, "）");
+            if (close && close > num) {
+                snprintf(mbuf, sizeof(mbuf),
+                         "Downloading update package (part %.*s)%s",
+                         (int)(close - num), num, close + strlen("）"));
+                shown = mbuf;
+            }
+        }
         if (prog > 0 && prog < 100)
-            snprintf(out, out_size, "%s %d%%", msg, prog);
+            snprintf(out, out_size, "%s %d%%", shown, prog);
         else
-            snprintf(out, out_size, "%s", msg);
+            snprintf(out, out_size, "%s", shown);
         return;
     }
     if (strcmp(state, "downloading") == 0)
@@ -5436,6 +5984,284 @@ static void armdeck_status_text(App *app, char *out, size_t out_size)
         snprintf(out, out_size, "空闲");
     else if (state[0])
         snprintf(out, out_size, "%s", state);
+}
+
+void app_armdeck_update_prompt_candidate(App *app, int index)
+{
+    if (!app || index < 0 || index >= app->armdeck_update_count) return;
+    ArmdeckUpdateCandidate *c = &app->armdeck_updates[index];
+    if (c->up_to_date) {
+        ui_toast(app, "已是最新版本");
+        return;
+    }
+    if (!c->valid || c->disabled) {
+        char msg[512];
+        snprintf(msg, sizeof(msg), "%s：%s",
+                 c->online ? "在线更新不可用" : "离线更新包无效",
+                 c->error[0] ? c->error : "未知错误");
+        ui_toast(app, msg);
+        return;
+    }
+    char fname[256];
+    armdeck_candidate_filename(c, fname, sizeof(fname));
+    const char *target = c->online ? fname : c->path;
+    if (!target[0]) {
+        ui_toast(app, c->online ? "更新包文件名为空" : "离线更新路径为空");
+        return;
+    }
+    snprintf(app->armdeck_update_pending_path,
+             sizeof(app->armdeck_update_pending_path), "%s", target);
+    snprintf(app->armdeck_update_pending_mode,
+             sizeof(app->armdeck_update_pending_mode), "%s", c->mode);
+    snprintf(app->armdeck_update_pending_version,
+             sizeof(app->armdeck_update_pending_version), "%s", c->version);
+    app->armdeck_update_pending_online = c->online;
+    char body[1800];
+    const char *mode_lbl = armdeck_update_mode_label(c->mode);
+    const char *ver = c->version[0] ? c->version : "-";
+    char sz[32];
+    armdeck_size_text(c->size, sz, sizeof(sz));
+    const char *notes = c->notes[0] ? c->notes : "-";
+    char partbuf[64] = "";
+    if (c->multipart || c->parts > 1)
+        snprintf(partbuf, sizeof(partbuf), "分卷：%d 卷\n",
+                 c->parts > 0 ? c->parts : 0);
+    if (c->online && strcmp(c->mode, "image") == 0) {
+        snprintf(body, sizeof(body),
+                 "整卡镜像（仅下载）\n文件名：%s\n版本：%s\n大小：%s\n%s"
+                 "说明：%s\n\n"
+                 "仅下载镜像，不会自动写入/清空设备。\n"
+                 "下载完成后请通过 USB/电脑写卡工具写入整卡镜像，太极不会重启设备。",
+                 fname[0] ? fname : "-", ver, sz, partbuf, notes);
+    } else if (c->online && strcmp(c->mode, "armdecksys") == 0) {
+        snprintf(body, sizeof(body),
+                 "增量更新（armdecksys）\n文件名：%s\n版本：%s\n大小：%s\n%s"
+                 "说明：%s\n\n"
+                 "将下载、校验并暂存系统更新，重启后进入 Recovery 自动完成 A/B 写入与切槽。",
+                 fname[0] ? fname : "-", ver, sz, partbuf, notes);
+    } else if (c->online && strcmp(c->mode, "esp") == 0) {
+        snprintf(body, sizeof(body),
+                 "Boot 组件更新（esp）\n文件名：%s\n版本：%s\n大小：%s\n%s"
+                 "说明：%s\n\n"
+                 "将下载、校验并更新 ESP 分区中的启动文件，重启后生效。",
+                 fname[0] ? fname : "-", ver, sz, partbuf, notes);
+    } else if (c->online) {
+        snprintf(body, sizeof(body),
+                 "在线更新\n模式：%s\n文件名：%s\n版本：%s\n大小：%s\n%s"
+                 "说明：%s\n\n确认下载并安装此在线更新？",
+                 mode_lbl, fname[0] ? fname : "-", ver, sz, partbuf, notes);
+    } else if (strcmp(c->mode, "armdecksys") == 0) {
+        snprintf(body, sizeof(body),
+                 "离线更新包\n路径：%s\n模式：%s\n版本：%s\n\n"
+                 "将暂存系统离线更新，重启后进入 Recovery 自动完成 A/B 写入与切槽。",
+                 target, mode_lbl, ver);
+    } else if (strcmp(c->mode, "esp") == 0) {
+        snprintf(body, sizeof(body),
+                 "离线更新包\n路径：%s\n模式：%s\n版本：%s\n\n将更新 ESP 分区中的启动文件。",
+                 target, mode_lbl, ver);
+    } else if (strcmp(c->mode, "image") == 0) {
+        snprintf(body, sizeof(body),
+                 "离线整卡镜像\n路径：%s\n模式：%s\n版本：%s\n大小：%s\n\n"
+                 "将交由 armdeck-update 校验处理；若为仅下载模式，只保存镜像、"
+                 "不会自动写入/清空设备；若需要 Recovery 写入，将在完成后提示。",
+                 target, mode_lbl, ver, sz);
+    } else {
+        snprintf(body, sizeof(body),
+                 "离线更新包\n路径：%s\n模式：%s\n版本：%s\n\n确认安装此离线更新？",
+                 target, mode_lbl, ver);
+    }
+    char tbody[1900];
+    const char *tb = tr(body);
+    snprintf(tbody, sizeof(tbody), "%s", tb ? tb : body);
+    const char *title = tr(c->online
+        ? (strcmp(c->mode, "image") == 0 ? "下载整卡镜像（仅下载）？"
+                                         : "安装 ArmDeck 在线更新？")
+        : (strcmp(c->mode, "image") == 0 ? "处理整卡镜像（仅下载）？"
+                                         : "安装 ArmDeck 离线更新？"));
+    app_open_confirm(app, CONFIRM_ARMDECK_UPDATE_INSTALL, 0, title, tbody);
+}
+
+/* ── Joystick light: shared UI row / helper definitions ───────────────── */
+enum {
+    JL_ROW_TOGGLE = 0,
+    JL_ROW_STATUS,
+    JL_ROW_REFRESH,
+    JL_ROW_SCOPE,
+    JL_ROW_STATIC_COLOR,
+    JL_ROW_BRIGHTNESS,
+    JL_ROW_EFFECT,
+    JL_ROW_SIDE,
+    JL_ROW_PARAM_BASE = 100,
+    JL_ROW_APPLY_EFFECT = 200,
+    JL_ROW_PREVIEW_EFFECT,
+    JL_ROW_PRESET_LIST,
+    JL_ROW_PRESET_SAVE,
+    JL_ROW_PRESET_DELETE,
+    JL_ROW_RESET,
+    JL_ROW_IDENTIFY,
+    JL_ROW_VALIDATE
+};
+
+static void jl_ui_refresh(App *app)
+{
+    if (!app) return;
+    if (app->modal == MODAL_CONTROL) ui_refresh_control_modal(app);
+    else if (app->screen == SCREEN_SETTINGS && app->modal == MODAL_NONE)
+        app_rebuild(app);
+    else if (app->screen == SCREEN_SETTINGS)
+        ui_update_settings(app);
+}
+
+static void jl_feedback(App *app, bool ok, const char *ok_msg)
+{
+    if (!app) return;
+    if (ok) {
+        if (ok_msg && *ok_msg) ui_toast(app, ok_msg);
+    } else {
+        ui_toast(app, app->jl.error[0] ? app->jl.error : "摇杆灯操作失败");
+    }
+    jl_ui_refresh(app);
+}
+
+static void jl_open_param_text(App *app, int param)
+{
+    if (!app) return;
+    char val[128] = "";
+    char title[64] = "";
+    char hint[192] = "";
+    if (param >= JL_TEXT_COLOR_STATIC) {
+        int target = param - JL_TEXT_COLOR_STATIC;
+        if (target == 2) {
+            snprintf(title, sizeof(title), "自定义辅色");
+            snprintf(val, sizeof(val), "%s", app->config.jl_color2);
+        } else if (target == 1) {
+            snprintf(title, sizeof(title), "自定义主色");
+            snprintf(val, sizeof(val), "%s", app->config.jl_color);
+        } else {
+            snprintf(title, sizeof(title), "自定义静态颜色");
+            snprintf(val, sizeof(val), "%s", app->config.jl_color);
+        }
+        snprintf(hint, sizeof(hint),
+                 "支持 #RRGGBB、RRGGBB、r,g,b 或颜色名（red/cyan/white 等）");
+    } else {
+        snprintf(title, sizeof(title), "%s", jl_param_label(param));
+        switch (param) {
+        case JL_PARAM_SPEED:
+            snprintf(val, sizeof(val), "%.3g", app->config.jl_speed);
+            snprintf(hint, sizeof(hint), "速度（周期/秒），范围 0..20");
+            break;
+        case JL_PARAM_FPS:
+            snprintf(val, sizeof(val), "%d", app->config.jl_fps);
+            snprintf(hint, sizeof(hint), "刷新率，范围 1..100");
+            break;
+        case JL_PARAM_TAIL:
+            snprintf(val, sizeof(val), "%.3g", app->config.jl_tail);
+            snprintf(hint, sizeof(hint), "拖尾长度（zone 数），范围 0..20");
+            break;
+        case JL_PARAM_MIN_BRIGHTNESS:
+            snprintf(val, sizeof(val), "%d", app->config.jl_min_brightness);
+            snprintf(hint, sizeof(hint), "最低亮度百分比，范围 0..100");
+            break;
+        case JL_PARAM_BREATH_SPEED:
+            snprintf(val, sizeof(val), "%.3g", app->config.jl_breath_speed);
+            snprintf(hint, sizeof(hint), "呼吸速度（周期/秒），范围 0..20");
+            break;
+        case JL_PARAM_TEMP_MIN:
+            snprintf(val, sizeof(val), "%.3g", app->config.jl_temp_min);
+            snprintf(hint, sizeof(hint), "低温阈值（℃），需小于高温阈值");
+            break;
+        case JL_PARAM_TEMP_MAX:
+            snprintf(val, sizeof(val), "%.3g", app->config.jl_temp_max);
+            snprintf(hint, sizeof(hint), "高温阈值（℃），需大于低温阈值");
+            break;
+        case JL_PARAM_MIN_VALUE:
+            snprintf(val, sizeof(val), "%.4g", app->config.jl_min_value);
+            snprintf(hint, sizeof(hint), "风扇转速下限（RPM）");
+            break;
+        case JL_PARAM_MAX_VALUE:
+            snprintf(val, sizeof(val), "%.4g", app->config.jl_max_value);
+            snprintf(hint, sizeof(hint), "风扇转速上限（RPM）");
+            break;
+        case JL_PARAM_PULSE_MS:
+            snprintf(val, sizeof(val), "%d", app->config.jl_pulse_ms);
+            snprintf(hint, sizeof(hint), "按键触发后的衰减时间（毫秒）");
+            break;
+        case JL_PARAM_PROGRESS:
+            snprintf(val, sizeof(val), "%d", app->config.jl_progress);
+            snprintf(hint, sizeof(hint), "进度条填充百分比，范围 0..100");
+            break;
+        case JL_PARAM_SPREAD:
+            snprintf(val, sizeof(val), "%.3g", app->config.jl_spread);
+            snprintf(hint, sizeof(hint), "相邻 zone 渐变宽度，0 = 只亮最近 zone");
+            break;
+        default:
+            break;
+        }
+    }
+    app_open_text(app, TEXT_JOYSTICK_PARAM, param, title, val, hint);
+}
+
+static int jl_collect_rows(App *app, int *rows, int cap)
+{
+    int n = 0;
+#define JL_ADD(v) do { if (rows && n < cap) rows[n] = (v); n++; } while (0)
+    JL_ADD(JL_ROW_TOGGLE);
+    JL_ADD(JL_ROW_STATUS);
+    JL_ADD(JL_ROW_REFRESH);
+    if (!app || !app->jl.supported) {
+        JL_ADD(JL_ROW_VALIDATE);
+        return n;
+    }
+    JL_ADD(JL_ROW_SCOPE);
+    JL_ADD(JL_ROW_STATIC_COLOR);
+    JL_ADD(JL_ROW_BRIGHTNESS);
+    JL_ADD(JL_ROW_EFFECT);
+    JL_ADD(JL_ROW_SIDE);
+    const JlEffectInfo *effect = jl_effect_info(app->config.jl_effect);
+    if (!effect) effect = jl_effect_info("rainbow");
+    if (effect) {
+        for (int p = 0; p < JL_PARAM_COUNT; p++)
+            if (effect->params & JL_PBIT(p))
+                JL_ADD(JL_ROW_PARAM_BASE + p);
+    }
+    JL_ADD(JL_ROW_APPLY_EFFECT);
+    JL_ADD(JL_ROW_PREVIEW_EFFECT);
+    JL_ADD(JL_ROW_PRESET_LIST);
+    JL_ADD(JL_ROW_PRESET_SAVE);
+    JL_ADD(JL_ROW_PRESET_DELETE);
+    JL_ADD(JL_ROW_RESET);
+    JL_ADD(JL_ROW_IDENTIFY);
+    JL_ADD(JL_ROW_VALIDATE);
+#undef JL_ADD
+    if (rows && n > cap) n = cap;
+    return n;
+}
+
+static int jl_row_id(App *app, int row)
+{
+    int rows[64];
+    int n = jl_collect_rows(app, rows, 64);
+    if (row < 0 || row >= n) return -1;
+    return rows[row];
+}
+
+static const char *jl_row_group(int id)
+{
+    if (id == JL_ROW_TOGGLE || id == JL_ROW_STATUS || id == JL_ROW_REFRESH)
+        return "开关与状态";
+    if (id == JL_ROW_SCOPE || id == JL_ROW_STATIC_COLOR ||
+        id == JL_ROW_BRIGHTNESS)
+        return "静态颜色";
+    if (id == JL_ROW_EFFECT || id == JL_ROW_SIDE ||
+        (id >= JL_ROW_PARAM_BASE && id < JL_ROW_PARAM_BASE + JL_PARAM_COUNT) ||
+        id == JL_ROW_APPLY_EFFECT || id == JL_ROW_PREVIEW_EFFECT)
+        return "灯效";
+    if (id == JL_ROW_PRESET_LIST || id == JL_ROW_PRESET_SAVE ||
+        id == JL_ROW_PRESET_DELETE)
+        return "预设";
+    if (id == JL_ROW_RESET) return "重置";
+    if (id == JL_ROW_IDENTIFY || id == JL_ROW_VALIDATE) return "高级与调试";
+    return "";
 }
 
 /* Shared action executor used by Settings third-level menus and modal choice
@@ -5514,77 +6340,141 @@ static void app_apply_choice_action(App *app, int purpose, int value)
             ui_update_settings(app);
         }
     } else if (purpose == CHOICE_ARMDECK_UPDATES) {
-        if (value < 0 || value >= app->armdeck_update_count) return;
-        ArmdeckUpdateCandidate *c = &app->armdeck_updates[value];
-        if (!c->valid) {
-            char msg[512];
-            snprintf(msg, sizeof(msg), "%s：%s",
-                     c->online ? "在线更新不可用" : "离线更新包无效",
-                     c->error[0] ? c->error : "未知错误");
-            ui_toast(app, msg);
-            return;
-        }
-        const char *target = (c->online && c->url[0]) ? c->url : c->path;
-        if (!target[0]) {
-            ui_toast(app, c->online ? "在线更新地址为空" : "离线更新路径为空");
-            return;
-        }
-        snprintf(app->armdeck_update_pending_path,
-                 sizeof(app->armdeck_update_pending_path), "%s", target);
-        snprintf(app->armdeck_update_pending_mode,
-                 sizeof(app->armdeck_update_pending_mode), "%s", c->mode);
-        snprintf(app->armdeck_update_pending_version,
-                 sizeof(app->armdeck_update_pending_version), "%s",
-                 c->version);
-        app->armdeck_update_pending_online = c->online;
-        char body[1800];
-        const char *mode = c->mode[0] ? c->mode : "-";
-        const char *ver = c->version[0] ? c->version : "-";
-        char sz[32];
-        armdeck_size_text(c->size, sz, sizeof(sz));
-        const char *notes = c->notes[0] ? c->notes : "-";
-        if (c->online) {
-            if (strcmp(mode, "armdecksys") == 0) {
-                snprintf(body, sizeof(body),
-                         "在线更新\nURL：%s\n模式：%s\n版本：%s\n大小：%s\n说明：%s\n\n"
-                         "将下载、校验并暂存系统在线更新，重启后进入 Recovery 自动完成 A/B 写入与切槽。",
-                         target, mode, ver, sz, notes);
-            } else if (strcmp(mode, "esp") == 0) {
-                snprintf(body, sizeof(body),
-                         "在线更新\nURL：%s\n模式：%s\n版本：%s\n大小：%s\n说明：%s\n\n"
-                         "将下载、校验并更新 ESP 分区中的启动文件。",
-                         target, mode, ver, sz, notes);
-            } else if (strcmp(mode, "image") == 0) {
-                snprintf(body, sizeof(body),
-                         "在线更新\nURL：%s\n模式：%s\n版本：%s\n大小：%s\n说明：%s\n\n"
-                         "整卡更新当前暂未开放，安装将由后端返回错误。",
-                         target, mode, ver, sz, notes);
+        app_armdeck_update_prompt_candidate(app, value);
+    } else if (purpose == CHOICE_UPDATE_CENTER) {
+        if (value == 0) {
+            if (app_update_available_count(app) > 0)
+                app_update_install_prompt(app);
+            else
+                app_update_check_start(app);
+        } else if (value == 1 && app_armdeck_update_available()) {
+            int valid_count = app_armdeck_valid_update_count(app);
+            bool has_rows = false;
+            for (int i = 0; i < app->armdeck_update_count; i++)
+                if (app->armdeck_updates[i].up_to_date ||
+                    (app->armdeck_updates[i].valid && !app->armdeck_updates[i].disabled))
+                    has_rows = true;
+            if (valid_count > 0) {
+                if (valid_count == 1 && !has_rows) {
+                    int vi = update_first_valid_armdeck(app);
+                    if (vi >= 0)
+                        app_armdeck_update_prompt_candidate(app, vi);
+                } else if (valid_count == 1) {
+                    int vi = update_first_valid_armdeck(app);
+                    /* Keep the category list when other rows (e.g. up-to-date
+                     * candidates) exist; otherwise go straight to confirm. */
+                    int active_rows = 0;
+                    for (int i = 0; i < app->armdeck_update_count; i++) {
+                        ArmdeckUpdateCandidate *c = &app->armdeck_updates[i];
+                        if (c->valid && !c->disabled && !c->up_to_date) active_rows++;
+                        else if (c->up_to_date) active_rows++;
+                    }
+                    if (active_rows <= 1 && vi >= 0)
+                        app_armdeck_update_prompt_candidate(app, vi);
+                    else
+                        app_settings_open_submenu(app, CHOICE_ARMDECK_UPDATES,
+                                                  "选择在线更新", 0);
+                } else {
+                    app_settings_open_submenu(app, CHOICE_ARMDECK_UPDATES,
+                                              "选择更新包", 0);
+                }
+            } else if (has_rows) {
+                app_settings_open_submenu(app, CHOICE_ARMDECK_UPDATES,
+                                          "选择在线更新", 0);
             } else {
-                snprintf(body, sizeof(body),
-                         "在线更新\nURL：%s\n模式：%s\n版本：%s\n大小：%s\n说明：%s\n\n"
-                         "确认下载并安装此在线更新？",
-                         target, mode, ver, sz, notes);
+                app_armdeck_update_scan_start(app, "online");
             }
-        } else if (strcmp(mode, "armdecksys") == 0) {
-            snprintf(body, sizeof(body),
-                     "路径：%s\n模式：%s\n版本：%s\n\n"
-                     "将暂存系统离线更新，重启后进入 Recovery 自动完成 A/B 写入与切槽。",
-                     target, mode, ver);
-        } else if (strcmp(mode, "esp") == 0) {
-            snprintf(body, sizeof(body),
-                     "路径：%s\n模式：%s\n版本：%s\n\n将更新 ESP 分区中的启动文件。",
-                     target, mode, ver);
-        } else {
-            snprintf(body, sizeof(body),
-                     "路径：%s\n模式：%s\n版本：%s\n\n确认安装此离线更新？",
-                     target, mode, ver);
+        } else if (value == 2 && app_armdeck_update_available()) {
+            int vi = update_first_valid_armdeck(app);
+            if (update_custom_scan_path(app)[0] && vi >= 0)
+                app_armdeck_update_prompt_candidate(app, vi);
+            else
+                app_open_armdeck_update_picker(app);
+        } else if (value == 3 && app_armdeck_update_available()) {
+            app_open_armdeck_update_picker(app);
         }
-        char tbody[1900];
-        const char *tb = tr(body);
-        snprintf(tbody, sizeof(tbody), "%s", tb ? tb : body);
-        const char *title = tr(c->online ? "安装 ArmDeck 在线更新？"
-                                         : "安装 ArmDeck 离线更新？");
-        app_open_confirm(app, CONFIRM_ARMDECK_UPDATE_INSTALL, 0, title, tbody);
+    } else if (purpose == CHOICE_JL_SCOPE) {
+        char side[32], zone[32];
+        if (!jl_scope_at(app, value, side, sizeof(side), zone, sizeof(zone)))
+            return;
+        snprintf(app->config.jl_scope_side, sizeof(app->config.jl_scope_side), "%s", side);
+        snprintf(app->config.jl_scope_zone, sizeof(app->config.jl_scope_zone), "%s", zone);
+        config_save(&app->config);
+        if (app->jl.supported && strcmp(app->config.jl_mode, "effect") != 0) {
+            bool ok = app_jl_apply_static(app, true);
+            jl_feedback(app, ok, "应用范围已切换");
+        } else {
+            jl_ui_refresh(app);
+        }
+    } else if (purpose == CHOICE_JL_COLOR) {
+        int target = app->choice_aux;
+        int n = jl_palette_count();
+        if (value >= 0 && value < n) {
+            const char *color = jl_color_palette(NULL)[value];
+            bool ok = app_jl_set_color(app, target, color);
+            if (ok) {
+                if (target == 1 && strcmp(app->config.jl_mode, "effect") == 0) {
+                    /* effect color is applied explicitly with 应用并保存灯效 */
+                    snprintf(app->config.jl_effect, sizeof(app->config.jl_effect), "%s",
+                             app->config.jl_effect[0] ? app->config.jl_effect : "rainbow");
+                    config_save(&app->config);
+                }
+                jl_feedback(app, true,
+                            target == 0 ? "静态颜色已更新" : "颜色已选择");
+            } else {
+                jl_feedback(app, false, NULL);
+            }
+        } else if (value == n) {
+            int arg = target == 2 ? JL_TEXT_COLOR_SECONDARY
+                      : (target == 1 ? JL_TEXT_COLOR_PRIMARY : JL_TEXT_COLOR_STATIC);
+            jl_open_param_text(app, arg);
+        }
+    } else if (purpose == CHOICE_JL_EFFECT) {
+        int n = 0;
+        const JlEffectInfo *list = jl_effect_list(&n);
+        if (value >= 0 && value < n) {
+            app_jl_set_effect_selection(app, list[value].name);
+            jl_ui_refresh(app);
+        }
+    } else if (purpose == CHOICE_JL_SIDE) {
+        char side[32];
+        if (value == 0) snprintf(side, sizeof(side), "both");
+        else if (value > 0 && value <= app->jl.side_count)
+            snprintf(side, sizeof(side), "%s", app->jl.sides[value - 1].id);
+        else return;
+        snprintf(app->config.jl_side, sizeof(app->config.jl_side), "%s", side);
+        config_save(&app->config);
+        if (app->jl.supported && strcmp(app->config.jl_mode, "effect") == 0) {
+            bool ok = app_jl_apply_effect(app);
+            jl_feedback(app, ok, "输出侧已更新");
+        } else {
+            jl_ui_refresh(app);
+        }
+    } else if (purpose == CHOICE_JL_DIRECTION) {
+        snprintf(app->config.jl_direction, sizeof(app->config.jl_direction), "%s",
+                 value == 1 ? "ccw" : "cw");
+        config_save(&app->config);
+        jl_ui_refresh(app);
+    } else if (purpose == CHOICE_JL_COLOR_MODE) {
+        const char *cm = value == 1 ? "fixed" : (value == 2 ? "direction" : "auto");
+        snprintf(app->config.jl_color_mode, sizeof(app->config.jl_color_mode), "%s", cm);
+        config_save(&app->config);
+        jl_ui_refresh(app);
+    } else if (purpose == CHOICE_JL_PRESET) {
+        if (value >= 0 && value < app->jl.preset_count) {
+            char id[64];
+            snprintf(id, sizeof(id), "%s", app->jl.presets[value].id);
+            bool ok = app_jl_preset_apply(app, id);
+            jl_feedback(app, ok, "预设已应用");
+        }
+    } else if (purpose == CHOICE_JL_PRESET_DELETE) {
+        int pi = jl_user_preset_index(app, value);
+        if (pi >= 0) {
+            char id[64];
+            snprintf(id, sizeof(id), "%s", app->jl.presets[pi].id);
+            bool ok = app_jl_preset_delete(app, id);
+            jl_feedback(app, ok, "预设已删除");
+        }
     }
 }
 
@@ -5663,8 +6553,12 @@ void app_settings_submenu_click(App *app, int index)
     int n = app_settings_submenu_ctx_count(app);
     if (index < 0 || index >= n) return;
     app->settings_submenu_focus = index;
-    app->settings_submenu = -1;
-    app->settings_submenu_aux = 0;
+    /* Update center actions open a modal/picker or start a task; keep the
+     * update center as the page underneath so cancel/finish returns there. */
+    if (purpose != CHOICE_UPDATE_CENTER) {
+        app->settings_submenu = -1;
+        app->settings_submenu_aux = 0;
+    }
     app->settings_on_rail = false;
     app->settings_adjust_row = -1;
     int saved_p = app->choice_purpose;
@@ -5695,9 +6589,32 @@ size_t app_armdeck_update_submenu_note(App *app, int index, char *out,
     out[0] = '\0';
     if (!app || index < 0 || index >= app->armdeck_update_count) return 0;
     const ArmdeckUpdateCandidate *c = &app->armdeck_updates[index];
-    const char *state = (c->valid && !c->disabled) ? "有效" : "无效";
-    const char *t = tr(state);
-    snprintf(out, out_size, "%s", t ? t : state);
+    if (c->up_to_date) {
+        snprintf(out, out_size, "%s", tr("已是最新版本"));
+        return strlen(out);
+    }
+    if (!c->valid || c->disabled) {
+        const char *msg = c->error[0] ? c->error : tr("无效");
+        snprintf(out, out_size, "%s", msg);
+        return strlen(out);
+    }
+    char fname[256], sz[32];
+    armdeck_candidate_filename(c, fname, sizeof(fname));
+    armdeck_size_text(c->size, sz, sizeof(sz));
+    char parts[48] = "";
+    if (c->multipart || c->parts > 1)
+        snprintf(parts, sizeof(parts), " · %d 卷",
+                 c->parts > 0 ? c->parts : 0);
+    if (c->online && (strcmp(c->mode, "image") == 0 || c->download_only)) {
+        snprintf(out, out_size, "仅下载镜像 · %s · %s%s",
+                 fname[0] ? fname : "-", sz, parts);
+    } else if (c->online) {
+        snprintf(out, out_size, "%s · %s%s",
+                 fname[0] ? fname : "-", sz, parts);
+    } else {
+        snprintf(out, out_size, "%s · %s%s",
+                 fname[0] ? fname : c->path, sz, parts);
+    }
     return strlen(out);
 }
 
@@ -5710,7 +6627,57 @@ const char *app_settings_submenu_note(App *app, int index)
         notes[index][0] = '\0';
         app_armdeck_update_submenu_note(app, index, notes[index],
                                         sizeof(notes[index]));
+        return tr(notes[index]);
+    }
+    if (app->settings_submenu == CHOICE_UPDATE_CENTER) {
+        static char notes[4][256];
+        if (index < 0 || index >= 4) return "";
+        char title[128];
+        notes[index][0] = '\0';
+        update_center_option(app, index, title, sizeof(title),
+                             notes[index], sizeof(notes[index]));
         return notes[index];
+    }
+    if (app->settings_submenu == CHOICE_JL_SCOPE) {
+        if (index == jl_scope_current(app)) return "当前";
+        return "";
+    }
+    if (app->settings_submenu == CHOICE_JL_COLOR) {
+        int target = app->settings_submenu_aux;
+        if (index == jl_color_current(app, target)) return "当前";
+        return "";
+    }
+    if (app->settings_submenu == CHOICE_JL_EFFECT) {
+        int n = 0;
+        const JlEffectInfo *list = jl_effect_list(&n);
+        if (index >= 0 && index < n && strcmp(list[index].name, app->config.jl_effect) == 0)
+            return "当前";
+        if (index >= 0 && index < n) return list[index].group;
+        return "";
+    }
+    if (app->settings_submenu == CHOICE_JL_SIDE) {
+        if (index == jl_side_current(app)) return "当前";
+        return "";
+    }
+    if (app->settings_submenu == CHOICE_JL_DIRECTION) {
+        if ((index == 1) == (strcmp(app->config.jl_direction, "ccw") == 0)) return "当前";
+        return "";
+    }
+    if (app->settings_submenu == CHOICE_JL_COLOR_MODE) {
+        if (index == app_choice_current_option(app)) return "当前";
+        return "";
+    }
+    if (app->settings_submenu == CHOICE_JL_PRESET ||
+        app->settings_submenu == CHOICE_JL_PRESET_DELETE) {
+        if (index < 0 || index >= app->jl.preset_count) return "";
+        static char pnotes[2][32];
+        snprintf(pnotes[0], sizeof(pnotes[0]), "%s",
+                 app->jl.presets[index].user ? "用户" : "内置");
+        if (app->settings_submenu == CHOICE_JL_PRESET &&
+            (*app->jl.presets[index].effect_name &&
+             strcmp(app->jl.presets[index].effect_name, app->config.jl_effect) == 0))
+            return "当前";
+        return pnotes[0];
     }
     if (app->settings_submenu == CHOICE_WIFI_NETWORK) {
         if (index >= 0 && index < app->wifi.count &&
@@ -6046,21 +7013,21 @@ static bool theme_auto_choice_available(void)
            theme_allowed_index_of(1) >= 0;
 }
 
-int app_settings_category_count(void) { return 11; }
+int app_settings_category_count(void) { return 12; }
 
-int app_settings_rail_count(void) { return 10; }
+int app_settings_rail_count(void) { return 11; }
 
 int app_settings_rail_cat(int index)
 {
-    /* Rail order: 系统 / 网络 / 电源 / 用户 / 显示 / 声音 / 应用 / 游戏目录 / 模拟器 / 手柄. */
-    static const int order[] = { 5, 8, 9, 7, 2, 10, 4, 0, 1, 3 };
-    if (index < 0 || index >= 10) return 5;
+    /* Rail order: 系统 / 网络 / 电源 / 用户 / 显示 / 声音 / 应用 / 灯效 / 游戏目录 / 模拟器 / 手柄. */
+    static const int order[] = { 5, 8, 9, 7, 2, 10, 4, 11, 0, 1, 3 };
+    if (index < 0 || index >= 11) return 5;
     return order[index];
 }
 
 int app_settings_rail_index(int cat)
 {
-    for (int i = 0; i < 10; i++)
+    for (int i = 0; i < 11; i++)
         if (app_settings_rail_cat(i) == cat) return i;
     return 0;
 }
@@ -6068,16 +7035,16 @@ int app_settings_rail_index(int cat)
 const char *app_settings_category_name(int cat, const char **subtitle)
 {
     static const char *names[] = {"游戏目录", "模拟器", "显示", "手柄", "应用", "系统",
-                                  "关于", "用户", "网络", "电源", "声音"};
+                                  "关于", "用户", "网络", "电源", "声音", "灯效"};
     static const char *subs[] = {
         "游戏目录与扫描工具", "每个平台的启动命令", "主题、网格与界面效果",
         "确认键、互换与手柄测试", "应用启动、返回与后台策略",
         "时区、系统语言与更新", "版本、组件与操作说明",
         "头像与账户操作",
         "Wi-Fi / 蓝牙 / SSH 服务", "性能、风扇、频率与调度器",
-        "主音量、设备与麦克风"
+        "主音量、设备与麦克风", "摇杆灯光、灯效与预设"
     };
-    if (cat < 0 || cat > 10) cat = 0;
+    if (cat < 0 || cat > 11) cat = 0;
     if (subtitle) *subtitle = subs[cat];
     return names[cat];
 }
@@ -6101,6 +7068,8 @@ void app_settings_category_entered(App *app, int cat)
     } else if (cat == 10) {
         audio_graph_poll(&app->audio);
         if (!app->sysvol.available) system_volume_poll(&app->sysvol);
+    } else if (cat == 11) {
+        app_jl_refresh(app, false);
     }
 }
 
@@ -6219,6 +7188,10 @@ const char *app_settings_group_title(App *app, int row)
         if (row <= 7) return "麦克风";
         return "应用程序";
     }
+    if (cat == 11) {
+        int id = jl_row_id(app, row);
+        return id >= 0 ? jl_row_group(id) : "";
+    }
     return "";
 }
 
@@ -6268,11 +7241,12 @@ int app_settings_page_size(int cat)
     if (cat == 2) return display_row_count();
     if (cat == 3) return 7;
     if (cat == 4) return 9;
-    if (cat == 5) return app_armdeck_update_available() ? 12 : 9;
+    if (cat == 5) return 9;
     if (cat == 7) return 6;
     if (cat == 8) return 10;
     if (cat == 9) return 16;
     if (cat == 10) return 8;
+    if (cat == 11) return 32;
     return 0;
 }
 
@@ -6287,7 +7261,7 @@ void app_settings_rows(App *app, int *count)
     else if (app->settings_cat == 3) *count = 7;
     else if (app->settings_cat == 4) *count = 9;
     else if (app->settings_cat == 5)
-        *count = app_armdeck_update_available() ? 12 : 9;
+        *count = 9;
     else if (app->settings_cat == 7) *count = 6;
     else if (app->settings_cat == 8) *count = 10;
     else if (app->settings_cat == 9) *count = power_row_count(app);
@@ -6296,6 +7270,8 @@ void app_settings_rows(App *app, int *count)
         if (apps > 24) apps = 24;
         *count = 8 + apps;
     }
+    else if (app->settings_cat == 11)
+        *count = jl_collect_rows(app, NULL, 0);
     int cap = (int)(sizeof(app->ui.settings_rows) /
                     sizeof(app->ui.settings_rows[0]));
     if (*count < 0) *count = 0;
@@ -6409,6 +7385,10 @@ int app_settings_slider_value(App *app, int row)
             return app->fan.percent;
         return -1;
     }
+    if (app->settings_cat == 11) {
+        return jl_row_id(app, row) == JL_ROW_BRIGHTNESS && app->jl.supported
+                   ? app->config.jl_brightness : -1;
+    }
     if (app->settings_cat == 10) {
         if (row == 0)
             return app->sysvol.available ? app->sysvol.percent : -1;
@@ -6437,6 +7417,158 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                            char *value, size_t value_size, int *kind)
 {
     *kind = 0;
+    if (app->settings_cat == 11) {
+        int id = jl_row_id(app, row);
+        if (id < 0) return false;
+        value[0] = '\0';
+        if (id == JL_ROW_TOGGLE) {
+            snprintf(title, title_size, "摇杆灯开关");
+            snprintf(value, value_size, "%s",
+                     !app->jl.supported ? "不支持" :
+                     (app->jl.any_on ? "开启" : "关闭"));
+            *kind = 2;
+            return true;
+        }
+        if (id == JL_ROW_STATUS) {
+            char mbuf[256];
+            snprintf(title, title_size, "当前状态");
+            if (!app->jl.supported)
+                snprintf(value, value_size, "当前设备不支持摇杆灯");
+            else
+                snprintf(value, value_size, "%s", app_jl_mode_label(app, mbuf, sizeof(mbuf)));
+            *kind = 0;
+            return true;
+        }
+        if (id == JL_ROW_REFRESH) {
+            snprintf(title, title_size, "刷新设备状态");
+            *kind = 1;
+            return true;
+        }
+        if (id == JL_ROW_VALIDATE) {
+            snprintf(title, title_size, "校验设备配置");
+            *kind = 1;
+            return true;
+        }
+        if (!app->jl.supported) return false;
+        if (id == JL_ROW_SCOPE) {
+            char sbuf[160];
+            snprintf(title, title_size, "应用范围");
+            snprintf(value, value_size, "%s", app_jl_scope_label(app, sbuf, sizeof(sbuf)));
+            *kind = 1;
+            return true;
+        }
+        if (id == JL_ROW_STATIC_COLOR) {
+            snprintf(title, title_size, "静态颜色");
+            snprintf(value, value_size, "%s", app->config.jl_color);
+            *kind = 1;
+            return true;
+        }
+        if (id == JL_ROW_BRIGHTNESS) {
+            snprintf(title, title_size, "亮度");
+            snprintf(value, value_size, "%d%%", app->config.jl_brightness);
+            *kind = 4;
+            return true;
+        }
+        if (id == JL_ROW_EFFECT) {
+            snprintf(title, title_size, "灯效");
+            snprintf(value, value_size, "%s", app_jl_effect_label(app->config.jl_effect));
+            *kind = 1;
+            return true;
+        }
+        if (id == JL_ROW_SIDE) {
+            char sbuf[64];
+            snprintf(title, title_size, "输出侧");
+            snprintf(value, value_size, "%s",
+                     app_jl_side_label(app, app->config.jl_side, sbuf, sizeof(sbuf)));
+            *kind = 1;
+            return true;
+        }
+        if (id == JL_ROW_APPLY_EFFECT) {
+            snprintf(title, title_size, "应用并保存灯效");
+            snprintf(value, value_size, "持久运行");
+            *kind = 1;
+            return true;
+        }
+        if (id == JL_ROW_PREVIEW_EFFECT) {
+            snprintf(title, title_size, "预览灯效");
+            snprintf(value, value_size, "临时 3 秒");
+            *kind = 1;
+            return true;
+        }
+        if (id == JL_ROW_PRESET_LIST) {
+            snprintf(title, title_size, "应用预设");
+            snprintf(value, value_size, "%d 个", app->jl.preset_count);
+            *kind = 1;
+            return true;
+        }
+        if (id == JL_ROW_PRESET_SAVE) {
+            snprintf(title, title_size, "保存当前为预设");
+            *kind = 1;
+            return true;
+        }
+        if (id == JL_ROW_PRESET_DELETE) {
+            int users = 0;
+            for (int i = 0; i < app->jl.preset_count; i++)
+                if (app->jl.presets[i].user) users++;
+            snprintf(title, title_size, "删除预设");
+            snprintf(value, value_size, "%d 个用户预设", users);
+            *kind = 1;
+            return true;
+        }
+        if (id == JL_ROW_RESET) {
+            snprintf(title, title_size, "恢复默认灯效");
+            *kind = 1;
+            return true;
+        }
+        if (id == JL_ROW_IDENTIFY) {
+            snprintf(title, title_size, "识别灯区");
+            snprintf(value, value_size, "依次点亮");
+            *kind = 1;
+            return true;
+        }
+        if (id >= JL_ROW_PARAM_BASE && id < JL_ROW_PARAM_BASE + JL_PARAM_COUNT) {
+            int p = id - JL_ROW_PARAM_BASE;
+            snprintf(title, title_size, "%s", jl_param_label(p));
+            switch (p) {
+            case JL_PARAM_COLOR: snprintf(value, value_size, "%s", app->config.jl_color); break;
+            case JL_PARAM_COLOR2: snprintf(value, value_size, "%s", app->config.jl_color2); break;
+            case JL_PARAM_SPEED: snprintf(value, value_size, "%.3g", app->config.jl_speed); break;
+            case JL_PARAM_FPS: snprintf(value, value_size, "%d", app->config.jl_fps); break;
+            case JL_PARAM_DIRECTION:
+                snprintf(value, value_size, "%s",
+                         strcmp(app->config.jl_direction, "ccw") == 0 ? "逆时针" : "顺时针");
+                break;
+            case JL_PARAM_TAIL: snprintf(value, value_size, "%.3g", app->config.jl_tail); break;
+            case JL_PARAM_MIN_BRIGHTNESS:
+                snprintf(value, value_size, "%d%%", app->config.jl_min_brightness); break;
+            case JL_PARAM_BREATH_SPEED:
+                snprintf(value, value_size, "%.3g", app->config.jl_breath_speed); break;
+            case JL_PARAM_TEMP_MIN:
+                snprintf(value, value_size, "%.3g℃", app->config.jl_temp_min); break;
+            case JL_PARAM_TEMP_MAX:
+                snprintf(value, value_size, "%.3g℃", app->config.jl_temp_max); break;
+            case JL_PARAM_MIN_VALUE:
+                snprintf(value, value_size, "%.4g RPM", app->config.jl_min_value); break;
+            case JL_PARAM_MAX_VALUE:
+                snprintf(value, value_size, "%.4g RPM", app->config.jl_max_value); break;
+            case JL_PARAM_PULSE_MS:
+                snprintf(value, value_size, "%d ms", app->config.jl_pulse_ms); break;
+            case JL_PARAM_PROGRESS:
+                snprintf(value, value_size, "%d%%", app->config.jl_progress); break;
+            case JL_PARAM_SPREAD:
+                snprintf(value, value_size, "%.3g", app->config.jl_spread); break;
+            case JL_PARAM_COLOR_MODE:
+                snprintf(value, value_size, "%s",
+                         strcmp(app->config.jl_color_mode, "fixed") == 0 ? "固定颜色" :
+                         (strcmp(app->config.jl_color_mode, "direction") == 0 ? "按方向" : "自动"));
+                break;
+            default: break;
+            }
+            *kind = 1;
+            return true;
+        }
+        return false;
+    }
     if (app->settings_cat == 0) {
         switch (row) {
             case 0: snprintf(title, title_size, "添加游戏目录"); value[0] = '\0'; *kind = 1; break;
@@ -6774,18 +7906,32 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 *kind = 2;
                 break;
             }
-            case 4:
+            case 4: {
                 snprintf(title, title_size, "检查更新");
-                if (app->armdeck_update_scanning || app->update_checking)
-                    snprintf(value, value_size, "正在检查...");
-                else if (app->armdeck_update_installing || app->update_installing)
-                    snprintf(value, value_size, "正在安装...");
-                else if (app_armdeck_update_available())
-                    snprintf(value, value_size, "ArmDeck 系统更新");
-                else
-                    snprintf(value, value_size, "检查全部组件");
+                if (app->update_unified_check || app->update_checking ||
+                    app->armdeck_update_scanning)
+                    snprintf(value, value_size, "%s", "正在检查...");
+                else if (app->update_installing || app->armdeck_update_installing)
+                    snprintf(value, value_size, "%s", "正在安装...");
+                else {
+                    int total = app_update_available_count(app) +
+                                app_armdeck_valid_update_count(app);
+                    if (total > 0)
+                        snprintf(value, value_size, "发现 %d 项更新", total);
+                    else if (app->update_unified_checked) {
+                        bool arm_failed = app_armdeck_update_available() &&
+                                          !app->armdeck_update_scan_ok;
+                        if (!app->update_check_ok || arm_failed ||
+                            update_component_failed_count(app) > 0)
+                            snprintf(value, value_size, "%s", "部分检查失败");
+                        else
+                            snprintf(value, value_size, "%s", "已是最新");
+                    } else
+                        snprintf(value, value_size, "%s", "检查太极与系统更新");
+                }
                 *kind = 1;
                 break;
+            }
             case 5:
                 snprintf(title, title_size, "关于本机");
                 snprintf(value, value_size, "系统与版本信息");
@@ -6806,65 +7952,6 @@ bool app_settings_row_info(App *app, int row, char *title, size_t title_size,
                 snprintf(value, value_size, "恢复默认设置并重走初始设置");
                 *kind = 1;
                 break;
-            case 9: {
-                if (!app_armdeck_update_available()) return false;
-                snprintf(title, title_size, "ArmDeck 系统更新");
-                if (app->armdeck_update_scanning)
-                    snprintf(value, value_size, "正在扫描...");
-                else if (app->armdeck_update_installing) {
-                    char st[256];
-                    armdeck_status_text(app, st, sizeof(st));
-                    snprintf(value, value_size, "%s",
-                             st[0] ? st : "正在准备更新...");
-                } else if (app->armdeck_update_count > 0)
-                    snprintf(value, value_size, "%d 个更新包",
-                             app->armdeck_update_count);
-                else if (app->armdeck_update_scan_rc != 0 &&
-                         !app->armdeck_update_scan_ok &&
-                         app->armdeck_update_error[0])
-                    snprintf(value, value_size, "扫描失败");
-                else if (app->armdeck_update_status_state[0]) {
-                    char st[256];
-                    armdeck_status_text(app, st, sizeof(st));
-                    snprintf(value, value_size, "%s", st);
-                } else
-                    snprintf(value, value_size, "扫描默认目录");
-                *kind = 1;
-                break;
-            }
-            case 10:
-                if (!app_armdeck_update_available()) return false;
-                snprintf(title, title_size, "指定离线包路径");
-                if (app->armdeck_update_scan_source[0] &&
-                    strcmp(app->armdeck_update_scan_source, "auto") != 0 &&
-                    strcmp(app->armdeck_update_scan_source, "online") != 0)
-                    snprintf(value, value_size, "%s",
-                             app->armdeck_update_scan_source);
-                else
-                    snprintf(value, value_size, "输入文件或目录");
-                *kind = 1;
-                break;
-            case 11: {
-                if (!app_armdeck_update_available()) return false;
-                snprintf(title, title_size, "ArmDeck 在线更新");
-                if (app->armdeck_update_scanning)
-                    snprintf(value, value_size, "正在检查在线更新...");
-                else if (app->armdeck_update_installing) {
-                    char st[256];
-                    armdeck_status_text(app, st, sizeof(st));
-                    snprintf(value, value_size, "%s",
-                             st[0] ? st : "正在准备更新...");
-                } else if (app->armdeck_update_status_state[0] &&
-                           strcmp(app->armdeck_update_status_state,
-                                  "idle") != 0) {
-                    char st[256];
-                    armdeck_status_text(app, st, sizeof(st));
-                    snprintf(value, value_size, "%s", st);
-                } else
-                    snprintf(value, value_size, "检查在线更新源");
-                *kind = 1;
-                break;
-            }
             default: return false;
         }
         return true;
@@ -7667,6 +8754,97 @@ void app_settings_activate(App *app, int row)
         return;
     }
     app->settings_adjust_row = -1;
+    if (app->settings_cat == 11) {
+        int id = jl_row_id(app, row);
+        if (id < 0) return;
+        if (id == JL_ROW_TOGGLE) {
+            if (!app->jl.supported) {
+                ui_toast(app, "当前设备不支持摇杆灯");
+                return;
+            }
+            bool ok = app_jl_toggle_power(app, !app->jl.any_on);
+            jl_feedback(app, ok, app->jl.any_on ? "摇杆灯已开启" : "摇杆灯已关闭");
+            return;
+        }
+        if (id == JL_ROW_STATUS || id == JL_ROW_REFRESH) {
+            app_jl_refresh(app, true);
+            if (!app->jl.supported) {
+                ui_toast(app, app->jl.error[0] ? app->jl.error
+                                               : "当前设备不支持摇杆灯");
+            } else {
+                ui_toast(app, "已刷新摇杆灯状态");
+            }
+            jl_ui_refresh(app);
+            return;
+        }
+        if (id == JL_ROW_VALIDATE) {
+            char msg[256] = "";
+            bool ok = app_jl_validate(app, msg, sizeof(msg));
+            ui_toast(app, msg[0] ? msg : (ok ? "配置校验通过" : "配置校验失败"));
+            return;
+        }
+        if (!app->jl.supported) {
+            ui_toast(app, "当前设备不支持摇杆灯");
+            return;
+        }
+        if (id == JL_ROW_SCOPE) {
+            app_settings_open_submenu(app, CHOICE_JL_SCOPE, "应用范围", 0);
+        } else if (id == JL_ROW_STATIC_COLOR) {
+            app_settings_open_submenu(app, CHOICE_JL_COLOR, "静态颜色", 0);
+        } else if (id == JL_ROW_BRIGHTNESS) {
+            app->settings_adjust_row = row;
+            ui_update_settings(app);
+        } else if (id == JL_ROW_EFFECT) {
+            app_settings_open_submenu(app, CHOICE_JL_EFFECT, "选择灯效", 0);
+        } else if (id == JL_ROW_SIDE) {
+            app_settings_open_submenu(app, CHOICE_JL_SIDE, "输出侧", 0);
+        } else if (id >= JL_ROW_PARAM_BASE && id < JL_ROW_PARAM_BASE + JL_PARAM_COUNT) {
+            int param = id - JL_ROW_PARAM_BASE;
+            if (param == JL_PARAM_COLOR) {
+                app_settings_open_submenu(app, CHOICE_JL_COLOR, "主色", 1);
+            } else if (param == JL_PARAM_COLOR2) {
+                app_settings_open_submenu(app, CHOICE_JL_COLOR, "辅色", 2);
+            } else if (param == JL_PARAM_DIRECTION) {
+                app_settings_open_submenu(app, CHOICE_JL_DIRECTION, "方向", 0);
+            } else if (param == JL_PARAM_COLOR_MODE) {
+                app_settings_open_submenu(app, CHOICE_JL_COLOR_MODE, "颜色模式", 0);
+            } else {
+                jl_open_param_text(app, param);
+            }
+        } else if (id == JL_ROW_APPLY_EFFECT) {
+            bool ok = app_jl_apply_effect(app);
+            jl_feedback(app, ok, "灯效已应用并持久保存");
+        } else if (id == JL_ROW_PREVIEW_EFFECT) {
+            app_jl_preview_effect(app);
+            ui_toast(app, "正在预览灯效（3 秒）");
+        } else if (id == JL_ROW_PRESET_LIST) {
+            if (!app->jl.presets_loaded) app_jl_refresh(app, true);
+            if (app->jl.preset_count <= 0)
+                ui_toast(app, "没有可用预设");
+            else
+                app_settings_open_submenu(app, CHOICE_JL_PRESET, "应用预设", 0);
+        } else if (id == JL_ROW_PRESET_SAVE) {
+            app_open_text(app, TEXT_JOYSTICK_PRESET, 0, "保存当前为预设", "",
+                          "输入预设名称（字母、数字、点、下划线、短横线）");
+        } else if (id == JL_ROW_PRESET_DELETE) {
+            if (!app->jl.presets_loaded) app_jl_refresh(app, true);
+            if (jl_user_preset_count(app) <= 0)
+                ui_toast(app, "没有可删除的用户预设");
+            else
+                app_settings_open_submenu(app, CHOICE_JL_PRESET_DELETE, "删除预设", 0);
+        } else if (id == JL_ROW_RESET) {
+            bool ok = app_jl_reset(app);
+            if (ok) {
+                snprintf(app->config.jl_scope_side, sizeof(app->config.jl_scope_side), "both");
+                snprintf(app->config.jl_scope_zone, sizeof(app->config.jl_scope_zone), "all");
+            }
+            jl_feedback(app, ok, "已恢复默认灯效");
+        } else if (id == JL_ROW_IDENTIFY) {
+            app_jl_identify(app);
+            ui_toast(app, "正在依次点亮灯区，结束后恢复原灯态");
+        }
+        return;
+    }
     if (app->settings_cat == 2) {
         row = settings_row_internal(2, row);
         if (row < 0) return;
@@ -7998,41 +9176,6 @@ void app_settings_activate(App *app, int row)
             app_toggle_ntp(app);
         } else if (row == 4) {
             app_update_check_start(app);
-        } else if (row == 9) {
-            if (app_armdeck_update_available()) {
-                if (app->armdeck_update_scanning ||
-                    app->armdeck_update_installing)
-                    ui_toast(app, app->armdeck_update_installing
-                                      ? "正在安装更新..."
-                                      : "正在检查更新...");
-                else if (app->armdeck_update_count > 0)
-                    app_settings_open_submenu(app, CHOICE_ARMDECK_UPDATES,
-                                              "选择更新包", 0);
-                else
-                    app_armdeck_update_scan_start(app, "auto");
-            }
-        } else if (row == 10) {
-            if (app_armdeck_update_available()) {
-                const char *init =
-                    (app->armdeck_update_scan_source[0] &&
-                     strcmp(app->armdeck_update_scan_source, "auto") != 0 &&
-                     strcmp(app->armdeck_update_scan_source, "online") != 0)
-                        ? app->armdeck_update_scan_source
-                        : "";
-                app_open_text(app, TEXT_ARMDECK_UPDATE_PATH, 0,
-                              "指定离线包路径", init,
-                              "输入离线包文件或目录的绝对路径，例如 /home/armdeck/armdeckupd/。");
-            }
-        } else if (row == 11) {
-            if (app_armdeck_update_available()) {
-                if (app->armdeck_update_scanning ||
-                    app->armdeck_update_installing)
-                    ui_toast(app, app->armdeck_update_installing
-                                      ? "正在安装更新..."
-                                      : "正在检查更新...");
-                else
-                    app_armdeck_update_scan_start(app, "online");
-            }
         } else if (row == 5) {
             app->settings_about = true;
             app->settings_license = false;
@@ -8170,6 +9313,19 @@ void app_settings_adjust(App *app, int row, int dir)
     char t[256], v[512];
     if (!app_settings_row_info(app, row, t, sizeof(t), v, sizeof(v), &kind)) return;
     if (kind == 4) {
+        if (app->settings_cat == 11) {
+            if (!app->jl.supported) {
+                ui_toast(app, "当前设备不支持摇杆灯");
+                return;
+            }
+            if (jl_row_id(app, row) != JL_ROW_BRIGHTNESS) return;
+            bool ok = app_jl_adjust_brightness(app, dir * 5);
+            if (!ok)
+                ui_toast(app, app->jl.error[0] ? app->jl.error : "亮度调整失败");
+            else
+                ui_update_settings(app);
+            return;
+        }
         if (app->settings_cat == 2) {
             int r = settings_row_internal(2, row);
             if (r == 25) {
@@ -9133,8 +10289,37 @@ static void finish_text(App *app)
         char pathbuf[512];
         snprintf(pathbuf, sizeof(pathbuf), "%s", raw);
         app_close_modal(app);
-        app->settings_submenu = -1;
+        if (app->screen == SCREEN_SETTINGS && app->settings_cat == 5)
+            app->settings_submenu = CHOICE_UPDATE_CENTER;
         app_armdeck_update_scan_start(app, pathbuf);
+    } else if (app->text_purpose == TEXT_JOYSTICK_PARAM) {
+        const char *raw = str_trim(app->input_buf);
+        int arg = app->modal_arg;
+        bool ok = false;
+        if (arg >= JL_TEXT_COLOR_STATIC) {
+            ok = app_jl_set_color(app, arg - JL_TEXT_COLOR_STATIC, raw);
+        } else {
+            ok = app_jl_set_numeric(app, arg, raw);
+        }
+        if (!ok) {
+            ui_toast(app, app->jl.error[0] ? app->jl.error : "参数无效");
+            return;
+        }
+        app_close_modal(app);
+        jl_feedback(app, true, "参数已更新");
+    } else if (app->text_purpose == TEXT_JOYSTICK_PRESET) {
+        const char *raw = str_trim(app->input_buf);
+        if (!*raw) {
+            ui_toast(app, "预设名称不能为空");
+            return;
+        }
+        bool ok = app_jl_preset_save(app, raw);
+        if (!ok) {
+            ui_toast(app, app->jl.error[0] ? app->jl.error : "保存预设失败");
+            return;
+        }
+        app_close_modal(app);
+        jl_feedback(app, true, "预设已保存");
     } else if (app->text_purpose == TEXT_TIMEZONE) {
         const char *raw = str_trim(app->input_buf);
         if (!*raw) {
@@ -9684,6 +10869,135 @@ static void control_gamepad_pane_input(App *app, InputAction action)
     }
 }
 
+static const char *const k_cl_light_colors[6] = {
+    "#ffffff", "#ff0000", "#00ff00", "#0000ff", "#ffff00", "#2be0d8"
+};
+static const char *const k_cl_light_effects[4] = {
+    "rainbow", "breath", "chase", "fire"
+};
+#define CONTROL_LIGHT_ITEMS 13
+
+static void control_light_open_settings(App *app)
+{
+    if (!app) return;
+    app_close_modal(app);
+    app_goto_screen(app, SCREEN_SETTINGS);
+    app->settings_cat = 11;
+    app->settings_row = 0;
+    app->settings_on_rail = false;
+    app->settings_submenu = -1;
+    app->settings_about = false;
+    app->settings_license = false;
+    app_settings_category_entered(app, 11);
+    app_rebuild(app);
+}
+
+void app_open_joystick_light_settings(App *app)
+{
+    if (!app) return;
+    if (app->modal != MODAL_NONE) app_close_modal(app);
+    app_goto_screen(app, SCREEN_SETTINGS);
+    app->settings_cat = 11;
+    app->settings_row = 0;
+    app->settings_on_rail = false;
+    app->settings_submenu = -1;
+    app->settings_about = false;
+    app->settings_license = false;
+    app_settings_category_entered(app, 11);
+    app_rebuild(app);
+}
+
+static int jl_ctrl_rows(bool flat, int *starts, int *lens)
+{
+    int n = 0;
+    starts[n] = 0; lens[n] = 1; n++;
+    starts[n] = 1; lens[n] = 1; n++;
+    if (flat) {
+        starts[n] = 2; lens[n] = 3; n++;
+        starts[n] = 5; lens[n] = 3; n++;
+        starts[n] = 8; lens[n] = 2; n++;
+        starts[n] = 10; lens[n] = 2; n++;
+    } else {
+        starts[n] = 2; lens[n] = 6; n++;
+        starts[n] = 8; lens[n] = 4; n++;
+    }
+    starts[n] = 12; lens[n] = 1; n++;
+    return n;
+}
+
+static void control_light_pane_input(App *app, InputAction action)
+{
+    if (!app) return;
+    if (action == IN_Y) {
+        app_jl_refresh(app, true);
+        ui_refresh_control_modal(app);
+        return;
+    }
+    bool flat = app_layout_is_switch() || app_layout_is_iisu();
+    int starts[8], lens[8];
+    int rows = jl_ctrl_rows(flat, starts, lens);
+    int cur = app->control_focus;
+    if (cur < 0 || cur >= CONTROL_LIGHT_ITEMS) cur = 0;
+    int row = 0;
+    for (int r = 0; r < rows; r++) {
+        if (cur >= starts[r] && cur < starts[r] + lens[r]) { row = r; break; }
+    }
+    int col = cur - starts[row];
+    if (action == IN_LEFT || action == IN_RIGHT) {
+        if (app->control_focus == 1) {
+            if (!app->jl.supported) return;
+            bool ok = app_jl_adjust_brightness(app, action == IN_RIGHT ? 5 : -5);
+            if (!ok && app->jl.error[0]) ui_toast(app, app->jl.error);
+            ui_refresh_control_modal(app);
+            return;
+        }
+        if (action == IN_LEFT && col == 0) {
+            app->control_col = 0;
+            ui_refresh_control_modal(app);
+            return;
+        }
+        int next_col = action == IN_LEFT ? col - 1 : col + 1;
+        if (next_col >= 0 && next_col < lens[row]) {
+            app->control_focus = starts[row] + next_col;
+            ui_refresh_control_modal(app);
+        }
+        return;
+    }
+    if (action == IN_UP || action == IN_DOWN) {
+        int step = action == IN_DOWN ? 1 : -1;
+        int nr = (row + step + rows) % rows;
+        int nc = col;
+        if (nc >= lens[nr]) nc = lens[nr] - 1;
+        app->control_focus = starts[nr] + nc;
+        ui_refresh_control_modal(app);
+        return;
+    }
+    if (action == IN_CONFIRM || action == IN_A) {
+        if (!app->jl.supported) {
+            ui_toast(app, "当前设备不支持摇杆灯");
+            return;
+        }
+        int idx = app->control_focus;
+        if (idx < 0 || idx >= CONTROL_LIGHT_ITEMS) idx = 0;
+        bool ok = true;
+        if (idx == 0) {
+            ok = app_jl_toggle_power(app, !app->jl.any_on);
+        } else if (idx == 1) {
+            ok = app_jl_adjust_brightness(app, 5);
+        } else if (idx >= 2 && idx <= 7) {
+            ok = app_jl_set_color(app, 0, k_cl_light_colors[idx - 2]);
+        } else if (idx >= 8 && idx <= 11) {
+            app_jl_set_effect_selection(app, k_cl_light_effects[idx - 8]);
+            ok = app_jl_apply_effect(app);
+        } else if (idx == 12) {
+            control_light_open_settings(app);
+            return;
+        }
+        if (!ok && app->jl.error[0]) ui_toast(app, app->jl.error);
+        ui_refresh_control_modal(app);
+    }
+}
+
 static void modal_input(App *app, InputAction action, const char *text)
 {
     if (action == IN_FULLSCREEN) { backend_toggle_fullscreen(&app->backend); return; }
@@ -9716,6 +11030,10 @@ static void modal_input(App *app, InputAction action, const char *text)
         }
         if (action == IN_START || action == IN_RT) {
             app_close_modal(app);
+            return;
+        }
+        if (app->control_row == 5 && app->control_col == 1) {
+            control_light_pane_input(app, action);
             return;
         }
         if (app->control_view == STATUS_BATTERY &&
@@ -10024,11 +11342,15 @@ static void modal_input(App *app, InputAction action, const char *text)
             }
             else if (action == IN_UP || action == IN_DOWN) {
                 if (app->control_col == 0) {
-                    /* 左侧五行：Wi-Fi / 蓝牙 / 电源 / 音量 / 手柄。 */
+                    /* 左侧六行：Wi-Fi / 蓝牙 / 电源 / 音量 / 手柄 / 灯效。 */
                     int step = action == IN_DOWN ? 1 : -1;
                     app->control_row =
-                        (app->control_row + step + 5) % 5;
+                        (app->control_row + step + 6) % 6;
                     app->control_focus = 0;
+                    if (app->control_row == 5) {
+                        app->control_col = 0;
+                        app_jl_refresh(app, false);
+                    }
                     if (app->control_row == 4) {
                         gamepad_profile_refresh_if_stale(1000);
                         int cur = gamepad_profile_current_id();
@@ -10066,6 +11388,9 @@ static void modal_input(App *app, InputAction action, const char *text)
                     app_control_toggle_mute(app);
                 } else if (app->control_row == 4) {
                     gamepad_profile_refresh_status();
+                    ui_refresh_control_modal(app);
+                } else if (app->control_row == 5) {
+                    app_jl_refresh(app, true);
                     ui_refresh_control_modal(app);
                 }
             }
@@ -12428,6 +13753,29 @@ void app_run(App *app)
                                         sizeof(pending_req));
             if (!incoming_session && !lock_busy) app_refresh_runtime(app);
             if (!lock_busy) app_files_poll(app);
+            if (!lock_busy) app_jl_brightness_poll(app);
+#ifdef __linux__
+            {
+                static uint32_t last_trim;
+                uint32_t now_trim = lv_tick_get();
+                if (!lock_busy && now_trim - last_trim >= 8000) {
+                    last_trim = now_trim;
+                    malloc_trim(0);
+                }
+            }
+#endif
+            if (!lock_busy && app->jl_refresh_at &&
+                (int32_t)(lv_tick_get() - app->jl_refresh_at) >= 0) {
+                app->jl_refresh_at = 0;
+                if (app->jl.supported) {
+                    app_jl_refresh_status(app);
+                    if (app->modal == MODAL_CONTROL)
+                        ui_refresh_control_modal(app);
+                    else if (app->screen == SCREEN_SETTINGS &&
+                             app->settings_cat == 11 && app->modal == MODAL_NONE)
+                        ui_update_settings(app);
+                }
+            }
             if (!lock_busy) {
                 int scx_ev = scx_poll(app);
                 if (scx_ev & (SCX_POLL_CHANGED | SCX_POLL_OK | SCX_POLL_FAIL)) {

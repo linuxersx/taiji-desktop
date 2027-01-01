@@ -1,0 +1,4 @@
+#!/bin/sh
+# Generic Taiji file/folder picker entry point for third-party applications.
+# Modes: open | folder | any | save | manager; use --ext for suffix filters.
+exec /usr/libexec/taiji/taiji-files "$@"

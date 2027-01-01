@@ -69,7 +69,8 @@ typedef struct {
     bool low_power;
     int app_mode;        /* 0 auto, 1 resident, 2 handoff */
     int max_paused_apps; /* 1..4 */
-    int store_pkg_type;  /* 0 pacman, 1 flatpak */
+    int store_pkg_type;  /* 0 pacman, 1 flatpak (default flatpak) */
+    bool store_pkg_chosen; /* user explicitly selected store_pkg_type */
     int store_pacman_source;
     int store_flatpak_source;
     bool freq_persist;
@@ -80,6 +81,31 @@ typedef struct {
     char ssh_user[64];
     char ssh_password[128];
     int ssh_port;           /* 1..65535 */
+    /* Joystick light logical user selections (the daemon owns persistence of
+     * the hardware state; these preserve the GUI's chosen color/effect/params). */
+    char jl_color[16];
+    int jl_brightness;
+    char jl_side[16];
+    char jl_mode[16];       /* applied mode: static / effect */
+    char jl_effect[32];
+    char jl_color2[16];
+    char jl_direction[8];   /* cw / ccw */
+    double jl_speed;
+    int jl_fps;
+    double jl_tail;
+    int jl_min_brightness;
+    double jl_breath_speed;
+    double jl_temp_min;
+    double jl_temp_max;
+    double jl_min_value;
+    double jl_max_value;
+    int jl_pulse_ms;
+    int jl_progress;
+    double jl_spread;
+    char jl_color_mode[16]; /* auto / fixed / direction */
+    char jl_scope_side[16]; /* both / side id */
+    char jl_scope_zone[32]; /* all / zone id */
+    bool jl_user_configured; /* false = follow backend defaults/state */
 } Config;
 
 void config_init(Config *c);

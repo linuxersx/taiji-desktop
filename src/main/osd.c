@@ -12,6 +12,9 @@
  */
 #define _GNU_SOURCE
 #include "config.h"
+#ifdef __linux__
+#include <malloc.h>
+#endif
 #include "i18n.h"
 #include "theme.h"
 #include "util.h"
@@ -991,6 +994,12 @@ static void shot_hide(void)
 
 int main(int argc, char **argv)
 {
+#ifdef __linux__
+    /* Many short-lived GTK/Pango/audio threads would otherwise create one
+     * 64 MB malloc arena each; keep the arena count small to cut RSS/PSS. */
+    mallopt(M_ARENA_MAX, 2);
+#endif
+
     (void)argc;
     (void)argv;
 

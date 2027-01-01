@@ -660,19 +660,9 @@ void ui_build_apps(App *app)
          * and the viewport decides what is visible. */
         apps_fill_grid(app, count);
         lv_obj_update_layout(grid);
-        /* One ring object for the whole grid. Changing styles on the cards
-         * themselves left the old ring visible for a frame when moving fast. */
-        lv_obj_t *ring = lv_obj_create(grid);
-        lv_obj_remove_style_all(ring);
-        lv_obj_set_style_bg_opa(ring, LV_OPA_TRANSP, 0);
-        /* No LVGL border: the focus frame is drawn by the presenter. */
-        lv_obj_set_style_border_width(ring, 0, 0);
-        lv_obj_set_style_shadow_width(ring, 0, 0);
-        lv_obj_remove_flag(ring, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(ring, LV_OBJ_FLAG_IGNORE_LAYOUT);
-        app->ui.app_focus_ring = ring;
-        ui_focus_rainbow_animate(ring);
+        /* The presenter draws the only flowing focus frame around the
+         * focused card.  Do not create a second LVGL ring/shadow object. */
+        app->ui.app_focus_ring = NULL;
         lv_obj_scroll_to_y(grid, 0, LV_ANIM_OFF);
         if (app->ui.app_card_count > 0) {
             int focus = app->app_focus;
@@ -809,37 +799,11 @@ void ui_update_apps(App *app)
         if (focused && app->ui.app_grid)
             ui_scroll_into_view(app->ui.app_cards[i], true);
     }
-    /* Move the single ring object onto the focused card. LVGL invalidates the
-     * old and new ring areas, and no other card can keep a stale ring. */
-    if (app->ui.app_focus_ring) {
+    /* Point the single presenter-drawn flowing frame at the focused card. */
+    if (app->ui.app_grid) {
         int f = app->app_focus;
-        if (f >= 0 && f < app->ui.app_card_count && app->ui.app_cards[f]) {
-            lv_obj_t *card = app->ui.app_cards[f];
-            int old = app->ui.app_focus_drawn;
-            /* Erase the old ring first: hide it, then repaint the old card. */
-            lv_obj_add_flag(app->ui.app_focus_ring, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_invalidate(app->ui.app_focus_ring);
-            if (old >= 0 && old < app->ui.app_card_count &&
-                app->ui.app_cards[old])
-                lv_obj_invalidate(app->ui.app_cards[old]);
-            lv_obj_set_pos(app->ui.app_focus_ring,
-                           lv_obj_get_x(card), lv_obj_get_y(card));
-            lv_obj_set_size(app->ui.app_focus_ring,
-                            lv_obj_get_width(card), lv_obj_get_height(card));
-            lv_obj_set_style_radius(app->ui.app_focus_ring,
-                                    lv_obj_get_style_radius(card, 0), 0);
-            /* The border colour is driven by the rainbow animation; do not
-             * overwrite it here or the ring stays a fixed blue. */
-            lv_obj_set_style_shadow_width(app->ui.app_focus_ring,
-                app->config.low_power ? 0 : 22, 0);
-            lv_obj_clear_flag(app->ui.app_focus_ring, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_move_foreground(app->ui.app_focus_ring);
-            ui_focus_rainbow_animate(card);
-            lv_obj_invalidate(app->ui.app_focus_ring);
-            lv_obj_invalidate(card);
-        } else {
-            lv_obj_add_flag(app->ui.app_focus_ring, LV_OBJ_FLAG_HIDDEN);
-        }
+        if (f >= 0 && f < app->ui.app_card_count && app->ui.app_cards[f])
+            ui_focus_rainbow_animate(app->ui.app_cards[f]);
     }
     app->ui.app_focus_drawn = app->app_focus;
     /* lv_obj_invalidate() normally resumes the display refresh timer, but on

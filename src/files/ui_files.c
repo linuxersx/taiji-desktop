@@ -184,15 +184,13 @@ bool app_files_pick_supported(App *app)
            app->text_purpose == TEXT_APP_ICON ||
            app->text_purpose == TEXT_EXTRACT_DIR ||
            app->text_purpose == TEXT_SMB_SHARE_PATH ||
-           app->text_purpose == TEXT_OOBE_ROM;
+           app->text_purpose == TEXT_OOBE_ROM ||
+           app->text_purpose == TEXT_ARMDECK_UPDATE_PICK;
 }
 
-void app_files_pick_start(App *app)
+void app_files_pick_begin(App *app, FilesPickMode mode, const char *exts)
 {
-    if (!app_files_pick_supported(app)) return;
-    bool pick_file = app->text_purpose == TEXT_APP_ICON ||
-                     app->text_purpose == TEXT_WALLPAPER_PICK ||
-                     app->text_purpose == TEXT_AVATAR_PICK;
+    if (!app || mode == FILES_PICK_NONE) return;
     char start[PATH_MAX];
     char *expanded = app->input_buf[0] ? path_absolute(app->input_buf) : NULL;
     if (expanded && fs_is_dir(expanded)) {
@@ -211,7 +209,9 @@ void app_files_pick_start(App *app)
     external_osk_hide(app);
     ui_set_input_active(false);
     app->files_pick_return = app->screen;
-    app->files_pick = pick_file ? FILES_PICK_FILE : FILES_PICK_DIR;
+    app->files_pick = mode;
+    snprintf(app->files_pick_ext, sizeof(app->files_pick_ext), "%s",
+             exts ? exts : "");
     /* Always start the picker on the plain file list: a connect/manage/MTP
      * panel or an open overlay rail from a previous Files visit must not leak
      * into directory selection. */
@@ -225,6 +225,24 @@ void app_files_pick_start(App *app)
     app_goto_screen(app, SCREEN_FILES);
 }
 
+void app_files_pick_start(App *app)
+{
+    if (!app_files_pick_supported(app)) return;
+    bool pick_any = app->text_purpose == TEXT_ARMDECK_UPDATE_PICK;
+    bool pick_file = app->text_purpose == TEXT_APP_ICON ||
+                     app->text_purpose == TEXT_WALLPAPER_PICK ||
+                     app->text_purpose == TEXT_AVATAR_PICK;
+    FilesPickMode mode = pick_any ? FILES_PICK_ANY
+                                  : (pick_file ? FILES_PICK_FILE
+                                               : FILES_PICK_DIR);
+    const char *exts = "";
+    if (pick_any)
+        exts = ".tar,.tar.zst";
+    else if (pick_file)
+        exts = ".png,.jpg,.jpeg,.webp,.bmp";
+    app_files_pick_begin(app, mode, exts);
+}
+
 static void files_pick_restore_text(App *app)
 {
     Screen screen = app->files_pick_return;
@@ -232,8 +250,10 @@ static void files_pick_restore_text(App *app)
     bool root_pick = app->text_purpose == TEXT_ROOT_PICK ||
                       app->text_purpose == TEXT_MEDIA_PICK ||
                       app->text_purpose == TEXT_WALLPAPER_PICK ||
-                      app->text_purpose == TEXT_AVATAR_PICK;
+                      app->text_purpose == TEXT_AVATAR_PICK ||
+                      app->text_purpose == TEXT_ARMDECK_UPDATE_PICK;
     app->files_pick = FILES_PICK_NONE;
+    app->files_pick_ext[0] = '\0';
     app->screen = extract ? SCREEN_FILES : screen;
     app->status_on_bar = false;
     app->nav_on_bar = false;
@@ -253,6 +273,27 @@ static void files_pick_restore_text(App *app)
 static void files_pick_accept(App *app, const char *path)
 {
     if (!path || !*path) return;
+    if (app->text_purpose == TEXT_ARMDECK_UPDATE_PICK) {
+        char *abs = path_absolute(path);
+        if (!abs || (!dir_exists(abs) && !file_exists(abs))) {
+            free(abs);
+            ui_toast(app, "路径不存在，请重新选择");
+            return;
+        }
+        Screen ret = app->files_pick_return;
+        app->files_pick = FILES_PICK_NONE;
+        app->modal = MODAL_NONE;
+        app->status_on_bar = false;
+        app->nav_on_bar = false;
+        app->menu_bar_focus = false;
+        app->side_nav = false;
+        app->screen = ret;
+        if (ret == SCREEN_SETTINGS && app->settings_cat == 5)
+            app->settings_submenu = CHOICE_UPDATE_CENTER;
+        app_armdeck_update_scan_start(app, abs);
+        free(abs);
+        return;
+    }
     if (app->text_purpose == TEXT_ROOT_PICK) {
         char *abs = path_absolute(path);
         if (!abs || !dir_exists(abs)) {
@@ -358,7 +399,7 @@ static void files_pick_accept(App *app, const char *path)
 static void files_pick_status_cb(lv_event_t *e)
 {
     App *app = lv_event_get_user_data(e);
-    if (app->files_pick == FILES_PICK_DIR) {
+    if (app->files_pick == FILES_PICK_DIR || app->files_pick == FILES_PICK_ANY) {
         files_pick_accept(app, app->files_cwd);
     } else if (app->files_pick == FILES_PICK_FILE &&
                app->files_focus >= 0 &&
@@ -1035,6 +1076,24 @@ static bool files_load(App *app)
     fs_list_free(&app->files_list);
     bool ok = fs_list_dir(app->files_cwd, app->files_show_hidden,
                           &app->files_list);
+    if (ok && app->files_pick != FILES_PICK_NONE) {
+        int keep = 0;
+        for (int i = 0; i < app->files_list.count; i++) {
+            FsEntry *e = &app->files_list.items[i];
+            bool allowed = true;
+            if (!e->is_dir) {
+                if (app->files_pick == FILES_PICK_DIR)
+                    allowed = false;
+                else if (app->files_pick_ext[0] &&
+                         !fs_name_matches_exts(e->name, app->files_pick_ext))
+                    allowed = false;
+            }
+            if (!allowed) continue;
+            if (keep != i) app->files_list.items[keep] = *e;
+            keep++;
+        }
+        app->files_list.count = keep;
+    }
     files_free_marks(app);
     if (!ok) {
         snprintf(app->files_message, sizeof(app->files_message),
@@ -1927,6 +1986,10 @@ static void files_up(App *app)
 {
     char parent[PATH_MAX];
     if (!fs_parent(app->files_cwd, parent, sizeof(parent))) {
+        if (app->files_pick != FILES_PICK_NONE) {
+            files_pick_restore_text(app);
+            return;
+        }
         ui_toast(app, "已在根目录");
         return;
     }
@@ -1971,7 +2034,7 @@ static void files_pick_activate(App *app)
         files_enter_dir(app, e->name);
         return;
     }
-    if (app->files_pick == FILES_PICK_FILE) {
+    if (app->files_pick == FILES_PICK_FILE || app->files_pick == FILES_PICK_ANY) {
         char path[PATH_MAX];
         if (files_current_path(app, path, sizeof(path))) files_pick_accept(app, path);
     } else {
@@ -2106,7 +2169,11 @@ static void input_files_sidebar(App *app, InputAction action)
         return;
     }
     if (action == IN_START && app->files_pick != FILES_PICK_NONE) {
-        files_pick_accept(app, app->files_cwd);
+        if (app->files_pick == FILES_PICK_DIR ||
+            app->files_pick == FILES_PICK_ANY)
+            files_pick_accept(app, app->files_cwd);
+        else
+            ui_toast(app, "请选择文件");
         return;
     }
     if (action == IN_UP || action == IN_DOWN) {
@@ -2213,7 +2280,8 @@ static void input_files_pick(App *app, InputAction action)
         return;
     }
     if (action == IN_START || action == IN_Y) {
-        if (app->files_pick == FILES_PICK_DIR) {
+        if (app->files_pick == FILES_PICK_DIR ||
+            app->files_pick == FILES_PICK_ANY) {
             files_pick_accept(app, app->files_cwd);
         } else if (app->files_focus >= 0 &&
                    app->files_focus < app->files_list.count &&
@@ -3963,7 +4031,11 @@ void ui_build_files(App *app)
     if (app->files_list.count == 0) {
         int empty_h = ui_text_height(FONT_MD);
         const char *empty = app->files_message[0] ? app->files_message
-                                                  : "这个文件夹是空的";
+                           : ((app->files_pick == FILES_PICK_FILE ||
+                               app->files_pick == FILES_PICK_ANY) &&
+                              app->files_pick_ext[0])
+                                 ? "没有符合条件的文件"
+                                 : "这个文件夹是空的";
         lv_obj_t *el = ui_label_center(list, empty, FONT_MD,
                                        app->files_message[0] ? PAL.warning
                                                              : PAL.text3,
@@ -3988,6 +4060,9 @@ void ui_build_files(App *app)
     } else if (app->files_pick == FILES_PICK_DIR) {
         ui_footer_pill(app, "选择目录", app->files_list.count,
                        "A 进入", "B 上级", "X 操作", "Y 选中");
+    } else if (app->files_pick == FILES_PICK_ANY) {
+        ui_footer_pill(app, "选择文件或目录", app->files_list.count,
+                       "A 进入/选择", "B 上级", "X 操作", "Y 选目录");
     } else if (app->files_pick == FILES_PICK_FILE) {
         ui_footer_pill(app, "选择文件", app->files_list.count,
                        "A 选择", "B 上级", "X 操作", "Y 选中");
@@ -4081,7 +4156,8 @@ void ui_update_files(App *app)
         char buf[160];
         if (app->files_message[0])
             snprintf(buf, sizeof(buf), "%s", app->files_message);
-        else if (app->files_pick == FILES_PICK_DIR)
+        else if (app->files_pick == FILES_PICK_DIR ||
+                 app->files_pick == FILES_PICK_ANY)
             ui_button_hint(app, buf, sizeof(buf), "{START} 选此目录");
         else if (app->files_pick == FILES_PICK_FILE)
             ui_button_hint(app, buf, sizeof(buf), "{A} / {START} 选择");

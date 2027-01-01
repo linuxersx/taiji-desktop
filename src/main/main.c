@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app.h"
+#ifdef __linux__
+#include <malloc.h>
+#endif
 #include "theme.h"
 #include "util.h"
 
@@ -31,6 +34,12 @@ static void print_usage(const char *argv0)
 
 int main(int argc, char **argv)
 {
+#ifdef __linux__
+    /* Many short-lived GTK/Pango/audio threads would otherwise create one
+     * 64 MB malloc arena each; keep the arena count small to cut RSS/PSS. */
+    mallopt(M_ARENA_MAX, 2);
+#endif
+
     setlocale(LC_ALL, "");
 
     bool fullscreen = false, kiosk = false, windowed = false;
@@ -64,6 +73,12 @@ int main(int argc, char **argv)
     } else if (fullscreen) {
         setenv("TAIJI_FULLSCREEN", "1", 1);
     }
+
+    /* Kiosk/fullscreen windows have no client-side decorations; avoid loading
+     * SDL's libdecor GTK plugin (which pulls GTK/Pango/Glycin + CJK fonts and
+     * costs ~10-15 MB PSS per process). */
+    if (getenv("TAIJI_KIOSK") || getenv("TAIJI_FULLSCREEN"))
+        setenv("SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR", "0", 1);
 
     App app;
     app_init(&app);

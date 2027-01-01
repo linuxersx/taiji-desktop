@@ -362,7 +362,7 @@ void ui_settings_layout_build(App *app, int style)
                 lv_obj_add_event_cb(r, set_free_ctx, LV_EVENT_DELETE, ctx);
             }
             bool armdeck_list = app->settings_submenu == CHOICE_ARMDECK_UPDATES;
-            int label_pct = armdeck_list ? 52 : 64;
+            int label_pct = armdeck_list ? 42 : 64;
             lv_obj_t *tl = lh_label(r, app_settings_submenu_option_label(app, i), FONT_LG,
                                     k.text, 255, lh_px(18 * U), 0,
                                     row_w * label_pct / 100, row_hh,

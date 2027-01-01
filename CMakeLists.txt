@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 add_compile_definitions(SDL_ENABLE_OLD_NAMES)
-project(taiji_desktop VERSION 1.0.2 LANGUAGES C CXX)
+project(taiji_desktop VERSION 1.0.4 LANGUAGES C CXX)
 
 set(TAIJI_VERSION "${PROJECT_VERSION}")
 message(STATUS "Taiji version: ${TAIJI_VERSION}")
@@ -144,6 +144,7 @@ add_executable(taiji
   src/common/system_locale.c
   src/main/external_osk.c
   src/main/updater.c
+  src/main/joystick_light.c
   src/store/store.c
   src/store/store_cache.c
   src/store/ui_store.c
@@ -379,6 +380,7 @@ target_compile_definitions(taiji-files PRIVATE
   TAIJI_VERSION="${TAIJI_VERSION}")
 target_compile_options(taiji-files PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare)
 install(TARGETS taiji-files RUNTIME DESTINATION libexec/taiji)
+install(PROGRAMS scripts/taiji-file-picker DESTINATION bin)
 
 add_executable(taiji-store
   src/store/store_main.c

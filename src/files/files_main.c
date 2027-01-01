@@ -18,6 +18,24 @@
 
 static int g_restore_fullscreen = 0;
 
+static void print_usage(const char *argv0)
+{
+    printf("Taiji file picker\n"
+           "Usage: %s [options]\n\n"
+           "  --mode MODE        open (files) | folder (directories) | any (files or\n"
+           "                     directories) | save | manager (default: manager)\n"
+           "  --ext LIST         Comma-separated file suffix filter, e.g.\n"
+           "                     .tar,.tar.zst or png,jpg (directories stay visible)\n"
+           "  --multiple         Allow selecting multiple files/entries (open/any)\n"
+           "  --start DIR        Initial directory\n"
+           "  --title TEXT       Picker title\n"
+           "  --output FILE      Write selected path(s) to FILE instead of stdout\n"
+           "  --filename NAME    Default filename for --mode save\n"
+           "  --no-fullscreen    Run as a normal window\n"
+           "  --help, -h         Show this help\n",
+           argv0);
+}
+
 static void ensure_sway_socket(void)
 {
     if (getenv("SWAYSOCK")) return;
@@ -211,12 +229,42 @@ int main(int argc, char **argv)
     const char *start = NULL;
     bool no_fullscreen = false;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            print_usage(argv[0]);
+            return 0;
+        } else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
             const char *m = argv[++i];
-            if (strcmp(m, "open") == 0) app.mode = FM_OPEN;
-            else if (strcmp(m, "folder") == 0) app.mode = FM_FOLDER;
+            if (strcmp(m, "open") == 0 || strcmp(m, "file") == 0 ||
+                strcmp(m, "files") == 0)
+                app.mode = FM_OPEN;
+            else if (strcmp(m, "folder") == 0 || strcmp(m, "dir") == 0 ||
+                     strcmp(m, "directory") == 0)
+                app.mode = FM_FOLDER;
+            else if (strcmp(m, "any") == 0 || strcmp(m, "both") == 0 ||
+                     strcmp(m, "file-folder") == 0)
+                app.mode = FM_ANY;
             else if (strcmp(m, "save") == 0) app.mode = FM_SAVE;
             else app.mode = FM_MANAGER;
+        } else if (strncmp(argv[i], "--mode=", 7) == 0) {
+            const char *m = argv[i] + 7;
+            if (strcmp(m, "open") == 0 || strcmp(m, "file") == 0 ||
+                strcmp(m, "files") == 0)
+                app.mode = FM_OPEN;
+            else if (strcmp(m, "folder") == 0 || strcmp(m, "dir") == 0 ||
+                     strcmp(m, "directory") == 0)
+                app.mode = FM_FOLDER;
+            else if (strcmp(m, "any") == 0 || strcmp(m, "both") == 0 ||
+                     strcmp(m, "file-folder") == 0)
+                app.mode = FM_ANY;
+            else if (strcmp(m, "save") == 0) app.mode = FM_SAVE;
+            else app.mode = FM_MANAGER;
+        } else if ((strcmp(argv[i], "--ext") == 0 ||
+                    strcmp(argv[i], "--extension") == 0) && i + 1 < argc) {
+            snprintf(app.exts, sizeof(app.exts), "%s", argv[++i]);
+        } else if (strncmp(argv[i], "--ext=", 6) == 0) {
+            snprintf(app.exts, sizeof(app.exts), "%s", argv[i] + 6);
+        } else if (strncmp(argv[i], "--extension=", 12) == 0) {
+            snprintf(app.exts, sizeof(app.exts), "%s", argv[i] + 12);
         } else if (strcmp(argv[i], "--multiple") == 0) {
             app.multiple = true;
         } else if (strcmp(argv[i], "--start") == 0 && i + 1 < argc) {

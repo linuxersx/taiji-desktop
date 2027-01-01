@@ -1061,6 +1061,203 @@ static void control_gamepad_row(App *app, lv_obj_t *panel, int x, int y,
     (void)tiny;
 }
 
+static void control_light_row(App *app, lv_obj_t *panel, int x, int y,
+                              int w, int h, float cs, bool compact, bool tiny)
+{
+    bool selected = app->control_row == 5;
+    lv_obj_t *r = ui_rect(panel, x, y, w, h, 12,
+                          selected ? PAL.accent : PAL.card);
+    lv_obj_set_style_bg_opa(r, selected ? 65 : 45, 0);
+    lv_obj_set_style_border_width(r, 0, 0);
+    control_card_glow(app, r, false, cs * 0.8f);
+    ui_glass_attach_kind(r, h / 2, false, GLASS_CARD);
+    lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+    SectionClickCtx *ctx = xmalloc(sizeof(*ctx));
+    ctx->app = app;
+    ctx->row = 5;
+    lv_obj_add_event_cb(r, section_row_clicked, LV_EVENT_CLICKED, ctx);
+    lv_obj_add_event_cb(r, ctx_free, LV_EVENT_DELETE, ctx);
+    if (app->control_col == 0 && selected)
+        ui_set_focus_ring(r, true, PAL.accent);
+
+    int pad = 8;
+    int chev_w = 14;
+    int badge_d = h - 20;
+    if (badge_d < 22) badge_d = 22;
+    if (badge_d > 34) badge_d = 34;
+    int badge_y = (h - badge_d) / 2;
+    lv_obj_t *badge = control_badge(r, pad, badge_y, badge_d, 0x30D5C8);
+    control_badge_icon(badge, LV_SYMBOL_EYE_OPEN);
+    int title_x = pad + badge_d + 12;
+    int title_y = (h - 48) / 2;
+    if (title_y < 6) title_y = 6;
+    int sub_y = title_y + 24;
+    ui_label(r, "灯效", compact ? FONT_SM : FONT_MD, PAL.text,
+             title_x, title_y, w - title_x - chev_w - pad, 22);
+    ui_label(r, LV_SYMBOL_RIGHT, FONT_XS, selected ? PAL.accent2 : PAL.text,
+             w - chev_w - pad, (h - 16) / 2, chev_w, 16);
+    char sub[128] = "";
+    if (!app->jl.supported) snprintf(sub, sizeof(sub), "不支持");
+    else app_jl_mode_label(app, sub, sizeof(sub));
+    bool show_sub = h >= 50;
+    lv_obj_t *value = ui_label(r, show_sub ? sub : "", FONT_SM, PAL.text,
+                               title_x, sub_y, w - title_x - chev_w - pad, 24);
+    lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
+    (void)tiny;
+}
+
+typedef struct {
+    App *app;
+    int kind;
+    int value;
+} LightClickCtx;
+
+static void light_control_clicked(lv_event_t *e)
+{
+    LightClickCtx *ctx = lv_event_get_user_data(e);
+    if (!ctx || !ctx->app) return;
+    App *app = ctx->app;
+    bool ok = true;
+    if (!app->jl.supported) {
+        ui_toast(app, "当前设备不支持摇杆灯");
+        return;
+    }
+    if (ctx->kind == 0) {
+        ok = app_jl_toggle_power(app, !app->jl.any_on);
+    } else if (ctx->kind == 1) {
+        ok = app_jl_adjust_brightness(app, ctx->value);
+    } else if (ctx->kind == 2) {
+        static const char *const colors[6] = {
+            "#ffffff", "#ff0000", "#00ff00", "#0000ff", "#ffff00", "#2be0d8"
+        };
+        if (ctx->value >= 0 && ctx->value < 6)
+            ok = app_jl_set_color(app, 0, colors[ctx->value]);
+    } else if (ctx->kind == 3) {
+        static const char *const effects[4] = {"rainbow", "breath", "chase", "fire"};
+        if (ctx->value >= 0 && ctx->value < 4) {
+            app_jl_set_effect_selection(app, effects[ctx->value]);
+            ok = app_jl_apply_effect(app);
+        }
+    } else if (ctx->kind == 4) {
+        app_open_joystick_light_settings(app);
+        return;
+    }
+    if (!ok && app->jl.error[0]) ui_toast(app, app->jl.error);
+    ui_refresh_control_modal(app);
+}
+
+static void light_click_ctx_free(lv_event_t *e)
+{
+    free(lv_event_get_user_data(e));
+}
+
+static lv_obj_t *light_clickable(App *app, lv_obj_t *parent, int x, int y,
+                                 int w, int h, int radius, uint32_t col,
+                                 int opa, int kind, int value)
+{
+    lv_obj_t *o = ui_rect(parent, x, y, w, h, radius, col);
+    lv_obj_set_style_bg_opa(o, opa, 0);
+    ui_glass_attach(o, radius, false);
+    lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    LightClickCtx *ctx = xmalloc(sizeof(*ctx));
+    ctx->app = app;
+    ctx->kind = kind;
+    ctx->value = value;
+    lv_obj_add_event_cb(o, light_control_clicked, LV_EVENT_CLICKED, ctx);
+    lv_obj_add_event_cb(o, light_click_ctx_free, LV_EVENT_DELETE, ctx);
+    return o;
+}
+
+static void control_light_pane(App *app, lv_obj_t *panel, int x, int y,
+                               int w, int h, bool compact)
+{
+    ui_label(panel, "摇杆灯", FONT_SM, PAL.text, x + 8, y + 4, w - 16, 22);
+    if (!app->jl.supported) {
+        ui_label_center(panel, "当前设备不支持摇杆灯", FONT_SM, PAL.text2,
+                        x + 8, y + 44, w - 16, 40);
+        return;
+    }
+    char st[160];
+    app_jl_mode_label(app, st, sizeof(st));
+    lv_obj_t *sl = ui_label(panel, st, FONT_XS, PAL.accent2,
+                            x + 8, y + 26, w - 16, 20);
+    lv_label_set_long_mode(sl, LV_LABEL_LONG_DOT);
+    int cy = y + 58;
+    int row_h = compact ? 38 : 44;
+    int gap = compact ? 8 : 10;
+    lv_obj_t *tg = light_clickable(app, panel, x + 8, cy, w - 16, row_h, 10,
+                                   app->jl.any_on ? PAL.accent : PAL.card,
+                                   app->jl.any_on ? 120 : 50, 0, 0);
+    ui_label(tg, "摇杆灯开关", FONT_SM, PAL.text, 12, (row_h - 20) / 2,
+             (w - 16) * 60 / 100, 20);
+    ui_label_center(tg, app->jl.any_on ? "开启" : "关闭", FONT_SM,
+                    app->jl.any_on ? PAL.text : PAL.text2,
+                    (w - 16) * 60 / 100, (row_h - 20) / 2,
+                    (w - 16) * 40 / 100 - 12, 20);
+    cy += row_h + gap;
+
+    lv_obj_t *minus = light_clickable(app, panel, x + 8, cy, 42, row_h, 10,
+                                      PAL.card, 50, 1, -5);
+    ui_label_center(minus, "-", FONT_MD, PAL.text, 0, 0, 42, row_h);
+    char bbuf[32];
+    snprintf(bbuf, sizeof(bbuf), "%d%%", app->config.jl_brightness);
+    lv_obj_t *bl = ui_label_center(panel, bbuf, FONT_SM, PAL.text,
+                                   x + 54, cy, w - 108, row_h);
+    (void)bl;
+    lv_obj_t *plus = light_clickable(app, panel, x + w - 50, cy, 42, row_h, 10,
+                                     PAL.card, 50, 1, 5);
+    ui_label_center(plus, "+", FONT_MD, PAL.text, 0, 0, 42, row_h);
+    cy += row_h + gap + 4;
+
+    ui_label(panel, "快捷颜色", FONT_XS, PAL.text2, x + 8, cy, w - 16, 18);
+    cy += 22;
+    static const uint32_t sw[6] = {
+        0xffffff, 0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0x2be0d8
+    };
+    bool flat = theme_style()->layout_ui.flat_ui;
+    int swgap = 8;
+    int swcols = flat ? 3 : 6;
+    int swd = (w - 16 - swgap * (swcols - 1)) / swcols;
+    if (swd < 28) swd = 28;
+    if (swd > 46) swd = 46;
+    int swrows = (6 + swcols - 1) / swcols;
+    for (int i = 0; i < 6; i++) {
+        int rr = i / swcols, cc = i % swcols;
+        lv_obj_t *c = light_clickable(app, panel,
+                                      x + 8 + cc * (swd + swgap),
+                                      cy + rr * (swd + swgap),
+                                      swd, swd, swd / 2, sw[i], 255,
+                                      2, i);
+        lv_obj_set_style_border_width(c, 1, 0);
+        lv_obj_set_style_border_color(c, lv_color_hex(PAL.border), 0);
+    }
+    cy += swrows * (swd + swgap) + 4;
+
+    ui_label(panel, "快捷灯效", FONT_XS, PAL.text2, x + 8, cy, w - 16, 18);
+    cy += 22;
+    static const char *const names[4] = {"彩虹", "呼吸", "跑马灯", "火焰"};
+    int ecols = flat ? 2 : 4;
+    int bw = (w - 16 - gap * (ecols - 1)) / ecols;
+    if (bw < 68) bw = 68;
+    int erows = (4 + ecols - 1) / ecols;
+    for (int i = 0; i < 4; i++) {
+        int rr = i / ecols, cc = i % ecols;
+        lv_obj_t *b = light_clickable(app, panel,
+                                      x + 8 + cc * (bw + gap),
+                                      cy + rr * (row_h + gap),
+                                      bw, row_h, 10, PAL.card, 60, 3, i);
+        ui_label_center(b, names[i], FONT_XS, PAL.text, 0, 0, bw, row_h);
+    }
+    cy += erows * (row_h + gap) + 4;
+
+    lv_obj_t *more = light_clickable(app, panel, x + 8, cy, w - 16, row_h, 10,
+                                     PAL.card, 55, 4, 0);
+    ui_label(more, "更多灯效与预设", FONT_SM, PAL.text, 12,
+             (row_h - 20) / 2, w - 100, 20);
+    ui_label_center(more, "打开设置 >", FONT_XS, PAL.accent2,
+                    w - 100, (row_h - 18) / 2, 78, 18);
+}
+
 typedef struct {
     App *app;
     int index;
@@ -1787,7 +1984,7 @@ void ui_build_modal_control(App *app)
 
     int row_gap = 12;
     int avail_rows = area_bottom - y;
-    int radio_h = ui_clamp((avail_rows - row_gap * 4) / 5, 40, 96);
+    int radio_h = ui_clamp((avail_rows - row_gap * 5) / 6, 36, 96);
     int row_y = y;
     control_radio_row(app, panel, inner, row_y, side_w, radio_h, false,
                       cs, compact, tiny);
@@ -1803,6 +2000,9 @@ void ui_build_modal_control(App *app)
     row_y += radio_h + row_gap;
     control_gamepad_row(app, panel, inner, row_y, side_w, radio_h,
                         cs, compact, tiny);
+    row_y += radio_h + row_gap;
+    control_light_row(app, panel, inner, row_y, side_w, radio_h,
+                      cs, compact, tiny);
 
     /* no divider: the dialog is a transparent sheet */
 
@@ -2024,6 +2224,19 @@ void ui_build_modal_control(App *app)
                                : "{A} 应用    {B} 返回");
         int hy = content_h - bottom_h - 2;
         ui_label_center(panel, phint, FONT_XS, PAL.text,
+                        inner, hy, cw - 8, bottom_h);
+        return;
+    }
+
+    if (app->control_row == 5) {
+        control_light_pane(app, panel, right_x, y, right_w,
+                           area_bottom - y, compact);
+        char lhint[160];
+        ui_button_hint(app, lhint, sizeof(lhint),
+                       compact ? "{A} 切换  {B} 返回"
+                               : "{A} 切换/确认    {B} 返回");
+        int hy = content_h - bottom_h - 2;
+        ui_label_center(panel, lhint, FONT_XS, PAL.text,
                         inner, hy, cw - 8, bottom_h);
         return;
     }

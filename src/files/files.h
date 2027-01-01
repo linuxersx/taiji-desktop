@@ -17,9 +17,10 @@
 
 typedef enum {
     FM_MANAGER = 0,
-    FM_OPEN,
-    FM_FOLDER,
-    FM_SAVE,
+    FM_OPEN,     /* pick files */
+    FM_FOLDER,   /* pick directories */
+    FM_ANY,      /* pick files or directories */
+    FM_SAVE,     /* choose a save path/name */
 } FilesMode;
 
 typedef struct {
@@ -40,6 +41,7 @@ typedef struct FilesApp {
     Backend backend;
     FilesMode mode;
     bool multiple;
+    char exts[512]; /* comma/semicolon separated suffix filter, e.g. .tar,.zst */
     char cwd[PATH_MAX];
     char title[128];
     char output[PATH_MAX];
@@ -106,6 +108,7 @@ void fs_join(char *out, size_t n, const char *a, const char *b);
 bool fs_parent(const char *path, char *out, size_t n);
 bool fs_exists(const char *path);
 bool fs_is_dir(const char *path);
+bool fs_name_matches_exts(const char *name, const char *exts);
 void fs_format_size(off_t size, char *out, size_t n);
 void fs_format_time(time_t t, char *out, size_t n);
 const char *fs_home(void);

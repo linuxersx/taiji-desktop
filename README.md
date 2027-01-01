@@ -46,6 +46,31 @@
 修复递增 PATCH（`1.0.1` → `1.0.2`），新功能递增 MINOR，不兼容变更递增
 MAJOR；每个新版本都会重置 `pkgrel=1`，之后重新生成 payload 并更新 sha256。
 
+## 通用文件选择器
+
+`taiji-file-picker`（底层为 `/usr/libexec/taiji/taiji-files`）可供第三方应用直接调用，
+也是 XDG Desktop Portal `FileChooser` 的后端实现。
+
+```sh
+# 选择文件（可附加后缀过滤，支持逗号分隔多个后缀）
+taiji-file-picker --mode open --ext .tar,.tar.zst --title "选择更新包"
+
+# 只选择目录
+taiji-file-picker --mode folder --title "选择目录"
+
+# 文件和目录都可以选
+taiji-file-picker --mode any --ext png,jpg --multiple
+
+# 保存文件
+taiji-file-picker --mode save --filename demo.txt --start "$HOME"
+```
+
+选中路径输出到标准输出（每行一个）；`--output FILE` 可写入指定文件，
+`--start DIR`、`--title TEXT`、`--multiple`、`--no-fullscreen` 可选。
+完整参数见 `taiji-file-picker --help`。通过 XDG Portal 调用时，
+`OpenFile`/`SaveFile` 的 `directory` 与 `filters` 选项会自动映射到对应模式和
+后缀过滤。
+
 ## 许可
 
 GNU General Public License v3 或更高版本，见 `LICENSE`。第三方组件见

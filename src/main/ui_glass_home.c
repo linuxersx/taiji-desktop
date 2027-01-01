@@ -2917,9 +2917,21 @@ lv_obj_t *ui_page_frame(App *app, const char *title)
     build_status(R_status);
     legacy_draw_avatar(app);
     /* Overview is a full-width page: no sidebar, but the title / search /
-     * status banner and the bottom bar stay (old Taiji behaviour). */
-    bool full_width = (app->screen == SCREEN_OVERVIEW);
-    if (!full_width) build_sidebar();
+     * status banner and the bottom bar stay (old Taiji behaviour).  The file
+     * picker also hides the main navigation rail (游戏库/应用库/设置...) so it
+     * reads as a focused modal picker rather than a regular page; the file
+     * location rail inside the picker remains available. */
+    bool picker_files = app->screen == SCREEN_FILES &&
+                        app->files_pick != FILES_PICK_NONE;
+    bool full_width = (app->screen == SCREEN_OVERVIEW) || picker_files;
+    if (!full_width) {
+        build_sidebar();
+    } else if (picker_files) {
+        app->ui.desk_side_count = 0;
+        app->desk_on_side = false;
+        app->menu_bar_focus = false;
+        g_side_focus_obj = NULL;
+    }
 
     Rect c = R_grid;
     if (full_width) {

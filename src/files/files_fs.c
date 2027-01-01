@@ -112,6 +112,42 @@ bool fs_is_dir(const char *path)
     return path && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+static bool fs_ext_token_matches(const char *name, const char *token)
+{
+    char cleaned[128];
+    const char *t = str_trim((char *)token);
+    if (!t || !*t) return true;
+    if (strcmp(t, "*") == 0 || strcmp(t, "*.*") == 0) return true;
+    /* Accept the glob forms commonly used by xdg desktop portals:
+     * "*.png" / "*.tar.zst" -> ".png" / ".tar.zst". */
+    if (t[0] == '*' && t[1] == '.') t++;
+    else if (t[0] == '*') t++;
+    if (strpbrk(t, "*?[]")) return false;
+    if (t[0] == '.')
+        snprintf(cleaned, sizeof(cleaned), "%s", t);
+    else
+        snprintf(cleaned, sizeof(cleaned), ".%s", t);
+    size_t nl = strlen(name), sl = strlen(cleaned);
+    return sl > 0 && nl >= sl && strcasecmp(name + nl - sl, cleaned) == 0;
+}
+
+bool fs_name_matches_exts(const char *name, const char *exts)
+{
+    if (!exts || !*exts) return true;
+    char copy[1024];
+    snprintf(copy, sizeof(copy), "%s", exts);
+    char *save = NULL;
+    bool any = false;
+    for (char *tok = strtok_r(copy, ",;", &save); tok;
+         tok = strtok_r(NULL, ",;", &save)) {
+        char *t = str_trim(tok);
+        if (!*t) continue;
+        any = true;
+        if (fs_ext_token_matches(name, t)) return true;
+    }
+    return !any;
+}
+
 void fs_format_size(off_t size, char *out, size_t n)
 {
     if (size < 1024) snprintf(out, n, "%lld B", (long long)size);

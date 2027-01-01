@@ -233,6 +233,7 @@ struct taiji_server {
 	struct wl_event_source *sigint_source;
 	struct wl_event_source *sigterm_source;
 	struct wl_event_source *sigchld_source;
+	struct wl_event_source *trim_source;
 	bool ipc_socket_created;
 	bool wallpaper_inited;
 };

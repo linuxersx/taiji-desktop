@@ -60,7 +60,8 @@ void config_init(Config *c)
 #endif
     c->app_mode = 0;
     c->max_paused_apps = 1;
-    c->store_pkg_type = 0;
+    c->store_pkg_type = 1;
+    c->store_pkg_chosen = false;
     c->store_pacman_source = 1;
     c->store_flatpak_source = 1;
     c->freq_persist = false;
@@ -75,6 +76,29 @@ void config_init(Config *c)
     }
     snprintf(c->ssh_password, sizeof(c->ssh_password), "armdeck");
     c->ssh_port = 22;
+    snprintf(c->jl_color, sizeof(c->jl_color), "#2be0d8");
+    c->jl_brightness = 50;
+    snprintf(c->jl_side, sizeof(c->jl_side), "both");
+    snprintf(c->jl_mode, sizeof(c->jl_mode), "static");
+    snprintf(c->jl_effect, sizeof(c->jl_effect), "rainbow");
+    snprintf(c->jl_color2, sizeof(c->jl_color2), "#7a00ff");
+    snprintf(c->jl_direction, sizeof(c->jl_direction), "cw");
+    c->jl_speed = 0.25;
+    c->jl_fps = 25;
+    c->jl_tail = 1.0;
+    c->jl_min_brightness = 0;
+    c->jl_breath_speed = 0.2;
+    c->jl_temp_min = 45.0;
+    c->jl_temp_max = 80.0;
+    c->jl_min_value = 0.0;
+    c->jl_max_value = 5000.0;
+    c->jl_pulse_ms = 250;
+    c->jl_progress = 50;
+    c->jl_spread = 1.0;
+    snprintf(c->jl_color_mode, sizeof(c->jl_color_mode), "auto");
+    snprintf(c->jl_scope_side, sizeof(c->jl_scope_side), "both");
+    snprintf(c->jl_scope_zone, sizeof(c->jl_scope_zone), "all");
+    c->jl_user_configured = false;
     const char *low = getenv("TAIJI_LOW_POWER");
     if (low && *low) c->low_power = (low[0] == '1');
     c->last_platform = xstrdup("all");
@@ -236,6 +260,7 @@ void config_load(Config *c)
     bool auto_seen = false;
     bool focus_gradient_seen = false;
     bool focus_style_v2 = false;
+    c->store_pkg_chosen = false;
     char *save = NULL;
     for (char *line = strtok_r(data, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
         line = str_trim(line);
@@ -376,6 +401,20 @@ void config_load(Config *c)
             if (c->max_paused_apps < 1) c->max_paused_apps = 1;
             if (c->max_paused_apps > 6) c->max_paused_apps = 6;
         }
+        else if (strcmp(key, "store_pkg_type") == 0) {
+            int t = atoi(val);
+            c->store_pkg_type = t == 1 ? 1 : 0;
+        }
+        else if (strcmp(key, "store_pkg_choice") == 0)
+            c->store_pkg_chosen = atoi(val) != 0;
+        else if (strcmp(key, "store_pacman_source") == 0) {
+            int n = atoi(val);
+            c->store_pacman_source = n >= 0 ? n : 0;
+        }
+        else if (strcmp(key, "store_flatpak_source") == 0) {
+            int n = atoi(val);
+            c->store_flatpak_source = n >= 0 ? n : 0;
+        }
         else if (strcmp(key, "freq_persist") == 0) c->freq_persist = atoi(val) != 0;
         else if (strcmp(key, "freq_limits") == 0) snprintf(c->freq_limits, sizeof(c->freq_limits), "%s", val);
         else if (strcmp(key, "ssh_user") == 0)
@@ -399,6 +438,58 @@ void config_load(Config *c)
             if (c->fan_percent < 5) c->fan_percent = 5;
             if (c->fan_percent > 100) c->fan_percent = 100;
         }
+        else if (strcmp(key, "jl_color") == 0)
+            snprintf(c->jl_color, sizeof(c->jl_color), "%s", val);
+        else if (strcmp(key, "jl_brightness") == 0) {
+            c->jl_brightness = atoi(val);
+            if (c->jl_brightness < 0) c->jl_brightness = 0;
+            if (c->jl_brightness > 100) c->jl_brightness = 100;
+        }
+        else if (strcmp(key, "jl_side") == 0)
+            snprintf(c->jl_side, sizeof(c->jl_side), "%s", val);
+        else if (strcmp(key, "jl_mode") == 0)
+            snprintf(c->jl_mode, sizeof(c->jl_mode), "%s", val);
+        else if (strcmp(key, "jl_effect") == 0)
+            snprintf(c->jl_effect, sizeof(c->jl_effect), "%s", val);
+        else if (strcmp(key, "jl_color2") == 0)
+            snprintf(c->jl_color2, sizeof(c->jl_color2), "%s", val);
+        else if (strcmp(key, "jl_direction") == 0)
+            snprintf(c->jl_direction, sizeof(c->jl_direction), "%s", val);
+        else if (strcmp(key, "jl_speed") == 0) c->jl_speed = atof(val);
+        else if (strcmp(key, "jl_fps") == 0) {
+            c->jl_fps = atoi(val);
+            if (c->jl_fps < 1) c->jl_fps = 1;
+            if (c->jl_fps > 100) c->jl_fps = 100;
+        }
+        else if (strcmp(key, "jl_tail") == 0) c->jl_tail = atof(val);
+        else if (strcmp(key, "jl_min_brightness") == 0) {
+            c->jl_min_brightness = atoi(val);
+            if (c->jl_min_brightness < 0) c->jl_min_brightness = 0;
+            if (c->jl_min_brightness > 100) c->jl_min_brightness = 100;
+        }
+        else if (strcmp(key, "jl_breath_speed") == 0) c->jl_breath_speed = atof(val);
+        else if (strcmp(key, "jl_temp_min") == 0) c->jl_temp_min = atof(val);
+        else if (strcmp(key, "jl_temp_max") == 0) c->jl_temp_max = atof(val);
+        else if (strcmp(key, "jl_min_value") == 0) c->jl_min_value = atof(val);
+        else if (strcmp(key, "jl_max_value") == 0) c->jl_max_value = atof(val);
+        else if (strcmp(key, "jl_pulse_ms") == 0) {
+            c->jl_pulse_ms = atoi(val);
+            if (c->jl_pulse_ms < 1) c->jl_pulse_ms = 1;
+        }
+        else if (strcmp(key, "jl_progress") == 0) {
+            c->jl_progress = atoi(val);
+            if (c->jl_progress < 0) c->jl_progress = 0;
+            if (c->jl_progress > 100) c->jl_progress = 100;
+        }
+        else if (strcmp(key, "jl_spread") == 0) c->jl_spread = atof(val);
+        else if (strcmp(key, "jl_color_mode") == 0)
+            snprintf(c->jl_color_mode, sizeof(c->jl_color_mode), "%s", val);
+        else if (strcmp(key, "jl_scope_side") == 0)
+            snprintf(c->jl_scope_side, sizeof(c->jl_scope_side), "%s", val);
+        else if (strcmp(key, "jl_scope_zone") == 0)
+            snprintf(c->jl_scope_zone, sizeof(c->jl_scope_zone), "%s", val);
+        else if (strcmp(key, "jl_configured") == 0)
+            c->jl_user_configured = atoi(val) != 0;
         else if (strncmp(key, "command.", 8) == 0) {
             char *cmd = unescape_field(val);
             config_set_command(c, key + 8, cmd);
@@ -416,6 +507,11 @@ void config_load(Config *c)
      * an explicit choice made after this marker is preserved. */
     if (focus_gradient_seen && !focus_style_v2 && c->focus_gradient == 0)
         c->focus_gradient = 4;
+    /* Older builds defaulted the store to pacman.  ArmDeck's root filesystem
+     * is read-only now, so migrate old unmarked configs to Flatpak unless the
+     * user explicitly picked a package type after this marker existed. */
+    if (!c->store_pkg_chosen)
+        c->store_pkg_type = 1;
     if (c->root_count == 0) add_default_roots(c);
 }
 
@@ -483,6 +579,7 @@ void config_save(const Config *c)
     APPEND("app_mode=%d\n", c->app_mode);
     APPEND("max_paused_apps=%d\n", c->max_paused_apps);
     APPEND("store_pkg_type=%d\n", c->store_pkg_type);
+    APPEND("store_pkg_choice=%d\n", c->store_pkg_chosen ? 1 : 0);
     APPEND("store_pacman_source=%d\n", c->store_pacman_source);
     APPEND("store_flatpak_source=%d\n", c->store_flatpak_source);
     APPEND("freq_persist=%d\n", c->freq_persist ? 1 : 0);
@@ -490,6 +587,29 @@ void config_save(const Config *c)
     APPEND("fan_persist=%d\n", c->fan_persist ? 1 : 0);
     APPEND("fan_auto=%d\n", c->fan_auto ? 1 : 0);
     APPEND("fan_percent=%d\n", c->fan_percent);
+    APPEND("jl_color=%s\n", c->jl_color[0] ? c->jl_color : "#2be0d8");
+    APPEND("jl_brightness=%d\n", c->jl_brightness);
+    APPEND("jl_side=%s\n", c->jl_side[0] ? c->jl_side : "both");
+    APPEND("jl_mode=%s\n", c->jl_mode[0] ? c->jl_mode : "static");
+    APPEND("jl_effect=%s\n", c->jl_effect[0] ? c->jl_effect : "rainbow");
+    APPEND("jl_color2=%s\n", c->jl_color2[0] ? c->jl_color2 : "#7a00ff");
+    APPEND("jl_direction=%s\n", c->jl_direction[0] ? c->jl_direction : "cw");
+    APPEND("jl_speed=%.4f\n", c->jl_speed);
+    APPEND("jl_fps=%d\n", c->jl_fps > 0 ? c->jl_fps : 25);
+    APPEND("jl_tail=%.3f\n", c->jl_tail);
+    APPEND("jl_min_brightness=%d\n", c->jl_min_brightness);
+    APPEND("jl_breath_speed=%.4f\n", c->jl_breath_speed);
+    APPEND("jl_temp_min=%.2f\n", c->jl_temp_min);
+    APPEND("jl_temp_max=%.2f\n", c->jl_temp_max);
+    APPEND("jl_min_value=%.2f\n", c->jl_min_value);
+    APPEND("jl_max_value=%.2f\n", c->jl_max_value);
+    APPEND("jl_pulse_ms=%d\n", c->jl_pulse_ms);
+    APPEND("jl_progress=%d\n", c->jl_progress);
+    APPEND("jl_spread=%.3f\n", c->jl_spread);
+    APPEND("jl_color_mode=%s\n", c->jl_color_mode[0] ? c->jl_color_mode : "auto");
+    APPEND("jl_scope_side=%s\n", c->jl_scope_side[0] ? c->jl_scope_side : "both");
+    APPEND("jl_scope_zone=%s\n", c->jl_scope_zone[0] ? c->jl_scope_zone : "all");
+    APPEND("jl_configured=%d\n", c->jl_user_configured ? 1 : 0);
     if (c->ssh_user[0]) APPEND("ssh_user=%s\n", c->ssh_user);
     APPEND("ssh_password=%s\n", c->ssh_password);
     APPEND("ssh_port=%d\n", c->ssh_port > 0 && c->ssh_port <= 65535 ? c->ssh_port : 22);

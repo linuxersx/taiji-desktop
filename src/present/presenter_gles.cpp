@@ -871,6 +871,11 @@ public:
         zoom_r_ = radius < 0.0f ? 0.0f : radius;
         zoom_alpha_ = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha);
         zoom_on_ = on && w > 0.0f && h > 0.0f;
+        if (!zoom_on_ && zoom_tex_) {
+            glDeleteTextures(1, &zoom_tex_);
+            zoom_tex_ = 0;
+            zoom_img_w_ = zoom_img_h_ = 0;
+        }
     }
 
     bool slide_supported() const override { return prog_ != 0; }
@@ -943,7 +948,12 @@ public:
         slide_t_ = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
     }
 
-    void slide_clear() override { slide_on_ = false; }
+    void slide_clear() override
+    {
+        slide_on_ = false;
+        if (slide_tex_) { glDeleteTextures(1, &slide_tex_); slide_tex_ = 0; }
+        slide_w_ = slide_h_ = 0;
+    }
 
     bool page_slide_supported() const override
     {
@@ -957,6 +967,8 @@ public:
         }
         gtiles_.clear();
         if (grid_bg_tex_) { glDeleteTextures(1, &grid_bg_tex_); grid_bg_tex_ = 0; }
+        if (slide_tex_) { glDeleteTextures(1, &slide_tex_); slide_tex_ = 0; }
+        slide_w_ = slide_h_ = 0;
         grid_bg_w_ = grid_bg_h_ = 0;
         for (int i = 0; i < 3; i++) gpage_n_[i] = 0;
         grid_on_ = false;
@@ -1278,6 +1290,9 @@ public:
                          GL_RGBA, GL_UNSIGNED_BYTE, page_px_);
             glGenerateMipmap(GL_TEXTURE_2D);
             page_dirty_ = false;
+            /* The CPU copy is only needed until the upload completes. */
+            free(page_px_);
+            page_px_ = nullptr;
         }
         if (!page_live_ && !page_pass_ && page_tex_ && page_w_ > 0 && prog_) {
             /* The page behind a dialog, drawn without its live widgets so the
@@ -1311,10 +1326,52 @@ public:
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             }
             if (wall_dirty_) {
+                int sw = wall_w_, sh = wall_h_;
+                int tw = sw, th = sh;
+                /* Wallpaper is only sampled as a frosted/blurred backdrop;
+                 * half resolution cuts the GPU texture + mip chain to 1/4. */
+                if (sw >= 1280 && sh >= 720) {
+                    tw = (sw + 1) / 2;
+                    th = (sh + 1) / 2;
+                }
                 glBindTexture(GL_TEXTURE_2D, wall_tex_);
                 glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, wall_w_, wall_h_, 0,
-                             GL_RGBA, GL_UNSIGNED_BYTE, wall_px_);
+                if (tw != sw || th != sh) {
+                    uint32_t *small = (uint32_t*)malloc((size_t)tw * (size_t)th * 4u);
+                    if (small) {
+                        for (int y = 0; y < th; y++) {
+                            int sy = y * 2;
+                            int sy1 = sy + 1 < sh ? sy + 1 : sh - 1;
+                            const uint32_t *r0 = wall_px_ + (size_t)sy * (size_t)sw;
+                            const uint32_t *r1 = wall_px_ + (size_t)sy1 * (size_t)sw;
+                            uint32_t *d = small + (size_t)y * (size_t)tw;
+                            for (int x = 0; x < tw; x++) {
+                                int sx = x * 2;
+                                int sx1 = sx + 1 < sw ? sx + 1 : sw - 1;
+                                uint32_t a = r0[sx], b = r0[sx1];
+                                uint32_t c = r1[sx], e = r1[sx1];
+                                uint32_t aa = ((a >> 24) + (b >> 24) +
+                                               (c >> 24) + (e >> 24) + 2) >> 2;
+                                uint32_t rr = (((a >> 16) & 255u) + ((b >> 16) & 255u) +
+                                               ((c >> 16) & 255u) + ((e >> 16) & 255u) + 2) >> 2;
+                                uint32_t gg = (((a >> 8) & 255u) + ((b >> 8) & 255u) +
+                                               ((c >> 8) & 255u) + ((e >> 8) & 255u) + 2) >> 2;
+                                uint32_t bb = ((a & 255u) + (b & 255u) +
+                                               (c & 255u) + (e & 255u) + 2) >> 2;
+                                d[x] = (aa << 24) | (rr << 16) | (gg << 8) | bb;
+                            }
+                        }
+                        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0,
+                                     GL_RGBA, GL_UNSIGNED_BYTE, small);
+                        free(small);
+                    } else {
+                        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, sw, sh, 0,
+                                     GL_RGBA, GL_UNSIGNED_BYTE, wall_px_);
+                    }
+                } else {
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, sw, sh, 0,
+                                 GL_RGBA, GL_UNSIGNED_BYTE, wall_px_);
+                }
                 /* Blur is the mip chain: build it once on the GPU. */
                 glGenerateMipmap(GL_TEXTURE_2D);
                 wall_dirty_ = false;

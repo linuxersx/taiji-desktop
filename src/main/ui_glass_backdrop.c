@@ -779,22 +779,27 @@ static inline uint32_t lerp8(uint32_t a, uint32_t b, int w)
 
 static void wallpaper_upsample(void)
 {
-    if (!g_x0 || !g_y0 || !g_hbuf) return;
+    if (!g_x0 || !g_y0) return;
+    /* Temporary horizontal pass buffer: do not keep it resident for the
+     * whole session. */
+    uint32_t *hbuf = (uint32_t *)malloc((size_t)BW * (size_t)g_sh * 4u);
+    if (!hbuf) return;
     int sw = g_sw;
     for (int y = 0; y < g_sh; ++y) {
         const uint32_t *srcrow = g_small + (size_t)y * sw;
-        uint32_t *dstrow = g_hbuf + (size_t)y * BW;
+        uint32_t *dstrow = hbuf + (size_t)y * BW;
         for (int x = 0; x < BW; ++x)
             dstrow[x] = lerp8(srcrow[g_x0[x]], srcrow[g_x1[x]], g_wx[x]);
     }
     for (int y = 0; y < BH; ++y) {
-        const uint32_t *r0 = g_hbuf + (size_t)g_y0[y] * BW;
-        const uint32_t *r1 = g_hbuf + (size_t)g_y1[y] * BW;
+        const uint32_t *r0 = hbuf + (size_t)g_y0[y] * BW;
+        const uint32_t *r1 = hbuf + (size_t)g_y1[y] * BW;
         int wy = g_wy[y];
         uint32_t *out = g_blur + (size_t)y * BW;
         for (int x = 0; x < BW; ++x)
             out[x] = lerp8(r0[x], r1[x], wy);
     }
+    free(hbuf);
 }
 
 static void dump_blur(void)
@@ -2065,14 +2070,13 @@ void backdrop_build(int w, int h)
     g_small = malloc((size_t)g_sw * g_sh * 4u);
     g_tmp = malloc((size_t)g_sw * g_sh * 4u);
     g_dst = malloc((size_t)g_sw * g_sh * 4u);
-    g_hbuf = malloc((size_t)w * (size_t)g_sh * 4u);
     g_x0 = malloc(sizeof(int) * (size_t)w);
     g_x1 = malloc(sizeof(int) * (size_t)w);
     g_wx = malloc(sizeof(int) * (size_t)w);
     g_y0 = malloc(sizeof(int) * (size_t)h);
     g_y1 = malloc(sizeof(int) * (size_t)h);
     g_wy = malloc(sizeof(int) * (size_t)h);
-    if (!g_blur || !g_sharp || !g_small || !g_tmp || !g_dst || !g_hbuf ||
+    if (!g_blur || !g_sharp || !g_small || !g_tmp || !g_dst ||
         !g_x0 || !g_x1 || !g_wx || !g_y0 || !g_y1 || !g_wy) {
         backdrop_destroy();
         return;
@@ -2148,7 +2152,6 @@ void backdrop_destroy(void)
     g_small = NULL;
     g_tmp = NULL;
     g_dst = NULL;
-    g_hbuf = NULL;
     g_x0 = g_x1 = g_y0 = g_y1 = NULL;
     g_wx = g_wy = NULL;
     g_wall_img = NULL;

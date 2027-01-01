@@ -1,6 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <getopt.h>
+#ifdef __linux__
+#include <malloc.h>
+#endif
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,6 +67,12 @@ static double parse_scale(const char *value) {
 }
 
 int main(int argc, char *argv[]) {
+#ifdef __linux__
+    /* Many short-lived GTK/Pango/audio threads would otherwise create one
+     * 64 MB malloc arena each; keep the arena count small to cut RSS/PSS. */
+    mallopt(M_ARENA_MAX, 2);
+#endif
+
 	signal(SIGPIPE, SIG_IGN);
 	struct taiji_config config = {
 		.socket_name = getenv("TAIJI_SOCKET"),

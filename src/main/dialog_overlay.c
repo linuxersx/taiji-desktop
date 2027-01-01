@@ -19,6 +19,9 @@
  */
 #define _GNU_SOURCE
 #include "protocol/wlr-layer-shell-unstable-v1-client-protocol.h"
+#ifdef __linux__
+#include <malloc.h>
+#endif
 #include "src/libs/tiny_ttf/lv_tiny_ttf.h"
 
 #include <errno.h>
@@ -178,19 +181,12 @@ static bool load_cjk_data(void)
         if (fd < 0) continue;
         struct stat st;
         if (fstat(fd, &st) != 0 || st.st_size <= 0) { close(fd); continue; }
-        void *data = malloc((size_t)st.st_size);
-        if (!data) { close(fd); continue; }
-        size_t got = 0;
-        while (got < (size_t)st.st_size) {
-            ssize_t n = read(fd, (char *)data + got, (size_t)st.st_size - got);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) break;
-            got += (size_t)n;
-        }
+        void *data = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE,
+                          fd, 0);
         close(fd);
-        if (got != (size_t)st.st_size) { free(data); continue; }
+        if (data == MAP_FAILED) continue;
         g_cjk_data = data;
-        g_cjk_size = got;
+        g_cjk_size = (size_t)st.st_size;
         return true;
     }
     return false;
@@ -200,7 +196,7 @@ static lv_font_t *load_cjk_font(int px, lv_font_t *fallback)
 {
     if (!g_cjk_data && !load_cjk_data()) return fallback;
     lv_font_t *f = lv_tiny_ttf_create_data_ex(g_cjk_data, g_cjk_size, px,
-                                              LV_FONT_KERNING_NONE, 768);
+                                              LV_FONT_KERNING_NONE, 512);
     if (!f) return fallback;
     f->fallback = fallback;
     return f;
@@ -214,7 +210,7 @@ struct shm_buf {
     size_t size;
     bool busy;
 };
-static struct shm_buf g_bufs[2];
+static struct shm_buf g_bufs[1];
 static int g_buf_idx;
 
 static void buf_release(void *data, struct wl_buffer *buffer)
@@ -228,7 +224,7 @@ static const struct wl_buffer_listener buf_listener = { .release = buf_release }
 
 static void free_bufs(void)
 {
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 1; i++) {
         if (g_bufs[i].buffer) { wl_buffer_destroy(g_bufs[i].buffer); g_bufs[i].buffer = NULL; }
         if (g_bufs[i].data) { munmap(g_bufs[i].data, g_bufs[i].size); g_bufs[i].data = NULL; }
         g_bufs[i].busy = false;
@@ -240,7 +236,7 @@ static bool make_bufs(void)
     free_bufs();
     size_t stride = (size_t)g_w * 4u;
     size_t size = stride * (size_t)g_h;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 1; i++) {
         struct shm_buf *b = &g_bufs[i];
         int fd = memfd_create("taiji-dialog", MFD_CLOEXEC);
         if (fd < 0) return false;
@@ -1769,12 +1765,8 @@ static void present(void)
 {
     if (!g_visible || !g_configured || !g_surface) return;
     apply_size();
-    struct shm_buf *b = &g_bufs[g_buf_idx];
-    if (b->busy) {
-        g_buf_idx ^= 1;
-        b = &g_bufs[g_buf_idx];
-        if (b->busy) return;
-    }
+    struct shm_buf *b = &g_bufs[0];
+    if (b->busy) return;
     if (g_has_progress) g_damage_full = true;
     if (g_damage_full) {
         memset(g_buf, 0, g_buf_size);
@@ -1793,7 +1785,7 @@ static void present(void)
     wl_surface_damage_buffer(g_surface, 0, 0, g_w, g_h);
     wl_surface_commit(g_surface);
     wl_display_flush(g_dpy);
-    g_buf_idx ^= 1;
+    g_buf_idx = 0;
 }
 
 static void hide_panel(void);
@@ -1889,6 +1881,12 @@ static int open_socket(void)
 
 int main(void)
 {
+#ifdef __linux__
+    /* Many short-lived GTK/Pango/audio threads would otherwise create one
+     * 64 MB malloc arena each; keep the arena count small to cut RSS/PSS. */
+    mallopt(M_ARENA_MAX, 2);
+#endif
+
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     signal(SIGHUP, on_signal);

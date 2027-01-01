@@ -49,12 +49,14 @@ static int g_store_scroll_y;
 static bool g_store_programmatic_scroll;
 static uint32_t g_store_scroll_ms;
 static bool g_store_icons_dirty;
+static lv_obj_t *g_store_hero;
 static void resolve_icon(App *app, StorePackage *p);
 static void rebuild_filter(App *app);
 static void store_refresh_start(App *app);
 static void store_refresh_visible_icons(App *app);
 static void store_task_start(App *app, int kind, int pkg_index);
 static void store_update_badge(App *app);
+static void store_focus_hero_ring(App *app);
 
 static const char *category_names[] = {
     "探索", "游戏", "工具", "开发", "影音", "已安装", "可更新", "全部软件包"
@@ -130,6 +132,7 @@ static bool store_switch_type(App *app, int type)
     }
     if (type == app->config.store_pkg_type) return true;
     app->config.store_pkg_type = type;
+    app->config.store_pkg_chosen = true;
     config_save(&app->config);
     app->store_category = 0;
     app->store_focus = 0;
@@ -1138,6 +1141,7 @@ static void store_scroll_settled(lv_event_t *e)
         app->store_view_row = top;
     }
     app->store_focus = focus;
+    store_focus_hero_ring(app);
     int first = top - STORE_SCROLL_BUFFER;
     int last = top + g_store_visible_rows + STORE_SCROLL_BUFFER;
     if (first < 0) first = 0;
@@ -1172,6 +1176,7 @@ static void store_refresh_visible_icons(App *app)
     int first = g_store_win_first;
     int last = g_store_win_last;
     store_build_rows(first, last);
+    store_focus_hero_ring(app);
     g_store_icons_dirty = false;
 }
 
@@ -1222,6 +1227,7 @@ void ui_build_store(App *app)
 {
     g_store_viewport = NULL;
     g_store_rows_layer = NULL;
+    g_store_hero = NULL;
     g_store_hero_block = 0;
     g_store_scroll_y = 0;
     g_store_programmatic_scroll = false;
@@ -1587,6 +1593,7 @@ void ui_build_store(App *app)
                 resolve_icon(app, p);
                 lv_obj_t *hero = ui_rect(content, 0, 0, content_w, hero_h,
                                          14, PAL.surface);
+                g_store_hero = hero;
                 lv_obj_set_style_bg_opa(hero, 115, 0);
                 lv_obj_set_style_border_width(hero, 1, 0);
                 lv_obj_set_style_border_color(hero, lv_color_hex(PAL.border), 0);
@@ -1900,6 +1907,16 @@ static void store_ensure_focus_visible(App *app)
     if (app->store_view_row < 0) app->store_view_row = 0;
 }
 
+static void store_focus_hero_ring(App *app)
+{
+    if (!app || app->store_on_sidebar || app->store_settings ||
+        app->store_detail)
+        return;
+    if (app->store_focus == 0 && g_store_hero &&
+        lv_obj_is_valid(g_store_hero))
+        ui_set_focus_ring(g_store_hero, true, ui_focus_accent(0));
+}
+
 /* Move the store focus without rebuilding the whole page: refresh only the
  * row window and animate the viewport to the new row. */
 static void store_refresh_focus(App *app)
@@ -1917,6 +1934,7 @@ static void store_refresh_focus(App *app)
     if (first < 0) first = 0;
     if (last >= rows) last = rows - 1;
     store_build_rows(first, last);
+    store_focus_hero_ring(app);
     int target = 0;
     if (!(g_store_hero_block > 0 && app->store_focus == 0))
         target = g_store_hero_block + app->store_view_row * g_store_row_step;

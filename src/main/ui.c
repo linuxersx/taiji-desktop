@@ -557,6 +557,10 @@ void ui_modal_focus_drop(App *app)
 
 static bool focus_obj_hidden(lv_obj_t *o)
 {
+    /* g_focus_obj can briefly point at a deleted page element after a fast
+     * partial rebuild (for example the store grid when its row layer is
+     * recycled); never dereference a stale LVGL pointer here. */
+    if (!o || !lv_obj_is_valid(o)) return true;
     while (o) {
         if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return true;
         o = lv_obj_get_parent(o);
@@ -3447,7 +3451,8 @@ void ui_tick(App *app)
          * across the dialog.  Hide it while any other modal is open; the
          * app editor explicitly uses it (the avatar picker composites its
          * own ring into the dialog pixels). */
-        if (g_focus_obj && !focus_obj_hidden(g_focus_obj) &&
+        if (g_focus_obj && lv_obj_is_valid(g_focus_obj) &&
+            !focus_obj_hidden(g_focus_obj) &&
             focus_obj_visible_in_clip(g_focus_obj) &&
             (!modal_owns_focus || app_editor_ring)) {
             lv_area_t a;

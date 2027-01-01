@@ -22,6 +22,7 @@
 #include "audio_graph.h"
 #include "library.h"
 #include "files.h"
+#include "joystick_light.h"
 #include "tasks.h"
 #include "store.h"
 #include "icon_index.h"
@@ -68,6 +69,7 @@ typedef enum {
     FILES_PICK_NONE = 0,
     FILES_PICK_DIR,
     FILES_PICK_FILE,
+    FILES_PICK_ANY,   /* files or directories */
 } FilesPickMode;
 
 #define FILE_LOC_MAX 48
@@ -162,7 +164,10 @@ typedef enum {
     TEXT_SSH_USER,      /* Network -> SSH service fields */
     TEXT_SSH_PORT,
     TEXT_SSH_PASSWORD,  /* stored via config, masked in UI */
-    TEXT_ARMDECK_UPDATE_PATH, /* manual offline update file/directory */
+    TEXT_ARMDECK_UPDATE_PATH, /* manual offline update file/directory (text fallback) */
+    TEXT_ARMDECK_UPDATE_PICK, /* manual offline update file/directory via picker */
+    TEXT_JOYSTICK_PARAM,      /* joystick light color/numeric parameter */
+    TEXT_JOYSTICK_PRESET,     /* save joystick light preset name */
 } TextPurpose;
 
 typedef enum {
@@ -196,6 +201,15 @@ typedef enum {
     CHOICE_AVATAR,
     CHOICE_AUTO_SCREEN_OFF,
     CHOICE_ARMDECK_UPDATES,
+    CHOICE_UPDATE_CENTER,
+    CHOICE_JL_SCOPE,
+    CHOICE_JL_COLOR,
+    CHOICE_JL_EFFECT,
+    CHOICE_JL_SIDE,
+    CHOICE_JL_DIRECTION,
+    CHOICE_JL_COLOR_MODE,
+    CHOICE_JL_PRESET,
+    CHOICE_JL_PRESET_DELETE,
 } ChoicePurpose;
 
 typedef enum {
@@ -396,18 +410,26 @@ typedef struct {
 typedef struct {
     char path[ARMDECK_UPDATE_PATH_MAX];
     char url[ARMDECK_UPDATE_PATH_MAX];
+    char filename[256];
+    char feed[512];
     char mode[32];
     char version[80];
+    char current_version[80];
     char layout[32];
     char sha256[65];
     char notes[512];
     char error[192];
+    int parts;
     long long size;
     bool valid;
     bool disabled;
     bool online;
     bool has_script;
     bool requires_usb;
+    bool multipart;
+    bool up_to_date;
+    bool download_only;
+    bool apply_enabled;
 } ArmdeckUpdateCandidate;
 
 typedef struct App {
@@ -504,6 +526,9 @@ typedef struct App {
     bool control_overlay_paused;
     bool control_overlay_stopped;
     int control_overlay_stop_target; /* negative pgid or pid */
+    JoystickLight jl;
+    uint32_t jl_refresh_at;
+    uint32_t jl_bright_at;
     int overview_close_pending;  /* index queued after the swipe-up animation */
     int pending_input_action;    /* gesture-generated input, run from ui_tick */
     int pending_overview_focus;  /* gesture-selected card, run from ui_tick */
@@ -537,6 +562,9 @@ typedef struct App {
     volatile bool update_install_done;
     bool update_install_ok;
     char update_install_msg[192];
+    bool update_unified_check;
+    bool update_unified_result_pending;
+    bool update_unified_checked;
     /* ArmDeck offline update state (armdeck-update helper). */
     ArmdeckUpdateCandidate armdeck_updates[ARMDECK_UPDATE_MAX_CANDIDATES];
     int armdeck_update_count;
@@ -551,6 +579,7 @@ typedef struct App {
     char armdeck_update_status_version[80];
     char armdeck_update_status_message[256];
     char armdeck_update_status_error[256];
+    char armdeck_update_status_source[ARMDECK_UPDATE_PATH_MAX];
     int armdeck_update_status_progress;
     bool armdeck_update_status_reboot_required;
     bool armdeck_update_status_requires_recovery;
@@ -566,6 +595,12 @@ typedef struct App {
     char armdeck_update_install_path[ARMDECK_UPDATE_PATH_MAX];
     bool armdeck_update_install_reboot_required;
     bool armdeck_update_install_requires_recovery;
+    bool armdeck_update_install_download_only;
+    bool armdeck_update_install_apply_enabled;
+    bool armdeck_update_install_downloaded;
+    char armdeck_update_install_image_path[ARMDECK_UPDATE_PATH_MAX];
+    char armdeck_update_install_sha256[65];
+    long long armdeck_update_install_size;
     char armdeck_update_pending_path[ARMDECK_UPDATE_PATH_MAX];
     char armdeck_update_pending_mode[32];
     char armdeck_update_pending_version[80];
@@ -710,6 +745,7 @@ typedef struct App {
     int oobe_last_step;
     char oobe_rom[PATH_MAX];
     FilesPickMode files_pick;
+    char files_pick_ext[512];   /* optional suffix filter for file selection */
     FilesPanel files_panel;
     Screen files_pick_return;
     FileLoc files_locs[FILE_LOC_MAX];
@@ -864,7 +900,11 @@ void app_store_poll(App *app);
 void app_store_free(App *app);
 void input_store(App *app, InputAction action, const char *text);
 void app_open_control_center(App *app);
+void app_open_joystick_light_settings(App *app);
 void app_update_check_start(App *app);
+int app_update_available_count(App *app);
+int app_armdeck_valid_update_count(App *app);
+void app_update_install_prompt(App *app);
 void app_update_install_start(App *app);
 void app_update_restart_session(App *app);
 void app_update_poll(App *app);
@@ -873,6 +913,7 @@ void app_armdeck_update_scan_start(App *app, const char *source);
 void app_armdeck_update_install_start(App *app, const char *path,
                                       const char *mode, const char *version,
                                       bool online);
+void app_armdeck_update_prompt_candidate(App *app, int index);
 void app_armdeck_update_reboot_start(App *app);
 void app_settings_open_submenu(App *app, int purpose, const char *title, int aux);
 size_t app_armdeck_update_submenu_note(App *app, int index, char *out,
@@ -881,6 +922,7 @@ size_t app_armdeck_update_submenu_note(App *app, int index, char *out,
  * path text prompt if the picker binary is unavailable). */
 void app_open_rom_dir_picker(App *app);
 void app_open_media_dir_picker(App *app);
+void app_open_armdeck_update_picker(App *app);
 void app_open_wallpaper_picker(App *app, bool lock_screen);
 void app_open_control_center_view(App *app, int view);
 void app_open_power_menu(App *app);
@@ -1001,6 +1043,7 @@ void input_files(App *app, InputAction action);
 bool app_files_available(void);
 bool app_files_pick_supported(App *app);
 void app_files_favorites_reset(void);
+void app_files_pick_begin(App *app, FilesPickMode mode, const char *exts);
 void app_files_pick_start(App *app);
 void app_files_smb_text_done(App *app);
 void app_files_share_text_done(App *app);

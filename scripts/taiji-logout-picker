@@ -23,7 +23,31 @@ while [ "$i" -lt 20 ]; do
     sleep 0.1
     i=$((i + 1))
 done
-sleep 0.3
+# Stop the per-user manager explicitly.  The picker itself runs as a root
+# system service and does not need PipeWire/WirePlumber, xdg portals, gvfs,
+# AT-SPI or armdeck-osk; keeping user@1000 alive while the picker waits costs
+# ~100-150 MB PSS.  SDDM/systemd will start user@1000 again for the next login.
+picker_user="armdeck"
+picker_conf="/etc/armdeck-picker.conf"
+if [ -r "$picker_conf" ]; then
+    parsed_user="$(sed -n 's/^[[:space:]]*User[[:space:]]*=[[:space:]]*//p' "$picker_conf" 2>/dev/null | head -n 1 | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/")"
+    if [ -n "$parsed_user" ]; then
+        picker_user="$parsed_user"
+    fi
+fi
+target_uid="$(id -u -- "$picker_user" 2>/dev/null || true)"
+if [ -n "$target_uid" ]; then
+    systemctl stop "user@${target_uid}.service" >/dev/null 2>&1 || true
+    i=0
+    while [ "$i" -lt 50 ]; do
+        if ! systemctl is-active --quiet "user@${target_uid}.service" >/dev/null 2>&1; then
+            break
+        fi
+        sleep 0.1
+        i=$((i + 1))
+    done
+fi
+sleep 0.2
 
 # armdeck-picker.service is ordered Before=sddm.service and Wants=sddm.service,
 # so SDDM comes back with the session the user selects.

@@ -13,6 +13,9 @@
  */
 #define _GNU_SOURCE
 #include "protocol/wlr-layer-shell-unstable-v1-client-protocol.h"
+#ifdef __linux__
+#include <malloc.h>
+#endif
 #include "src/libs/tiny_ttf/lv_tiny_ttf.h"
 
 #include <errno.h>
@@ -43,10 +46,10 @@
 #include "pad_hints.h"
 #include "i18n.h"
 
-#define CTRL_W 960
+#define CTRL_W 1040
 #define CTRL_H 740
 #define CTRL_MARGIN 24
-#define CTRL_ROWS 5
+#define CTRL_ROWS 6
 #define CTRL_LIST_MAX 24
 #define CTRL_LIST_ROW_H 85
 #define CTRL_CARD_X 28
@@ -56,7 +59,7 @@
 #define CTRL_CARD_GAP 16
 #define CTRL_PANE_X 352
 #define CTRL_PANE_Y 100
-#define CTRL_PANE_W 580
+#define CTRL_PANE_W 660
 #define CTRL_PANE_H 610
 
 /* Layout-aware override: new home layouts use a flat Switch-style full-screen
@@ -119,6 +122,7 @@ static int g_ui_lang = -1;
 static char g_last_state_sig[8192];
 static void build_ui(void);
 static void build_gamepad_pane(void);
+static void build_light_pane(void);
 static void control_rebuild_layout(void);
 static void hide_panel(void);
 static lv_obj_t *g_list_obj;
@@ -173,6 +177,12 @@ static int g_gpad_current = -1;
 static int g_gpad_switching;
 static char g_gpad_status[192];
 static char g_gpad_msg[192];
+/* Joystick light summary, sent from the main app. */
+static int g_jl_avail, g_jl_on, g_jl_bright;
+static char g_jl_color[32], g_jl_effect[64], g_jl_mode[16], g_jl_dev[96];
+#define CONTROL_LIGHT_ITEMS 13
+static lv_obj_t *g_light_rows[CONTROL_LIGHT_ITEMS];
+static int g_light_rows_n;
 
 /* CPU scheduler (sched_ext / SCX) sub-page state, parsed from the app. */
 static int g_scx_available, g_scx_pane, g_scx_sched_focus, g_scx_mode_focus;
@@ -268,19 +278,12 @@ static bool load_cjk_data(void)
         if (fd < 0) continue;
         struct stat st;
         if (fstat(fd, &st) != 0 || st.st_size <= 0) { close(fd); continue; }
-        void *data = malloc((size_t)st.st_size);
-        if (!data) { close(fd); continue; }
-        size_t got = 0;
-        while (got < (size_t)st.st_size) {
-            ssize_t n = read(fd, (char *)data + got, (size_t)st.st_size - got);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) break;
-            got += (size_t)n;
-        }
+        void *data = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE,
+                          fd, 0);
         close(fd);
-        if (got != (size_t)st.st_size) { free(data); continue; }
+        if (data == MAP_FAILED) continue;
         g_cjk_data = data;
-        g_cjk_size = got;
+        g_cjk_size = (size_t)st.st_size;
         return true;
     }
     return false;
@@ -309,7 +312,7 @@ static lv_font_t *load_cjk_font(int px, lv_font_t *fallback)
 {
     if (!g_cjk_data && !load_cjk_data()) return fallback;
     lv_font_t *f = lv_tiny_ttf_create_data_ex(g_cjk_data, g_cjk_size, px,
-                                              LV_FONT_KERNING_NONE, 768);
+                                              LV_FONT_KERNING_NONE, 512);
     if (!f) return fallback;
     f->fallback = fallback;
     return f;
@@ -321,7 +324,7 @@ struct shm_buf {
     size_t size;
     bool busy;
 };
-static struct shm_buf g_bufs[2];
+static struct shm_buf g_bufs[1];
 static int g_buf_idx;
 
 static int64_t now_ms(void)
@@ -1140,6 +1143,24 @@ static void update_ui(void)
                  tr(GPAD_SHORT[g_gpad_current]));
     else
         snprintf(g_state[4], sizeof(g_state[4]), "%s", tr("未检测到"));
+    if (!g_jl_avail)
+        snprintf(g_state[5], sizeof(g_state[5]), "%s", tr("不支持"));
+    else if (!g_jl_on)
+        snprintf(g_state[5], sizeof(g_state[5]), "%s", tr("已关闭"));
+    else if (strcmp(g_jl_mode, "effect") == 0) {
+        if (g_flat)
+            snprintf(g_state[5], sizeof(g_state[5]), "%s",
+                     g_jl_effect[0] ? tr(g_jl_effect) : tr("灯效"));
+        else
+            snprintf(g_state[5], sizeof(g_state[5]), "%s / %d%%",
+                     g_jl_effect[0] ? tr(g_jl_effect) : tr("灯效"), g_jl_bright);
+    } else if (g_flat) {
+        snprintf(g_state[5], sizeof(g_state[5]), "%s",
+                 g_jl_color[0] ? g_jl_color : "#2be0d8");
+    } else {
+        snprintf(g_state[5], sizeof(g_state[5]), "%s / %d%%",
+                 g_jl_color[0] ? g_jl_color : "#2be0d8", g_jl_bright);
+    }
 
     if (g_flat && g_title_hint && lv_obj_is_valid(g_title_hint)) {
         const char *hint;
@@ -1152,6 +1173,9 @@ static void update_ui(void)
         } else if (g_focus == 3) {
             hint = g_col == 1 ? "A 选择  B 返回  X 调节  Y 静音"
                               : "A 进入  B 返回  X 调节  Y 静音";
+        } else if (g_focus == 5) {
+            hint = g_col == 1 ? "A 切换/确认  B 返回  Y 刷新"
+                              : "A 进入  B 返回  Y 刷新";
         } else {
             hint = g_col == 1 ? "A 切换  B 返回  Y 刷新"
                               : "A 进入  B 返回  Y 刷新";
@@ -1840,6 +1864,217 @@ static void build_gamepad_pane(void)
     if (g_col == 1 && g_focus_obj) detail_ensure_visible(g_focus_obj);
 }
 
+static uint32_t jl_ctrl_hex(const char *s)
+{
+    if (!s) return 0x2be0d8;
+    if (*s == '#') s++;
+    char *end = NULL;
+    unsigned long v = strtoul(s, &end, 16);
+    if (!end || end == s) return 0x2be0d8;
+    return (uint32_t)(v & 0xFFFFFFu);
+}
+
+static void build_light_pane(void)
+{
+    int pad = 20;
+    int cw = g_pane_w - pad * 2;
+    int y = 4;
+    g_light_rows_n = 0;
+    memset(g_light_rows, 0, sizeof(g_light_rows));
+
+    lv_obj_t *title = pane_label(g_detail,
+                                 g_jl_dev[0] ? g_jl_dev : "摇杆灯",
+                                 g_font_name, uik.text, pad, y, cw - 190, 48);
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    char st[128];
+    if (!g_jl_avail) snprintf(st, sizeof(st), "不支持");
+    else if (!g_jl_on) snprintf(st, sizeof(st), "已关闭");
+    else if (strcmp(g_jl_mode, "effect") == 0)
+        snprintf(st, sizeof(st), "灯效: %s", g_jl_effect[0] ? g_jl_effect : "灯效");
+    else snprintf(st, sizeof(st), "静态: %s", g_jl_color);
+    lv_obj_t *sv = pane_label_right(g_detail, st, g_font_tiny,
+                                    g_jl_on ? uik.ok : uik.dim,
+                                    pad + cw - 190, y + 4, 190, 42);
+    lv_label_set_long_mode(sv, LV_LABEL_LONG_DOT);
+    y += 58;
+
+    if (!g_jl_avail) {
+        lv_obj_t *card = pane_box(g_detail, pad, y, cw, 148, 18, uik.row, 42);
+        lv_obj_t *msg = pane_label(card, "当前设备不支持摇杆灯",
+                                   g_font_small, uik.subtext, 16, 30,
+                                   cw - 32, 42);
+        lv_obj_set_style_text_align(msg, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_t *sub = pane_label(card,
+                                   "未检测到匹配的摇杆灯设备 profile",
+                                   g_font_tiny, uik.dim, 16, 82,
+                                   cw - 32, 36);
+        lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_CENTER, 0);
+        return;
+    }
+
+    /* 0: power toggle */
+    {
+        bool focused = g_col == 1 && g_item_focus == 0;
+        lv_obj_t *row = pane_box(g_detail, pad, y, cw, 72, 16, uik.row,
+                                 focused ? 58 : 38);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(uik.line), 0);
+        lv_obj_set_style_border_opa(row, focused ? 34 : 20, 0);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        add_tap(row, "lighttoggle", -1, -1);
+        g_light_rows[0] = row;
+        g_light_rows_n = 1;
+        if (focused) { g_focus_obj = row; g_focus_radius = 16; }
+        pane_label(row, "摇杆灯", g_font_small, uik.text, 18, 15, 200, 40);
+        int sw_w = 72, sw_h = 38;
+        int sw_x = cw - sw_w - 18;
+        lv_obj_t *sw = pane_box(row, sw_x, (72 - sw_h) / 2, sw_w, sw_h,
+                                sw_h / 2,
+                                g_jl_on ? uik.ok : uik.pill,
+                                g_jl_on ? 230 : 235);
+        lv_obj_remove_flag(sw, LV_OBJ_FLAG_CLICKABLE);
+        pane_box(sw, g_jl_on ? sw_w - sw_h + 4 : 4, 4, sw_h - 8, sw_h - 8,
+                 (sw_h - 8) / 2, g_jl_on ? 0xFFFFFFu : uik.subtext, 255);
+        pane_label_right(row, g_jl_on ? "开启" : "关闭", g_font_small,
+                         g_jl_on ? uik.ok : uik.subtext,
+                         sw_x - 104, 15, 94, 40);
+    }
+    y += 84;
+
+    /* 1: brightness slider */
+    {
+        bool focused = g_col == 1 && g_item_focus == 1;
+        lv_obj_t *row = pane_box(g_detail, pad, y, cw, 94, 16, uik.row,
+                                 focused ? 58 : 38);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(uik.line), 0);
+        lv_obj_set_style_border_opa(row, focused ? 34 : 20, 0);
+        g_light_rows[1] = row;
+        g_light_rows_n = 2;
+        if (focused) { g_focus_obj = row; g_focus_radius = 16; }
+        pane_label(row, "亮度", g_font_small, uik.text, 18, 12, 160, 38);
+        char bbuf[24];
+        snprintf(bbuf, sizeof(bbuf), "%d%%", g_jl_bright);
+        pane_label_right(row, bbuf, g_font_small, uik.text,
+                         cw - 110, 12, 92, 38);
+        pane_slider(row, 18, 58, cw - 44, g_jl_bright,
+                    "lightbright %d", 0, 100);
+    }
+    y += 104;
+
+    /* 2..7: quick static colors (responsive grid) */
+    pane_label(g_detail, "快捷颜色", g_font_tiny, uik.subtext,
+               pad, y, cw, 30);
+    y += 32;
+    {
+        static const char *const sw[6] = {
+            "#ffffff", "#ff0000", "#00ff00", "#0000ff", "#ffff00", "#2be0d8"
+        };
+        int cols = cw < 520 ? 3 : 6;
+        int gap = 10;
+        int bw = (cw - gap * (cols - 1)) / cols;
+        if (bw < 52) bw = 52;
+        int bh = 56;
+        for (int i = 0; i < 6; i++) {
+            int r = i / cols, c = i % cols;
+            int bx = pad + c * (bw + gap);
+            int by = y + r * (bh + gap);
+            bool focused = g_col == 1 && g_item_focus == 2 + i;
+            bool active = g_jl_on && strcmp(g_jl_mode, "effect") != 0 &&
+                          strcasecmp(g_jl_color, sw[i]) == 0;
+            lv_obj_t *box = pane_box(g_detail, bx, by,
+                                     bw, bh, 14, uik.row, focused ? 70 : 40);
+            lv_obj_set_style_border_width(box, active || focused ? 2 : 1, 0);
+            lv_obj_set_style_border_color(box, lv_color_hex(active ? uik.ok : uik.line), 0);
+            lv_obj_set_style_border_opa(box, active ? 220 : (focused ? 140 : 26), 0);
+            lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
+            char cmd[48];
+            snprintf(cmd, sizeof(cmd), "lightcolor %s", sw[i]);
+            add_tap(box, cmd, -1, -1);
+            g_light_rows[2 + i] = box;
+            if (focused) { g_focus_obj = box; g_focus_radius = 14; }
+            int d = 28;
+            lv_obj_t *dot = pane_box(box, (bw - d) / 2, (bh - d) / 2, d, d,
+                                     d / 2, jl_ctrl_hex(sw[i]), 255);
+            lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE);
+        }
+        g_light_rows_n = 8;
+        y += ((6 + cols - 1) / cols) * (bh + gap) + 6;
+    }
+
+    /* 8..11: quick effects (responsive grid) */
+    pane_label(g_detail, "快捷灯效", g_font_tiny, uik.subtext,
+               pad, y, cw, 30);
+    y += 32;
+    {
+        static const char *const names[4] = {"rainbow", "breath", "chase", "fire"};
+        static const char *const labels[4] = {"彩虹流动", "单色呼吸", "跑马灯", "火焰渐变"};
+        int cols = cw < 520 ? 2 : 4;
+        int gap = 10;
+        int bw = (cw - gap * (cols - 1)) / cols;
+        if (bw < 96) bw = 96;
+        int bh = 58;
+        for (int i = 0; i < 4; i++) {
+            int r = i / cols, c = i % cols;
+            int px = pad + c * (bw + gap);
+            int py = y + r * (bh + gap);
+            bool focused = g_col == 1 && g_item_focus == 8 + i;
+            bool active = g_jl_on && strcmp(g_jl_mode, "effect") == 0 &&
+                          (strcmp(g_jl_effect, labels[i]) == 0 ||
+                           strcmp(g_jl_effect, names[i]) == 0);
+            lv_obj_t *pill = pane_box(g_detail, px, py, bw, bh, 16,
+                                      active ? uik.accent : uik.pill,
+                                      active ? 150 : 235);
+            lv_obj_set_style_border_width(pill, active || focused ? 2 : 1, 0);
+            lv_obj_set_style_border_color(pill, lv_color_hex(active ? uik.ok : uik.line), 0);
+            lv_obj_set_style_border_opa(pill, active ? 200 : (focused ? 150 : 28), 0);
+            lv_obj_add_flag(pill, LV_OBJ_FLAG_CLICKABLE);
+            char cmd[48];
+            snprintf(cmd, sizeof(cmd), "lighteffect %s", names[i]);
+            add_tap(pill, cmd, -1, -1);
+            g_light_rows[8 + i] = pill;
+            if (focused) { g_focus_obj = pill; g_focus_radius = 16; }
+            lv_obj_t *l = pane_label(pill, labels[i], g_font_small,
+                                     active ? 0xFFFFFFu : uik.text,
+                                     0, (bh - 40) / 2, bw, 40);
+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        }
+        g_light_rows_n = 12;
+        y += ((4 + cols - 1) / cols) * (bh + gap) + 4;
+    }
+
+    /* 12: open full Settings lighting category */
+    {
+        bool focused = g_col == 1 && g_item_focus == 12;
+        lv_obj_t *row = pane_box(g_detail, pad, y, cw, 64, 16, uik.row,
+                                 focused ? 58 : 38);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(uik.line), 0);
+        lv_obj_set_style_border_opa(row, focused ? 34 : 20, 0);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        add_tap(row, "lightsettings", -1, -1);
+        g_light_rows[12] = row;
+        g_light_rows_n = 13;
+        if (focused) { g_focus_obj = row; g_focus_radius = 16; }
+        pane_label(row, "更多灯效与预设", g_font_small, uik.text,
+                   18, 14, cw - 170, 38);
+        pane_label_right(row, "打开设置 >", g_font_tiny, uik.accent2,
+                         cw - 174, 14, 156, 38);
+    }
+    y += 78;
+
+    if (!g_flat) {
+        char thint[128], phint[160];
+        snprintf(thint, sizeof(thint), "%s", tr("A 切换/确认   B 返回   左右调节亮度"));
+        pad_hints_apply(pad_hints_read_family(), thint, phint, sizeof(phint));
+        lv_obj_t *hint = pane_label(g_detail, phint, g_font_tiny, uik.subtext,
+                                    pad, y, cw, 36);
+        lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+    }
+    lv_obj_update_layout(g_detail);
+    if (g_col == 1 && g_focus_obj) detail_ensure_visible(g_focus_obj);
+}
+
 static void build_scx_pane(void)
 {
     int pad = 14;
@@ -2103,6 +2338,15 @@ static void update_focus_only(void)
                 scroll_pending = g_focus_scroll_pending;
             }
             }
+        } else if (g_focus == 5) {
+            if (g_item_focus >= 0 && g_item_focus < g_light_rows_n &&
+                g_light_rows[g_item_focus]) {
+                g_focus_obj = g_light_rows[g_item_focus];
+                g_focus_radius = g_item_focus == 0 ? 14 :
+                                 (g_item_focus == 1 ? 14 : 12);
+                detail_ensure_visible(g_focus_obj);
+                scroll_pending = g_focus_scroll_pending;
+            }
         }
     }
     if (!g_focus_obj && g_focus >= 0 && g_focus < CTRL_ROWS) {
@@ -2135,6 +2379,8 @@ static void build_detail(void)
     g_scx_mark = NULL;
     memset(g_gpad_rows, 0, sizeof(g_gpad_rows));
     g_gpad_rows_n = 0;
+    memset(g_light_rows, 0, sizeof(g_light_rows));
+    g_light_rows_n = 0;
     g_tap_count = 0;
     lv_obj_clean(g_detail);
     for (int i = 0; i < CTRL_ROWS; i++)
@@ -2148,6 +2394,7 @@ static void build_detail(void)
         else build_power_pane();
     }
     else if (g_focus == 4) build_gamepad_pane();
+    else if (g_focus == 5) build_light_pane();
     else if (g_focus == 3) build_volume_pane();
     else build_device_pane();
 
@@ -2363,8 +2610,8 @@ static void parse_state(const char *s)
     for (char *line = strtok_r(copy, "\n", &save); line;
          line = strtok_r(NULL, "\n", &save)) {
         if (!line[0]) continue;
-        char *f[60];
-        int n = split_fields(line, f, 60);
+        char *f[80];
+        int n = split_fields(line, f, 80);
         char type = f[0] && f[0][0] ? f[0][0] : '?';
         if (type == 'H' && n >= 30) {
             g_focus = atoi_field(f, n, 1, 0);
@@ -2423,6 +2670,17 @@ static void parse_state(const char *s)
             else g_gpad_status[0] = '\0';
             if (n > 57) copy_field(g_gpad_msg, sizeof(g_gpad_msg), f[57]);
             else g_gpad_msg[0] = '\0';
+            g_jl_avail = n > 58 ? atoi_field(f, n, 58, 0) : 0;
+            g_jl_on = n > 59 ? atoi_field(f, n, 59, 0) : 0;
+            g_jl_bright = n > 60 ? atoi_field(f, n, 60, 0) : 0;
+            if (n > 61) copy_field(g_jl_color, sizeof(g_jl_color), f[61]);
+            else g_jl_color[0] = '\0';
+            if (n > 62) copy_field(g_jl_effect, sizeof(g_jl_effect), f[62]);
+            else g_jl_effect[0] = '\0';
+            if (n > 63) copy_field(g_jl_mode, sizeof(g_jl_mode), f[63]);
+            else g_jl_mode[0] = '\0';
+            if (n > 64) copy_field(g_jl_dev, sizeof(g_jl_dev), f[64]);
+            else g_jl_dev[0] = '\0';
         } else if (type == 'X' && n >= 6) {
             int idx = atoi_field(f, n, 2, -1);
             if (idx < 0 || idx >= 8) continue;
@@ -2572,12 +2830,8 @@ static void present(void)
         g_damage_full = false;
     }
 
-    struct shm_buf *b = &g_bufs[g_buf_idx];
-    if (b->busy) {
-        g_buf_idx ^= 1;
-        b = &g_bufs[g_buf_idx];
-        if (b->busy) return;
-    }
+    struct shm_buf *b = &g_bufs[0];
+    if (b->busy) return;
     memcpy(b->data, g_base, g_buf_size);
     ring_composite(b->data);
     b->busy = true;
@@ -2608,7 +2862,7 @@ static void present(void)
     g_dmg_prev_valid = g_fr_shown;
     wl_surface_commit(g_surface);
     wl_display_flush(g_dpy);
-    g_buf_idx ^= 1;
+    g_buf_idx = 0;
 }
 
 static void show_panel(void)
@@ -2730,7 +2984,7 @@ static void compute_ui_scale(void)
         }
         if (ow <= 200 || oh <= 200) output_fallback_size(&ow, &oh);
         if (ow > 200 && oh > 200) {
-            g_w = (int)lround((double)ow * 0.43);
+            g_w = (int)lround((double)ow * 0.46);
             if (g_w < 360) g_w = 360;
             if (g_w > ow) g_w = ow;
             g_h = oh;
@@ -2871,16 +3125,18 @@ static void build_ui(void)
                                  LV_OPA_TRANSP);
         lv_obj_set_style_border_width(rail, 0, 0);
 
-        static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量", "手柄"};
+        static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量", "手柄", "灯效"};
         static const char *syms[CTRL_ROWS] = {
             LV_SYMBOL_WIFI, LV_SYMBOL_BLUETOOTH, LV_SYMBOL_CHARGE,
-            LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_GPS
+            LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_GPS, LV_SYMBOL_EYE_OPEN
         };
         static const uint32_t gcol1[CTRL_ROWS] = {
-            0xFF5CD6FF, 0xFF7BA8FF, 0xFF5CE3B0, 0xFFFFC46B, 0xFFFF6F91
+            0xFF5CD6FF, 0xFF7BA8FF, 0xFF5CE3B0, 0xFFFFC46B, 0xFFFF6F91,
+            0xFF8BE9FF
         };
         static const uint32_t gcol2[CTRL_ROWS] = {
-            0xFF4D8BFF, 0xFFB27BFF, 0xFF4DB8FF, 0xFFFF86B7, 0xFFB07BFF
+            0xFF4D8BFF, 0xFFB27BFF, 0xFF4DB8FF, 0xFFFF86B7, 0xFFB07BFF,
+            0xFF7A7BFF
         };
         uint32_t card_base = light ? 0xFFFFFFFFu : 0xFF1B2744u;
         uint32_t card_col = ctrl_tint_panel(card_base, g_glass_tint, light);
@@ -3021,13 +3277,13 @@ static void build_ui(void)
                                  SC(1), SC(Hd - top - pad), 0, PAL.border, 150);
         (void)vsep;
 
-        static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量", "手柄"};
+        static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量", "手柄", "灯效"};
         static const char *syms[CTRL_ROWS] = {
             LV_SYMBOL_WIFI, LV_SYMBOL_BLUETOOTH, LV_SYMBOL_CHARGE,
-            LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_GPS
+            LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_GPS, LV_SYMBOL_EYE_OPEN
         };
         uint32_t colors[CTRL_ROWS] = {
-            uik.accent, uik.accent, uik.ok, uik.accent, uik.accent2
+            uik.accent, uik.accent, uik.ok, uik.accent, uik.accent2, uik.accent2
         };
         int rp = 4, rg = 14, rh = 128;
         int rw = left_w - rp * 2;
@@ -3103,13 +3359,13 @@ static void build_ui(void)
     lv_obj_set_style_text_color(g_title, lv_color_hex(uik.text), 0);
     lv_obj_set_pos(g_title, SC(32), SC(18));
 
-    static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量", "手柄"};
+    static const char *names[CTRL_ROWS] = {"Wi-Fi", "蓝牙", "电源", "音量", "手柄", "灯效"};
     static const char *syms[CTRL_ROWS] = {
         LV_SYMBOL_WIFI, LV_SYMBOL_BLUETOOTH, LV_SYMBOL_CHARGE,
-        LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_GPS
+        LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_GPS, LV_SYMBOL_EYE_OPEN
     };
     uint32_t colors[CTRL_ROWS] = {
-        uik.accent, uik.accent, uik.ok, uik.accent, uik.accent2
+        uik.accent, uik.accent, uik.ok, uik.accent, uik.accent2, uik.accent2
     };
     int cg = 12;
     int ch = (CTRL_H - CTRL_CARD_Y - 18 - (CTRL_ROWS - 1) * cg) / CTRL_ROWS;
@@ -3168,7 +3424,7 @@ static void control_rebuild_layout(void)
 {
     if (!g_disp || !g_shm) return;
     hide_panel();
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 1; i++) {
         if (g_bufs[i].buffer) {
             wl_buffer_destroy(g_bufs[i].buffer);
             g_bufs[i].buffer = NULL;
@@ -3192,7 +3448,6 @@ static void control_rebuild_layout(void)
     }
     build_ui();
     make_buf(&g_bufs[0]);
-    make_buf(&g_bufs[1]);
     g_buf_idx = 0;
     g_damage_full = true;
 }
@@ -3227,6 +3482,12 @@ static void handle(const char *msg)
 
 int main(void)
 {
+#ifdef __linux__
+    /* Many short-lived GTK/Pango/audio threads would otherwise create one
+     * 64 MB malloc arena each; keep the arena count small to cut RSS/PSS. */
+    mallopt(M_ARENA_MAX, 2);
+#endif
+
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     signal(SIGHUP, on_signal);
@@ -3257,7 +3518,7 @@ int main(void)
                            LV_DISPLAY_RENDER_MODE_FULL);
     lv_display_set_flush_cb(g_disp, flush_noop);
     build_ui();
-    if (!make_buf(&g_bufs[0]) || !make_buf(&g_bufs[1])) return 1;
+    if (!make_buf(&g_bufs[0])) return 1;
 
     int wl_fd = wl_display_get_fd(g_dpy);
     int64_t next = 0;
@@ -3301,7 +3562,6 @@ int main(void)
     }
     hide_panel();
     if (g_bufs[0].buffer) wl_buffer_destroy(g_bufs[0].buffer);
-    if (g_bufs[1].buffer) wl_buffer_destroy(g_bufs[1].buffer);
     wl_display_disconnect(g_dpy);
     if (g_sock >= 0) close(g_sock);
     unlink(g_sock_path);

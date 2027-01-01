@@ -122,9 +122,20 @@ static const char *mode_text(FilesMode m)
     switch (m) {
         case FM_OPEN: return "选择文件";
         case FM_FOLDER: return "选择目录";
+        case FM_ANY: return "选择文件或目录";
         case FM_SAVE: return "保存文件";
         default: return "文件管理器";
     }
+}
+
+static bool files_entry_allowed(const FilesApp *app, const FsEntry *e)
+{
+    if (!app || !e) return false;
+    if (e->is_dir) return true; /* directories are always navigation targets */
+    if (app->mode == FM_FOLDER) return false;
+    if ((app->mode == FM_OPEN || app->mode == FM_ANY) && app->exts[0])
+        return fs_name_matches_exts(e->name, app->exts);
+    return true;
 }
 
 static void update_status(FilesApp *app);
@@ -163,6 +174,8 @@ static void update_status(FilesApp *app)
     char buf[160];
     if (app->mode == FM_FOLDER)
         snprintf(buf, sizeof(buf), "%d 项 / 当前目录可确认", app->list.count);
+    else if (app->mode == FM_ANY && !app->multiple)
+        snprintf(buf, sizeof(buf), "%d 项 / 文件或目录可确认", app->list.count);
     else if (app->multiple)
         snprintf(buf, sizeof(buf), "%d 项 / 已选 %d / %s 确认", app->list.count,
                  app->marked_count, backend_start_label(&app->backend));
@@ -187,7 +200,7 @@ static void row_clicked(lv_event_t *e)
             snprintf(app->cwd, sizeof(app->cwd), "%s", path);
             app->focus = 0;
             files_ui_reload(app);
-        } else if (app->mode == FM_OPEN) {
+        } else if (app->mode == FM_OPEN || app->mode == FM_ANY) {
             if (app->multiple) {
                 app->marked[ctx->index] = !app->marked[ctx->index];
                 app->marked_count += app->marked[ctx->index] ? 1 : -1;
@@ -292,6 +305,15 @@ void files_ui_reload(FilesApp *app)
 {
     fs_list_free(&app->list);
     fs_list_dir(app->cwd, app->show_hidden, &app->list);
+    if (app->mode == FM_OPEN || app->mode == FM_ANY || app->mode == FM_FOLDER) {
+        int keep = 0;
+        for (int i = 0; i < app->list.count; i++) {
+            if (!files_entry_allowed(app, &app->list.items[i])) continue;
+            if (keep != i) app->list.items[keep] = app->list.items[i];
+            keep++;
+        }
+        app->list.count = keep;
+    }
     free_marks(app);
     if (app->list.count > 0) {
         app->marked = calloc((size_t)app->list.count, sizeof(bool));
@@ -391,6 +413,18 @@ void files_ui_build(FilesApp *app)
         else
             snprintf(hintbuf, sizeof(hintbuf),
                      "%s 进入   %s 选择此目录   %s 上级   %s 菜单",
+                     btn_a, btn_start, btn_b, btn_y);
+    } else if (app->mode == FM_ANY) {
+        if (w < 520)
+            snprintf(hintbuf, sizeof(hintbuf), "%s 进入/选择  %s 选目录  %s 上级",
+                     btn_a, btn_start, btn_b);
+        else if (app->multiple)
+            snprintf(hintbuf, sizeof(hintbuf),
+                     "%s 进入/标记   %s 多选   %s 确认   %s 上级   %s 菜单",
+                     btn_a, btn_x, btn_start, btn_b, btn_y);
+        else
+            snprintf(hintbuf, sizeof(hintbuf),
+                     "%s 进入/选择   %s 选当前目录   %s 上级   %s 菜单",
                      btn_a, btn_start, btn_b, btn_y);
     } else if (app->mode == FM_SAVE) {
         if (w < 520)
@@ -1021,7 +1055,8 @@ static void go_up(FilesApp *app)
 static void activate_current(FilesApp *app)
 {
     if (app->list.count == 0) {
-        if (app->mode == FM_FOLDER) files_select_path(app, app->cwd);
+        if (app->mode == FM_FOLDER || app->mode == FM_ANY)
+            files_select_path(app, app->cwd);
         return;
     }
     char path[PATH_MAX];
@@ -1031,7 +1066,7 @@ static void activate_current(FilesApp *app)
         enter_path(app, path);
         return;
     }
-    if (app->mode == FM_OPEN) {
+    if (app->mode == FM_OPEN || app->mode == FM_ANY) {
         if (app->multiple) {
             app->marked[app->focus] = !app->marked[app->focus];
             app->marked_count += app->marked[app->focus] ? 1 : -1;
@@ -1061,21 +1096,32 @@ static void finish_picker(FilesApp *app)
     char **v = xmalloc(sizeof(char *) * 256);
     if (app->multiple && app->marked_count > 0) {
         for (int i = 0; i < app->list.count; i++) {
-            if (app->marked[i]) {
-                char p[PATH_MAX];
-                fs_join(p, sizeof(p), app->cwd, app->list.items[i].name);
-                v[n++] = xstrdup(p);
-            }
+            if (!app->marked[i]) continue;
+            FsEntry *it = &app->list.items[i];
+            if (!files_entry_allowed(app, it)) continue;
+            if (it->is_dir && app->mode == FM_OPEN) continue;
+            char p[PATH_MAX];
+            fs_join(p, sizeof(p), app->cwd, it->name);
+            v[n++] = xstrdup(p);
         }
     } else if (app->focus >= 0 && app->focus < app->list.count &&
-               !app->list.items[app->focus].is_dir) {
-        char p[PATH_MAX];
-        fs_join(p, sizeof(p), app->cwd, app->list.items[app->focus].name);
-        v[n++] = xstrdup(p);
+               files_entry_allowed(app, &app->list.items[app->focus])) {
+        FsEntry *it = &app->list.items[app->focus];
+        if (it->is_dir) {
+            if (app->mode == FM_ANY)
+                v[n++] = xstrdup(app->cwd);
+        } else {
+            char p[PATH_MAX];
+            fs_join(p, sizeof(p), app->cwd, it->name);
+            v[n++] = xstrdup(p);
+        }
+    } else if (app->mode == FM_ANY && app->list.count == 0) {
+        v[n++] = xstrdup(app->cwd);
     }
     if (n == 0) {
         free(v);
-        snprintf(app->message, sizeof(app->message), "请选择文件");
+        snprintf(app->message, sizeof(app->message),
+                 app->mode == FM_ANY ? "请选择文件或目录" : "请选择文件");
         update_status(app);
         return;
     }

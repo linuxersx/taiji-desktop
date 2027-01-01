@@ -27,7 +27,11 @@ case "$action" in
         # the configured display manager greeter.
         if command -v armdeck-picker >/dev/null 2>&1 &&
            systemctl cat armdeck-picker.service >/dev/null 2>&1; then
-            if systemctl start taiji-logout-picker.service >/dev/null 2>&1; then
+            # --no-block is essential: this script runs inside the Taiji
+            # session scope.  Waiting for taiji-logout-picker.service (which
+            # waits for the picker selection) would keep session-1.scope and
+            # user@1000.service alive while the picker is shown.
+            if systemctl start --no-block taiji-logout-picker.service >/dev/null 2>&1; then
                 exit 0
             fi
         fi

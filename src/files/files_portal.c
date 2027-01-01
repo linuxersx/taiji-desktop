@@ -59,6 +59,7 @@ typedef struct {
     char start[PATH_MAX];
     char filename[512];
     char title[256];
+    char exts[512];
 } Job;
 
 static const char *files_bin(void)
@@ -67,14 +68,103 @@ static const char *files_bin(void)
     return env && *env ? env : "/usr/libexec/taiji/taiji-files";
 }
 
+static void add_ext_token(Job *job, const char *token)
+{
+    if (!token || !*token) return;
+    char cleaned[128];
+    snprintf(cleaned, sizeof(cleaned), "%s", token);
+    g_strstrip(cleaned);
+    if (!cleaned[0] || strcmp(cleaned, "*") == 0 ||
+        strcmp(cleaned, "*.*") == 0)
+        return;
+    const char *p = cleaned;
+    if (p[0] == '*' && p[1] == '.') p++;
+    else if (p[0] == '*') p++;
+    if (strpbrk(p, "*?[]")) return; /* only simple suffix filters are supported */
+    char suffix[160];
+    if (p[0] == '.') snprintf(suffix, sizeof(suffix), "%s", p);
+    else snprintf(suffix, sizeof(suffix), ".%s", p);
+    /* Avoid duplicates when several portal filters overlap. */
+    char copy[512];
+    snprintf(copy, sizeof(copy), "%s", job->exts);
+    char *save = NULL;
+    for (char *tok = strtok_r(copy, ",", &save); tok;
+         tok = strtok_r(NULL, ",", &save)) {
+        if (g_ascii_strcasecmp(tok, suffix) == 0) return;
+    }
+    size_t used = strlen(job->exts);
+    size_t need = strlen(suffix) + (used ? 1 : 0);
+    if (used + need >= sizeof(job->exts)) return;
+    if (used) job->exts[used++] = ',';
+    snprintf(job->exts + used, sizeof(job->exts) - used, "%s", suffix);
+}
+
+static void add_mime_filter(Job *job, const char *mime)
+{
+    static const char *const map[][2] = {
+        {"image/png", "png"}, {"image/jpeg", "jpg,jpeg"},
+        {"image/webp", "webp"}, {"image/bmp", "bmp"},
+        {"image/gif", "gif"}, {"image/svg+xml", "svg"},
+        {"text/plain", "txt"}, {"application/json", "json"},
+        {"application/pdf", "pdf"}, {"application/zip", "zip"},
+        {"application/x-tar", "tar"}, {"application/x-7z-compressed", "7z"},
+        {"audio/mpeg", "mp3"}, {"audio/flac", "flac"},
+        {"audio/ogg", "ogg"}, {"audio/wav", "wav"},
+        {"audio/x-wav", "wav"}, {"video/mp4", "mp4"},
+        {"video/webm", "webm"}, {"video/x-matroska", "mkv"},
+        {NULL, NULL}
+    };
+    for (int i = 0; map[i][0]; i++) {
+        if (g_ascii_strcasecmp(mime, map[i][0]) == 0) {
+            char exts[64];
+            snprintf(exts, sizeof(exts), "%s", map[i][1]);
+            char *save = NULL;
+            for (char *tok = strtok_r(exts, ",", &save); tok;
+                 tok = strtok_r(NULL, ",", &save))
+                add_ext_token(job, tok);
+            return;
+        }
+    }
+}
+
+static void filters_parse(GVariant *opts, Job *job)
+{
+    GVariant *filters = g_variant_lookup_value(opts, "filters",
+                                               G_VARIANT_TYPE("a(sa(us))"));
+    if (!filters) return;
+    GVariantIter fit;
+    g_variant_iter_init(&fit, filters);
+    const gchar *fname = NULL;
+    GVariant *patterns = NULL;
+    while (g_variant_iter_next(&fit, "(&s@a(us))", &fname, &patterns)) {
+        (void)fname;
+        GVariantIter pit;
+        g_variant_iter_init(&pit, patterns);
+        guint32 ptype = 0;
+        const gchar *pat = NULL;
+        while (g_variant_iter_next(&pit, "(u&s)", &ptype, &pat)) {
+            if (ptype == 0 && pat) {
+                add_ext_token(job, pat);
+            } else if (ptype == 1 && pat && !strchr(pat, '*')) {
+                add_mime_filter(job, pat);
+            }
+        }
+        g_variant_unref(patterns);
+        patterns = NULL;
+    }
+    g_variant_unref(filters);
+}
+
 static void options_parse(GVariant *opts, Job *job)
 {
     gboolean b = FALSE;
     if (g_variant_lookup(opts, "multiple", "b", &b)) job->multiple = b;
 
     gboolean directory = FALSE;
-    if (g_variant_lookup(opts, "directory", "b", &directory) && directory)
+    if (g_variant_lookup(opts, "directory", "b", &directory) && directory &&
+        strcmp(job->mode, "save") != 0)
         snprintf(job->mode, sizeof(job->mode), "folder");
+    filters_parse(opts, job);
 
     const gchar *s = NULL;
     if (g_variant_lookup(opts, "filename", "&s", &s) && s)
@@ -127,6 +217,10 @@ static gpointer job_thread(gpointer data)
         g_ptr_array_add(args, job->start);
     }
     if (job->multiple) g_ptr_array_add(args, "--multiple");
+    if (job->exts[0]) {
+        g_ptr_array_add(args, "--ext");
+        g_ptr_array_add(args, job->exts);
+    }
     if (job->filename[0]) {
         g_ptr_array_add(args, "--filename");
         g_ptr_array_add(args, job->filename);

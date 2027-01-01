@@ -11,6 +11,34 @@
 #include <string.h>
 #include <math.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+
+/* Fonts are read-only data; map them shared instead of copying the 8 MB
+ * CJK face into every process's private heap. */
+static void *map_asset_readonly(const char *path, size_t *out_size)
+{
+    if (out_size) *out_size = 0;
+    if (!path || !*path) return NULL;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) {
+        close(fd);
+        return NULL;
+    }
+    void *p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) return NULL;
+    if (out_size) *out_size = (size_t)st.st_size;
+    return p;
+}
+
+static void unmap_asset(void *p, size_t size)
+{
+    if (p && p != MAP_FAILED && size > 0) munmap(p, size);
+}
 
 Palette PAL;
 lv_font_t *FONT_XS, *FONT_SM, *FONT_MD, *FONT_LG, *FONT_XL, *FONT_XXL, *FONT_HERO, *FONT_CLOCK;
@@ -1175,20 +1203,20 @@ static lv_font_t *make_symbol_font(int px)
     if (!symbol_font_data) {
         char *asset = asset_path("fonts/TaijiButtons.ttf");
         if (asset) {
-            symbol_font_data = read_file(asset, &symbol_font_size);
+            symbol_font_data = map_asset_readonly(asset, &symbol_font_size);
             free(asset);
             if (symbol_font_data)
                 fprintf(stderr, "[taiji] using bundled button symbol font\n");
         }
         for (int i = 0; !symbol_font_data && paths[i]; i++) {
-            symbol_font_data = read_file(paths[i], &symbol_font_size);
+            symbol_font_data = map_asset_readonly(paths[i], &symbol_font_size);
             if (symbol_font_data)
                 fprintf(stderr, "[taiji] using system symbol font: %s\n", paths[i]);
         }
     }
     if (!symbol_font_data) return NULL;
     return lv_tiny_ttf_create_data_ex(symbol_font_data, symbol_font_size, px,
-                                      LV_FONT_KERNING_NONE, 2048);
+                                      LV_FONT_KERNING_NONE, 512);
 }
 
 static void destroy_symbol_fonts(void)
@@ -1202,7 +1230,7 @@ static lv_font_t *make_font(int px)
 {
     if (!font_data) return (lv_font_t *)&lv_font_montserrat_16;
     lv_font_t *f = lv_tiny_ttf_create_data_ex(font_data, font_data_size, px,
-                                              LV_FONT_KERNING_NONE, 2048);
+                                              LV_FONT_KERNING_NONE, 512);
     if (!f) return (lv_font_t *)&lv_font_montserrat_16;
     lv_font_t *symbols = make_symbol_font(px);
     if (symbols) {
@@ -1281,11 +1309,12 @@ static void theme_sync_font(const ThemeStyle *style)
     void *data = NULL;
     size_t size = 0;
     if (want[0]) {
-        data = read_file(want, &size);
+        data = map_asset_readonly(want, &size);
         if (!data)
             fprintf(stderr, "[theme] custom font not readable: %s\n", want);
     }
     void *old_theme_font_data = g_theme_font_data;
+    size_t old_theme_font_size = g_theme_font_size;
     g_theme_font_data = data;
     g_theme_font_size = size;
     if (data) {
@@ -1300,7 +1329,7 @@ static void theme_sync_font(const ThemeStyle *style)
     snprintf(g_theme_font_path, sizeof(g_theme_font_path), "%s", want);
     g_font_scale = 0.0f;
     theme_set_scale(g_last_scale_request);
-    if (old_theme_font_data) free(old_theme_font_data);
+    if (old_theme_font_data) unmap_asset(old_theme_font_data, old_theme_font_size);
 }
 
 int theme_anim_ms(int base_ms)
@@ -1320,7 +1349,7 @@ void theme_init(void)
     theme_set_preset(0);
     char *font_path = asset_path("fonts/TaijiCJK.ttf");
     size_t len = 0;
-    font_data = read_file(font_path, &len);
+    font_data = map_asset_readonly(font_path, &len);
     if (!font_data) {
         /* The asset root resolution can be wrong when the binary is copied out
          * of the tree; try the usual install locations before giving up. */
@@ -1331,7 +1360,7 @@ void theme_init(void)
             "../assets/fonts/TaijiCJK.ttf",
         };
         for (size_t i = 0; i < sizeof(font_fallbacks) / sizeof(font_fallbacks[0]); i++) {
-            font_data = read_file(font_fallbacks[i], &len);
+            font_data = map_asset_readonly(font_fallbacks[i], &len);
             if (font_data) {
                 fprintf(stderr, "[taiji] font fallback used: %s\n", font_fallbacks[i]);
                 break;
